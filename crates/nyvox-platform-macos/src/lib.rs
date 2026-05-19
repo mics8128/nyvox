@@ -3,8 +3,13 @@
 //! This crate owns macOS-specific readiness, insertion, permission, and input
 //! integration. Feature implementation still lands task-by-task.
 
-use nyvox_core::insertion::{InsertionRequest, InsertionResult, TextInsertionAdapter};
+use std::time::Instant;
+
+use nyvox_core::insertion::{
+    InsertionRequest, InsertionResult, InsertionStatus, TextInsertionAdapter,
+};
 use nyvox_core::session::{ReadinessReport, SessionReadinessProbe};
+use nyvox_core::types::StableErrorCode;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MacosReadinessProbe;
@@ -17,14 +22,43 @@ impl SessionReadinessProbe for MacosReadinessProbe {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::ffi::c_void;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::Duration;
+
     use cpal::traits::{DeviceTrait, HostTrait};
     use nyvox_core::session::ReadinessReport;
     use nyvox_core::types::StableErrorCode;
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 1 << 20;
+    const KEYCODE_V: u16 = 9;
+    const PASTEBOARD_RESTORE_WINDOW: Duration = Duration::from_millis(500);
+
+    #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
         fn CGPreflightPostEventAccess() -> bool;
         fn CGPreflightListenEventAccess() -> bool;
+        fn CGEventCreateKeyboardEvent(
+            source: *const c_void,
+            virtual_key: u16,
+            key_down: bool,
+        ) -> *mut c_void;
+        fn CGEventKeyboardSetUnicodeString(
+            event: *mut c_void,
+            string_length: usize,
+            unicode_string: *const u16,
+        );
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const c_void);
     }
 
     pub(super) fn check_readiness() -> ReadinessReport {
@@ -77,6 +111,97 @@ mod platform {
             .map(|_| ())
             .map_err(|_| StableErrorCode::DeviceUnavailable)
     }
+
+    pub(super) fn type_unicode_text(text: &str) -> Result<(), StableErrorCode> {
+        if !unsafe { CGPreflightPostEventAccess() } {
+            return Err(StableErrorCode::PermissionAccessibilityMissing);
+        }
+
+        let utf16 = text.encode_utf16().collect::<Vec<_>>();
+        let event = unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, true) };
+        if event.is_null() {
+            return Err(StableErrorCode::InsertionTargetMissing);
+        }
+
+        unsafe {
+            CGEventKeyboardSetUnicodeString(event, utf16.len(), utf16.as_ptr());
+            CGEventPost(K_CG_HID_EVENT_TAP, event);
+            CFRelease(event.cast_const());
+        }
+        Ok(())
+    }
+
+    pub(super) fn pasteboard_fallback_insert(text: &str) -> Result<(), StableErrorCode> {
+        if !unsafe { CGPreflightPostEventAccess() } {
+            return Err(StableErrorCode::PermissionAccessibilityMissing);
+        }
+
+        let snapshot = read_clipboard()?;
+        if let Err(error) = copy_to_clipboard(text).and_then(|()| synthesize_command_v()) {
+            let _ = copy_to_clipboard(&snapshot);
+            return Err(error);
+        }
+
+        thread::sleep(PASTEBOARD_RESTORE_WINDOW);
+        copy_to_clipboard(&snapshot)
+    }
+
+    pub(super) fn copy_to_clipboard(text: &str) -> Result<(), StableErrorCode> {
+        let mut child = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|_| StableErrorCode::Internal)?;
+        child
+            .stdin
+            .as_mut()
+            .ok_or(StableErrorCode::Internal)?
+            .write_all(text.as_bytes())
+            .map_err(|_| StableErrorCode::Internal)?;
+
+        if child
+            .wait()
+            .map_err(|_| StableErrorCode::Internal)?
+            .success()
+        {
+            Ok(())
+        } else {
+            Err(StableErrorCode::Internal)
+        }
+    }
+
+    fn read_clipboard() -> Result<String, StableErrorCode> {
+        let output = Command::new("pbpaste")
+            .output()
+            .map_err(|_| StableErrorCode::Internal)?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(StableErrorCode::Internal)
+        }
+    }
+
+    fn synthesize_command_v() -> Result<(), StableErrorCode> {
+        post_key_with_flags(KEYCODE_V, true, K_CG_EVENT_FLAG_MASK_COMMAND)?;
+        post_key_with_flags(KEYCODE_V, false, K_CG_EVENT_FLAG_MASK_COMMAND)
+    }
+
+    fn post_key_with_flags(
+        keycode: u16,
+        key_down: bool,
+        flags: u64,
+    ) -> Result<(), StableErrorCode> {
+        let event = unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), keycode, key_down) };
+        if event.is_null() {
+            return Err(StableErrorCode::InsertionTargetMissing);
+        }
+
+        unsafe {
+            CGEventSetFlags(event, flags);
+            CGEventPost(K_CG_HID_EVENT_TAP, event);
+            CFRelease(event.cast_const());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -99,9 +224,66 @@ mod platform {
 pub struct MacosInsertionAdapter;
 
 #[cfg(target_os = "macos")]
+impl MacosInsertionAdapter {
+    pub fn pasteboard_fallback_user_initiated(&self, text: impl Into<String>) -> InsertionResult {
+        let text = text.into();
+        let started = Instant::now();
+        if text.is_empty() {
+            return InsertionResult {
+                status: InsertionStatus::SkippedEmpty,
+                preserved_text: text,
+                elapsed: started.elapsed(),
+            };
+        }
+
+        let status = match platform::pasteboard_fallback_insert(&text) {
+            Ok(()) => InsertionStatus::Inserted,
+            Err(error) => InsertionStatus::Failed(error),
+        };
+
+        InsertionResult {
+            status,
+            preserved_text: text,
+            elapsed: started.elapsed(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl TextInsertionAdapter for MacosInsertionAdapter {
-    fn insert_text(&self, _request: InsertionRequest) -> InsertionResult {
-        unimplemented!("macOS text insertion is task 6.3")
+    fn insert_text(&self, request: InsertionRequest) -> InsertionResult {
+        let started = Instant::now();
+        if request.text.is_empty() {
+            return InsertionResult {
+                status: InsertionStatus::SkippedEmpty,
+                preserved_text: request.text,
+                elapsed: started.elapsed(),
+            };
+        }
+
+        let status = match request.output_mode {
+            nyvox_core::insertion::OutputMode::ClipboardOnly => {
+                match platform::copy_to_clipboard(&request.text) {
+                    Ok(()) => InsertionStatus::CopiedToClipboard,
+                    Err(error) => InsertionStatus::Failed(error),
+                }
+            }
+            nyvox_core::insertion::OutputMode::AutoInsert => {
+                match platform::type_unicode_text(&request.text) {
+                    Ok(()) => InsertionStatus::Inserted,
+                    Err(error) => InsertionStatus::Failed(error),
+                }
+            }
+            nyvox_core::insertion::OutputMode::PreviewFirst => {
+                InsertionStatus::Failed(StableErrorCode::PlatformNotSupportedYet)
+            }
+        };
+
+        InsertionResult {
+            status,
+            preserved_text: request.text,
+            elapsed: started.elapsed(),
+        }
     }
 }
 

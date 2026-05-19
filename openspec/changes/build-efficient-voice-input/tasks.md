@@ -67,7 +67,7 @@
 
 - [x] 6.1 Define `TextInsertionAdapter` interface and insertion result/error types
 - [x] 6.2 Implement platform-neutral mock insertion adapter for integration tests
-- [ ] 6.3 Implement macOS MVP insertion adapter with CGEvent Unicode keyboard event as the primary path and pasteboard + synthesized ⌘V (with clipboard save/restore per Decision 17) as the fallback path triggered by user action on the HUD failure-recovery surface (per Decision 22); skip AXUIElement direct injection in MVP; expose explicit error variants for unsupported targets and `SecureInputBlocked`
+- [x] 6.3 Implement macOS MVP insertion adapter with CGEvent Unicode keyboard event as the primary path and pasteboard + synthesized ⌘V (with clipboard save/restore per Decision 17) as the fallback path triggered by user action on the HUD failure-recovery surface (per Decision 22); skip AXUIElement direct injection in MVP; expose explicit error variants for unsupported targets and `SecureInputBlocked`
 - [x] 6.4 Provide Windows stub insertion adapter that returns a stable `PlatformNotSupportedYet` error and is excluded from MVP integration tests
 - [x] 6.5 Ensure insertion failures return final text and a stable error code so the UI can offer copy/retry actions instead of losing content
 - [x] 6.6 Add tests for successful insertion, no active target, empty text skip, insertion failure recovery, and Windows stub behavior
