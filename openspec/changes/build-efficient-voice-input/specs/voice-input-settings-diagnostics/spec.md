@@ -1,0 +1,94 @@
+## ADDED Requirements
+
+### Requirement: Voice input settings
+The system SHALL provide persistent settings for hotkey behavior, language profile, OpenAI-compatible endpoint, recognition model, capture limits, and partial-transcript display preference.
+
+#### Scenario: Settings saved
+- **WHEN** the user changes voice input settings
+- **THEN** the system persists the settings and applies them to new voice sessions
+
+#### Scenario: Invalid setting value
+- **WHEN** a persisted setting is missing, invalid, or unsupported on the current platform
+- **THEN** the system falls back to a safe default and reports the setting issue
+
+#### Scenario: Partial transcript toggle
+- **WHEN** the user enables or disables partial transcript display
+- **THEN** subsequent sessions use the streaming recognition path when enabled and the batch path when disabled, regardless of provider streaming capability
+
+### Requirement: API key storage
+The system SHALL store API keys in the macOS Keychain via the platform keyring integration and SHALL never persist keys to plain configuration files.
+
+#### Scenario: Keychain available
+- **WHEN** the user saves an API key on macOS and the system keychain is reachable
+- **THEN** the key is written to the keychain under a Nyvox-scoped service identifier and excluded from any exported config or diagnostics file
+
+#### Scenario: Keychain unavailable
+- **WHEN** the system keychain is not reachable
+- **THEN** the system refuses to persist the API key, surfaces a stable storage error, and prompts the user to resolve the keychain issue
+
+#### Scenario: Environment variable override for development
+- **WHEN** an explicit development environment variable provides an API key at startup
+- **THEN** the system uses that key for the session and displays a credential-source indicator in the UI without writing the key to disk
+
+### Requirement: Permission diagnostics
+The system SHALL expose diagnostic status for microphone, Accessibility, and Input Monitoring permissions required for capture, hotkey delivery, and text insertion on macOS.
+
+#### Scenario: Permission healthy
+- **WHEN** microphone, Accessibility, and Input Monitoring permissions are available
+- **THEN** diagnostics report the voice input system as ready
+
+#### Scenario: Permission blocked
+- **WHEN** any required permission is missing or blocked by the operating system
+- **THEN** diagnostics report the specific blocked permission and provide a remediation pointer to the relevant System Settings pane
+
+### Requirement: Endpoint and model diagnostics
+The system SHALL expose recognition backend status, including configured endpoint host, selected model, credential presence, provider capability classification, and provider compatibility.
+
+#### Scenario: Endpoint ready
+- **WHEN** the endpoint base URL, API key, and model are configured and compatible with the selected backend
+- **THEN** diagnostics report the recognition backend as ready and include its capability classification (`batch-only`, `batch+sse`, or `realtime`)
+
+#### Scenario: Credential missing
+- **WHEN** the selected backend requires an API key but no usable credential is available
+- **THEN** diagnostics report a credential configuration error and prevent recognition startup
+
+#### Scenario: Provider incompatible
+- **WHEN** the configured endpoint cannot satisfy the expected transcription API contract
+- **THEN** diagnostics report a provider compatibility error and prevent recognition startup
+
+#### Scenario: Provider downgraded to batch
+- **WHEN** the configured endpoint advertises support but the capability probe shows streaming is not actually working
+- **THEN** diagnostics record the downgrade reason and the engine uses the batch path until the user re-runs the probe
+
+### Requirement: Network reachability diagnostics
+The system SHALL detect and report when the configured recognition endpoint is not reachable.
+
+#### Scenario: Endpoint unreachable
+- **WHEN** the system cannot reach the configured endpoint host
+- **THEN** diagnostics report a network reachability error with the sanitized host, retry suggestion, and last known reachable timestamp
+
+#### Scenario: Reachability recovers
+- **WHEN** a previously unreachable endpoint becomes reachable again
+- **THEN** diagnostics clear the reachability error on the next successful probe or session
+
+### Requirement: Privacy-preserving performance diagnostics
+The system SHALL collect performance diagnostics for capture, recognition, post-processing, and insertion without storing raw audio by default.
+
+#### Scenario: Session completes
+- **WHEN** a voice input session completes
+- **THEN** diagnostics include stage timings, first-delta latency when streaming was used, selected backend, sanitized endpoint host, selected model, and final status
+
+#### Scenario: Debug audio disabled
+- **WHEN** diagnostics are collected under default settings
+- **THEN** raw audio content and target application text content are not persisted
+
+### Requirement: Remote-recognition user disclosure
+The system SHALL clearly disclose in the user interface that audio is sent to a remote OpenAI-compatible endpoint for recognition in the MVP.
+
+#### Scenario: First-run disclosure
+- **WHEN** the user opens Nyvox for the first time or has not yet acknowledged remote recognition disclosure
+- **THEN** the UI presents a disclosure describing what data leaves the device, the configured endpoint host, and a link to privacy details before allowing recognition to start
+
+#### Scenario: Endpoint host displayed during sessions
+- **WHEN** a voice session is active or settings are open
+- **THEN** the UI displays the sanitized endpoint host so the user can verify where audio is being sent
