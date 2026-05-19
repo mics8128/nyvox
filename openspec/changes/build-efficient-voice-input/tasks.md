@@ -55,13 +55,13 @@
 
 ## 5. Text Post-Processing
 
-- [ ] 5.1 Implement final transcript cleanup for whitespace, empty output, and duplicate spacing
-- [ ] 5.2 Implement Traditional Chinese default output profile with Simplified-to-Traditional conversion where supported
-- [ ] 5.3 Implement mixed Chinese/English spacing and punctuation formatting rules
-- [ ] 5.4 Implement spoken punctuation command mapping for comma, period, question mark, and newline
-- [ ] 5.5 Add user vocabulary hook for preferred terms, names, and domain phrases
-- [ ] 5.6 Apply post-processing to both batch final transcripts and SSE partial deltas, ensuring partial deltas never produce visibly inconsistent intermediate output
-- [ ] 5.7 Add tests for Traditional Chinese output, mixed-language formatting, punctuation commands, empty transcripts, vocabulary replacement, and partial-delta stability
+- [x] 5.1 Implement final transcript cleanup for whitespace, empty output, and duplicate spacing
+- [x] 5.2 Implement Traditional Chinese default output profile with Simplified-to-Traditional conversion where supported
+- [x] 5.3 Implement mixed Chinese/English spacing and punctuation formatting rules
+- [x] 5.4 Implement spoken punctuation command mapping for comma, period, question mark, and newline
+- [x] 5.5 Add user vocabulary hook for preferred terms, names, and domain phrases
+- [x] 5.6 Apply post-processing to both batch final transcripts and SSE partial deltas, ensuring partial deltas never produce visibly inconsistent intermediate output
+- [x] 5.7 Add tests for Traditional Chinese output, mixed-language formatting, punctuation commands, empty transcripts, vocabulary replacement, and partial-delta stability
 
 ## 6. System Text Insertion (macOS first)
 
