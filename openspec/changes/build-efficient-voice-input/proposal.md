@@ -17,10 +17,11 @@ Nyvox 的目標是成為高效率、低延遲、可長時間依賴的系統級�
 
 - 新增語音輸入核心能力：快捷鍵/按住說話啟動錄音，停止後把辨識文字送到目前游標位置。
 - 新增串流音訊管線：負責麥克風擷取、VAD/靜音切段、音訊緩衝、取消與逾時控制。
-- 新增可替換 STT 引擎介面：第一版以 OpenAI-compatible speech/transcription endpoint 為主要 backend；本機 Whisper.cpp 僅保留未來擴充邊界。
+- 新增可替換 STT 引擎介面：第一版以 OpenAI-compatible speech/transcription endpoint 為主要 backend；core 使用 16 kHz mono PCM canonical audio，透過可替換 upload encoder 上傳，MVP 預設 WAV；本機 Whisper.cpp 與壓縮傳輸格式僅保留未來擴充邊界。
 - 新增文字後處理能力：支援繁中優先、中英文混輸、基本標點、空白與常見口語修正。
 - 新增平台輸入橋接抽象：第一版以 macOS 為優先平台，採用 Accessibility-based 文字注入 MVP；Windows 與 IMK/TSF 後續迭代。
 - 新增設定與診斷基礎：OpenAI-compatible endpoint base URL、API key（macOS Keychain）、model、語言偏好、熱鍵、延遲/錯誤紀錄、權限狀態。
+- 新增語音輸入 HUD 與 first-run onboarding：HUD 作為錄音/辨識/插入/失敗救援的主要當下介面；onboarding 負責遠端辨識揭露、endpoint/API key、權限、熱鍵與 test dictation。
 - 明確列出剩餘需要驗證的技術採用點：provider 相容性 matrix、partial transcript 體驗細節、VAD 模型最終選型、IMK/TSF 未來路徑、本機辨識未來擴充規劃。
 
 ## Capabilities
@@ -31,13 +32,14 @@ Nyvox 的目標是成為高效率、低延遲、可長時間依賴的系統級�
 - `text-post-processing`: 將辨識結果轉成可直接輸入的文字，包含繁中優先、中英文混輸、基本標點與使用者詞彙入口。
 - `system-text-insertion`: 將處理後文字插入目前作用中的輸入欄位，先以 macOS Accessibility MVP 驗證，再擴展到 Windows 與 IMK/TSF。
 - `voice-input-settings-diagnostics`: 提供設定、權限檢查、模型狀態與效能診斷，支援後續調校辨識率與速度。
+- `voice-input-ui`: 定義 HUD/pill、first-run onboarding、settings information architecture、output mode UI、failure recovery card 與 deferred advanced UI 邊界。
 
 ### Modified Capabilities
 
 ## Impact
 
-- 影響核心模組：新增 `nyvox-core` 的音訊管線、STT engine trait、文字後處理與事件狀態模型。
+- 影響核心模組：新增 `nyvox-core` 的音訊管線、STT engine trait、upload audio encoder 邊界、文字後處理與事件狀態模型。
 - 影響平台模組：新增 macOS 文字插入橋接抽象（優先），Windows adapter 以 stub 起步，後續接 IMK/TSF。
-- 影響 UI/設定：新增 Tauri 設定頁、熱鍵設定、模型管理、權限/診斷狀態顯示、雲端辨識揭露 banner。
-- 可能新增依賴：OpenAI-compatible HTTP client（reqwest）、`cpal` 音訊擷取、Silero/WebRTC VAD crate、`tauri-plugin-global-shortcut`、`tauri-plugin-keyring`、`tauri-plugin-macos-permissions`、`enigo` 或 CGEvent FFI；本機 Whisper.cpp/Rust binding 延後評估。
+- 影響 UI/設定：新增 Tauri 設定頁、first-run onboarding、HUD/pill、熱鍵設定、模型管理、權限/診斷狀態顯示、雲端辨識揭露、output mode 與失敗救援卡。
+- 可能新增依賴：OpenAI-compatible HTTP client（reqwest）、`cpal` 音訊擷取、WAV encoding helper、Silero/WebRTC VAD crate、`tauri-plugin-global-shortcut`、`tauri-plugin-keyring`、`tauri-plugin-macos-permissions`、`enigo` 或 CGEvent FFI；WebM/Opus、M4A/AAC、MP3 encoder 與本機 Whisper.cpp/Rust binding 延後評估。
 - 非目標：此變更不承諾一次完成完整 IME 商店級發佈、不承諾雲端同步、不承諾本機辨識、不承諾所有語言完整最佳化、不承諾 Windows MVP 完整可用。

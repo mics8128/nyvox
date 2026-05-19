@@ -132,20 +132,27 @@ MVP 把所有平台特定工作集中在 macOS：global hotkey、Accessibility �
 
 替代方案：完全只做 batch。缺點是按下停止後仍要等完整音訊上傳與推論完成，與「高效率」目標衝突。
 
-### 11. MVP 音訊上傳格式：16 kHz 單聲道 PCM WAV
+### 11. MVP 音訊傳輸策略：canonical PCM + 可替換 upload encoder，預設 WAV
 
 - Capture：`cpal` 以裝置原生取樣率收音，core 層 resample 為 16 kHz 單聲道 `int16`。
-- Batch path：包裝為 WAV 上傳 `/v1/audio/transcriptions`。
-- Streaming SSE path：保留同樣 WAV payload，僅打開 `stream=true`。
-- Realtime path（未來）：直接送 PCM16 24 kHz chunk。
+- Core contract：capture/session 與 recognition engine 之間傳遞 canonical `AudioSegment`（16 kHz mono signed 16-bit PCM），不把 WAV/container 寫進 core 狀態機。
+- Upload encoding：OpenAI-compatible batch / SSE path 透過 `UploadAudioEncoder` 把 canonical PCM 包成 provider 可接受的 multipart payload；MVP 唯一內建 encoder 是 16 kHz mono PCM WAV。
+- Encoder metadata：encoder 回傳 content type、檔名/副檔名、encoded byte size、duration 與 codec/container metadata，供 diagnostics 與 provider capability 判斷使用。
+- Future encoders：保留 WebM/Opus、M4A/AAC、MP3 或 provider-specific encoder 插槽，用於長段口述、低頻寬或 provider 偏好格式；不在 MVP 實作，需先通過 capability probe 與延遲/辨識率 benchmark。
+- Realtime path（未來）：走獨立 streaming transport，直接推 PCM16 24 kHz chunk；它可重用 canonical audio / resampling 概念，但不等同 batch upload encoder。
 
 理由：
 
-- OpenAI Transcriptions 接受 `mp3 / mp4 / mpeg / mpga / m4a / wav / webm`，WAV 不需要編碼器、跨 provider 相容性最佳。
-- 16 kHz 對人聲足夠且檔案小（~32 KB/s），25 MB 限制等於約 13 分鐘，遠大於 MVP 預期單次錄音長度（最長 60 s 預設）。
-- 後續若需要 opus/webm 節省頻寬，可在 adapter 層加 codec，不影響 core。
+- OpenAI Transcriptions 接受 `mp3 / mp4 / mpeg / mpga / m4a / wav / webm`，WAV 不需要編碼器、無損、debug 容易、跨 provider 相容性最佳。
+- 16 kHz mono int16 PCM 約 32 KB/s；60 秒約 1.9 MB，遠低於 25 MB 限制，符合 MVP 預期短句/短段語音輸入。
+- 把「core canonical audio」與「upload container」拆開，可以先用 WAV 降低工程風險，又避免未來省頻寬時重寫 capture/session/recognition 介面。
+- 壓縮格式會引入 encoder 依賴、跨平台編譯、container/provider 相容性與可能的辨識率變化；應在真實資料上驗證後再開。
 
-替代方案：上傳原生 sample rate WAV。缺點是檔案較大且不同麥克風差異大，會干擾跨裝置基準測試。
+替代方案：
+
+- 上傳原生 sample rate WAV。缺點是檔案較大且不同麥克風差異大，會干擾跨裝置基準測試。
+- 第一版直接使用 WebM/Opus 或 M4A/AAC。優點是省頻寬；缺點是增加 encoder 與 provider 相容性風險，可能拖慢 MVP。
+- 在 OpenAI backend 內直接硬寫 WAV serialization。缺點是讓 backend 與 container 綁死，未來切換壓縮格式會影響 recognition interface 與測試。
 
 ### 12. 失敗安全：插入失敗時最終文字必須回到 UI
 
@@ -155,26 +162,65 @@ MVP 把所有平台特定工作集中在 macOS：global hotkey、Accessibility �
 
 替代方案：失敗時只顯示錯誤。缺點是使用者要重講一次，會直接讓人放棄這個工具。
 
+### 13. HUD 與 first-run onboarding 是 MVP 產品面主路徑
+
+語音輸入期間的主要介面不是設定頁，而是輕量 HUD/pill。HUD 必須承接 `VoiceCaptureSession` 事件，顯示錄音、辨識、插入、成功、取消與失敗救援狀態；first-run onboarding 必須在第一次正式使用前完成遠端辨識揭露、endpoint/API key、權限、熱鍵與 test dictation。
+
+MVP UI 分層：
+
+```text
+HUD / Pill              → 語音輸入當下狀態與救援
+Settings / Diagnostics → 設定、權限、provider、延遲與隱私狀態
+Onboarding             → 第一次使用前建立信任與可用性
+Deferred Advanced      → preview-first、debug retention、完整 vocabulary manager、advanced diagnostics
+```
+
+HUD MVP 狀態：
+
+```text
+Recording    → waveform/audio level、timer、endpoint host、cancel
+Recognizing  → spinner/loading、partial transcript 或 batch-only waiting
+Inserting    → target app name（可安全取得時）與插入狀態
+Success      → inserted/copied toast
+Failed       → final/partial text recovery card，提供 Copy / Retry Insert / Close
+Cancelled    → 短暫取消提示，不插入文字
+```
+
+Onboarding MVP 步驟：
+
+1. Remote recognition disclosure：音訊會送到設定的 endpoint、API key 存 Keychain、raw audio 預設不保存。
+2. Recognition setup：base URL、API key、model、language profile、capability test。
+3. Permissions：Microphone、Accessibility、Input Monitoring 與 remediation。
+4. Hotkey setup：預設熱鍵與 MVP activation behavior。
+5. Test dictation：實際走一次 HUD、capture、recognition、post-processing 與 output mode。
+
+Output mode MVP：先支援 `auto-insert` 與 `clipboard-only`。`preview-first` 是未來模式，MVP 可預留 enum/UI 文案但不得假裝已有完整 preview editor。Debug retention、完整 vocabulary manager、advanced diagnostics 也列為 future/deferred；MVP 預設不保存 raw audio，只提供 vocabulary hook 與 basic diagnostics。
+
+理由：語音輸入工具若沒有當下回饋，使用者無法判斷是否正在錄音、是否卡在 provider、文字是否插入成功或失敗後能否救回。Onboarding 則是雲端辨識 MVP 的信任入口，不能只把揭露藏在設定頁。
+
+替代方案：只做 settings window 與系統通知。缺點是語音輸入期間缺少連續狀態、partial transcript 與救援入口，體驗更像背景腳本而不是可靠輸入工具。
+
 ## Risks / Trade-offs
 
 - [OpenAI-compatible provider 不完全相容] → 將 endpoint 請求/回應 mapping 模組化，加入 provider capability test 與清楚錯誤訊息。
 - [網路延遲或 provider rate limit 影響輸入速度] → 設定 timeout、retry policy、短音訊壓縮/格式選擇，診斷顯示 provider latency。
 - [API key 外洩風險] → 使用 OS secure storage/keychain，日誌遮蔽 secret，匯出診斷時不包含 key。
 - [VAD 漏切或誤切造成漏字] → 保留 pre-roll/post-roll buffer，加入可調靜音門檻與最短錄音時間。
-- [文字注入在部分 app 不穩定] → adapter 回傳相容性錯誤，診斷記錄目標 app 類型，後續針對 IMK/TSF 強化。
+- [文字注入在部分 app 不穩定] → adapter 回傳相容性錯誤，診斷記錄目標 app 類型，HUD 提供 final text copy/retry，後續針對 IMK/TSF 強化。
 - [IME 實作成本與平台差異超出預期] → MVP 先用 insertion adapter；IMK/TSF 需完成官方文件查證、最小 PoC、安裝/權限/簽章驗證後才進主線。
 - [外部接口假設錯誤] → 每個外部 API 先建立查證紀錄與 smoke test，版本變動需更新紀錄。
 - [中英文混輸空白與標點不自然] → 後處理規則獨立測試，加入使用者詞彙與 prompt/profile 設定。
 - [跨平台依賴編譯困難] → 先建立 feature flags，MacOS/Windows adapter 分開建置，core 保持平台無關。
 - [技術選型過早定案] → 任務中加入 benchmark 與決策記錄，不把 VAD、模型大小、雲端 fallback 寫死。
+- [UI scope 膨脹拖慢 MVP] → HUD 與 onboarding 做 MVP 必要狀態；preview-first、debug retention、完整 vocabulary manager、advanced diagnostics 僅預留邊界，不在此變更完整實作。
 
 ## Migration Plan
 
 1. 建立 core crate/module skeleton 與共用型別，現有文件不需要遷移。
 2. 實作 mock engine 與 mock insertion adapter，先讓端到端流程可測。
 3. 接入 OpenAI-compatible endpoint backend、API key 儲存與基本音訊擷取。
-4. 接入平台文字注入 MVP 與 Tauri 設定/診斷 UI。
-5. 用基準測試資料調整 provider、音訊格式、VAD、後處理與平台策略。
+4. 接入平台文字注入 MVP、HUD/pill、first-run onboarding 與 Tauri 設定/診斷 UI。
+5. 用基準測試資料調整 provider、音訊格式、VAD、後處理、HUD 狀態與平台策略。
 
 Rollback：此變更主要新增模組與規格；若某個 backend 或 adapter 不穩定，可用 feature flag 關閉，保留 mock path 與 core API。
 
@@ -182,9 +228,10 @@ Rollback：此變更主要新增模組與規格；若某個 backend 或 adapter 
 
 - 平台優先 → macOS（Decision 9）。
 - Partial transcript → SSE streaming 為 MVP，Realtime WebSocket 列為下一階段（Decision 10）。
-- 音訊上傳格式 → 16 kHz mono PCM WAV（Decision 11）。
+- 音訊傳輸策略 → core canonical audio 為 16 kHz mono PCM；batch/SSE 透過可替換 `UploadAudioEncoder`，MVP 預設 16 kHz mono PCM WAV；壓縮格式保留未來插槽（Decision 11）。
 - 預設 provider/model → OpenAI 官方 `gpt-4o-mini-transcribe` 為 default，可在設定切換 `gpt-4o-transcribe` / `whisper-1` 或自訂 base URL（Decision 3 matrix）。
 - API key 儲存 → macOS Keychain via `tauri-plugin-keyring`，環境變數作為 dev override 但 UI 揭露來源，不寫入 plain config（Decision 8 + tasks 7.2）。
+- UI 主路徑 → HUD/pill 與 first-run onboarding 是 MVP 必要；preview-first、debug retention、完整 vocabulary manager、advanced diagnostics 僅預留邊界（Decision 13）。
 
 ## Open Questions（尚未鎖定）
 

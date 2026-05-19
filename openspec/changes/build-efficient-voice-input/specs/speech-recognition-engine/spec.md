@@ -56,15 +56,30 @@ The system SHALL record recognition latency and model metadata for each recognit
 - **THEN** the result includes a stable error code and diagnostic metadata without raw audio content
 
 ### Requirement: Engine audio input contract
-The system SHALL require recognition engines to accept 16 kHz mono signed 16-bit PCM audio segments as the canonical input format for the batch and SSE streaming paths.
+The system SHALL require recognition engines to accept 16 kHz mono signed 16-bit PCM audio segments as the canonical in-process audio format for the batch and SSE streaming paths.
 
 #### Scenario: Canonical audio submitted
 - **WHEN** the capture pipeline submits a 16 kHz mono int16 PCM segment
-- **THEN** the engine packages it for the configured backend without requiring the caller to re-encode it
+- **THEN** the engine accepts the segment without requiring the caller to choose a file container or transport encoding
 
 #### Scenario: Unsupported audio submitted
 - **WHEN** an engine receives audio in a format other than the canonical contract
 - **THEN** the engine rejects the request with an audio format error and does not attempt recognition
+
+### Requirement: Pluggable upload audio encoding
+The system SHALL encode canonical PCM audio into provider upload payloads through a replaceable upload audio encoder, with WAV as the MVP default.
+
+#### Scenario: Default WAV encoder used
+- **WHEN** the OpenAI-compatible batch or SSE path prepares a canonical audio segment for upload in the MVP configuration
+- **THEN** the backend uses the default upload encoder to produce a 16 kHz mono PCM WAV multipart payload with content type, filename, duration, encoded size, and codec/container metadata
+
+#### Scenario: Future compressed encoder configured
+- **WHEN** a future WebM/Opus, M4A/AAC, MP3, or provider-specific encoder is enabled after capability verification
+- **THEN** the backend can use the smaller provider-supported payload without changing voice session lifecycle, capture, post-processing, or insertion behavior
+
+#### Scenario: Encoder unsupported by provider
+- **WHEN** the selected upload encoder is not supported by the configured endpoint or fails provider capability probing
+- **THEN** the engine refuses that encoder or falls back to the verified WAV encoder and surfaces the downgrade in diagnostics
 
 ### Requirement: Streaming partial transcript path
 The system SHALL provide a streaming recognition path that emits partial transcript deltas while the session is still in the recognizing state.

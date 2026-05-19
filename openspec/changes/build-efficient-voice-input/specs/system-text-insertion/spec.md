@@ -1,14 +1,18 @@
 ## ADDED Requirements
 
 ### Requirement: Active target text insertion
-The system SHALL insert finalized text into the currently active text target through a platform text insertion adapter.
+The system SHALL insert finalized text into the currently active text target through a platform text insertion adapter when the selected output mode requires automatic insertion.
 
-#### Scenario: Active text field available
-- **WHEN** final text is ready and the operating system reports an active text target
+#### Scenario: Auto-insert mode with active text field available
+- **WHEN** final text is ready, output mode is auto-insert, and the operating system reports an active text target
 - **THEN** the system inserts the final text at the current cursor position
 
+#### Scenario: Clipboard-only mode selected
+- **WHEN** final text is ready and output mode is clipboard-only
+- **THEN** the system copies the final text to the clipboard and does not invoke the platform text insertion adapter
+
 #### Scenario: No active text target
-- **WHEN** final text is ready but no active text target is available
+- **WHEN** final text is ready, output mode is auto-insert, and no active text target is available
 - **THEN** the system returns an insertion target error and does not discard the final text
 
 ### Requirement: Platform adapter abstraction

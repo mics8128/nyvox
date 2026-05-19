@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Voice input settings
-The system SHALL provide persistent settings for hotkey behavior, language profile, OpenAI-compatible endpoint, recognition model, capture limits, and partial-transcript display preference.
+The system SHALL provide persistent settings for hotkey behavior, language profile, OpenAI-compatible endpoint, recognition model, capture limits, partial-transcript display preference, output mode, onboarding completion, and remote-disclosure acknowledgement.
 
 #### Scenario: Settings saved
 - **WHEN** the user changes voice input settings
@@ -14,6 +14,14 @@ The system SHALL provide persistent settings for hotkey behavior, language profi
 #### Scenario: Partial transcript toggle
 - **WHEN** the user enables or disables partial transcript display
 - **THEN** subsequent sessions use the streaming recognition path when enabled and the batch path when disabled, regardless of provider streaming capability
+
+#### Scenario: Output mode configured
+- **WHEN** the user selects auto-insert or clipboard-only output mode
+- **THEN** subsequent sessions apply that output mode after post-processing final text
+
+#### Scenario: Onboarding state persisted
+- **WHEN** the user completes first-run onboarding and acknowledges remote recognition disclosure
+- **THEN** the system persists completion and acknowledgement state without storing API keys in plain settings
 
 ### Requirement: API key storage
 The system SHALL store API keys in the macOS Keychain via the platform keyring integration and SHALL never persist keys to plain configuration files.
@@ -42,7 +50,7 @@ The system SHALL expose diagnostic status for microphone, Accessibility, and Inp
 - **THEN** diagnostics report the specific blocked permission and provide a remediation pointer to the relevant System Settings pane
 
 ### Requirement: Endpoint and model diagnostics
-The system SHALL expose recognition backend status, including configured endpoint host, selected model, credential presence, provider capability classification, and provider compatibility.
+The system SHALL expose recognition backend status, including configured endpoint host, selected model, credential presence, provider capability classification, selected upload encoder, accepted upload format metadata where available, and provider compatibility.
 
 #### Scenario: Endpoint ready
 - **WHEN** the endpoint base URL, API key, and model are configured and compatible with the selected backend
@@ -72,11 +80,11 @@ The system SHALL detect and report when the configured recognition endpoint is n
 - **THEN** diagnostics clear the reachability error on the next successful probe or session
 
 ### Requirement: Privacy-preserving performance diagnostics
-The system SHALL collect performance diagnostics for capture, recognition, post-processing, and insertion without storing raw audio by default.
+The system SHALL collect performance diagnostics for capture, upload encoding, recognition, post-processing, and insertion without storing raw audio by default.
 
 #### Scenario: Session completes
 - **WHEN** a voice input session completes
-- **THEN** diagnostics include stage timings, first-delta latency when streaming was used, selected backend, sanitized endpoint host, selected model, and final status
+- **THEN** diagnostics include stage timings, upload encoder name, encoded payload size, first-delta latency when streaming was used, selected backend, sanitized endpoint host, selected model, and final status
 
 #### Scenario: Debug audio disabled
 - **WHEN** diagnostics are collected under default settings
