@@ -48,10 +48,10 @@
 - [x] 4.10 Add tests using a mocked HTTP server for WAV encoder metadata, batch success, batch failure, SSE streaming success, SSE mid-stream error, unsupported upload format, and provider downgrade
 - [x] 4.11 Preserve local-recognition extension point without implementing Whisper.cpp in this change
 - [x] 4.12 Reserve interface slot for a Realtime WebSocket adapter (PCM16 24 kHz, `input_audio_buffer.append`, transcription delta/completed) — implementation deferred to a follow-up milestone
-- [ ] 4.13 Implement partial transcript event ordering: stamp every SSE delta with a monotonically increasing per-request sequence number, drop out-of-order deltas with diagnostic recording, and ignore any delta or completed event arriving after a completed event for the same request
-- [ ] 4.14 Implement the recognition retry/backoff policy: bounded retries with exponential backoff on 5xx and connection reset, honor 429 retry hints up to a configured maximum wait, apply configured default backoff on 429 without a hint, do not retry 401/403/quota-exhausted, and on SSE failure after partials with retry budget exhausted, fall back to a single batch attempt on the same audio while preserving delivered partials and marking the result as recovered-via-batch in diagnostics
-- [ ] 4.15 Surface rate-limit waits to the session/UI so the HUD can show a paused-by-rate-limit state instead of an unexplained delay
-- [ ] 4.16 Add tests for delta sequence ordering, out-of-order delta drop, delta-after-completed handling, 5xx retry with backoff, 429 with and without retry hint, 401/403/quota no-retry, and SSE-to-batch recovery
+- [x] 4.13 Implement partial transcript event ordering: stamp every SSE delta with a monotonically increasing per-request sequence number, drop out-of-order deltas with diagnostic recording, and ignore any delta or completed event arriving after a completed event for the same request
+- [x] 4.14 Implement the recognition retry/backoff policy: bounded retries with exponential backoff on 5xx and connection reset, honor 429 retry hints up to a configured maximum wait, apply configured default backoff on 429 without a hint, do not retry 401/403/quota-exhausted, and on SSE failure after partials with retry budget exhausted, fall back to a single batch attempt on the same audio while preserving delivered partials and marking the result as recovered-via-batch in diagnostics
+- [x] 4.15 Surface rate-limit waits to the session/UI so the HUD can show a paused-by-rate-limit state instead of an unexplained delay
+- [x] 4.16 Add tests for delta sequence ordering, out-of-order delta drop, delta-after-completed handling, 5xx retry with backoff, 429 with and without retry hint, 401/403/quota no-retry, and SSE-to-batch recovery
 
 ## 5. Text Post-Processing
 

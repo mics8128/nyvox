@@ -5,6 +5,8 @@
 //! later tasks.
 
 use std::io::{BufRead, BufReader};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use nyvox_core::audio::samples_to_duration;
@@ -15,7 +17,7 @@ use nyvox_core::types::{
     UploadPayloadMetadata,
 };
 use reqwest::blocking::{multipart, Client};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::StatusCode;
 use serde::Deserialize;
 
@@ -33,6 +35,7 @@ pub struct OpenAiCompatibleConfig {
     pub prompt: Option<String>,
     pub headers: Vec<(String, String)>,
     pub upload_encoder: UploadEncoderKind,
+    pub retry: RecognitionRetryConfig,
 }
 
 impl OpenAiCompatibleConfig {
@@ -122,8 +125,55 @@ impl Default for OpenAiCompatibleConfig {
             prompt: None,
             headers: Vec::new(),
             upload_encoder: UploadEncoderKind::WavPcm16,
+            retry: RecognitionRetryConfig::default(),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecognitionRetryConfig {
+    pub batch_max_retries: u8,
+    pub sse_max_retries: u8,
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
+    pub default_rate_limit_backoff: Duration,
+    pub max_rate_limit_wait: Duration,
+}
+
+impl Default for RecognitionRetryConfig {
+    fn default() -> Self {
+        Self {
+            batch_max_retries: 2,
+            sse_max_retries: 1,
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(4),
+            default_rate_limit_backoff: Duration::from_secs(2),
+            max_rate_limit_wait: Duration::from_secs(30),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecognitionDiagnosticsSnapshot {
+    pub partial_deltas_dropped: u64,
+    pub events_after_completed_ignored: u64,
+    pub retry_attempts: Vec<RecognitionRetryAttempt>,
+    pub rate_limit_waits: Vec<RateLimitWait>,
+    pub provider_downgraded_to_batch: bool,
+    pub recovered_via_batch: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecognitionRetryAttempt {
+    pub attempt: u8,
+    pub code: StableErrorCode,
+    pub wait: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RateLimitWait {
+    pub wait: Duration,
+    pub hinted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +213,7 @@ pub struct OpenAiCompatibleEngine {
     config: OpenAiCompatibleConfig,
     client: Client,
     wav_encoder: WavPcm16UploadEncoder,
+    diagnostics: Arc<Mutex<RecognitionDiagnosticsSnapshot>>,
 }
 
 impl OpenAiCompatibleEngine {
@@ -176,11 +227,61 @@ impl OpenAiCompatibleEngine {
             config,
             client,
             wav_encoder: WavPcm16UploadEncoder,
+            diagnostics: Arc::new(Mutex::new(RecognitionDiagnosticsSnapshot::default())),
         })
     }
 
     pub fn config(&self) -> &OpenAiCompatibleConfig {
         &self.config
+    }
+
+    pub fn diagnostics(&self) -> RecognitionDiagnosticsSnapshot {
+        self.diagnostics.lock().expect("diagnostics lock").clone()
+    }
+
+    fn reset_diagnostics(&self) {
+        *self.diagnostics.lock().expect("diagnostics lock") =
+            RecognitionDiagnosticsSnapshot::default();
+    }
+
+    fn record_retry_attempt(&self, attempt: u8, code: StableErrorCode, wait: Duration) {
+        self.diagnostics
+            .lock()
+            .expect("diagnostics lock")
+            .retry_attempts
+            .push(RecognitionRetryAttempt {
+                attempt,
+                code,
+                wait,
+            });
+    }
+
+    fn record_rate_limit_wait(&self, wait: Duration, hinted: bool) {
+        self.diagnostics
+            .lock()
+            .expect("diagnostics lock")
+            .rate_limit_waits
+            .push(RateLimitWait { wait, hinted });
+    }
+
+    fn record_streaming_downgrade(&self) {
+        self.diagnostics
+            .lock()
+            .expect("diagnostics lock")
+            .provider_downgraded_to_batch = true;
+    }
+
+    fn record_batch_recovery(&self) {
+        self.diagnostics
+            .lock()
+            .expect("diagnostics lock")
+            .recovered_via_batch = true;
+    }
+
+    fn record_ordering_diagnostics(&self, ordering: &SseOrderingDiagnostics) {
+        let mut diagnostics = self.diagnostics.lock().expect("diagnostics lock");
+        diagnostics.partial_deltas_dropped += ordering.partial_deltas_dropped;
+        diagnostics.events_after_completed_ignored += ordering.events_after_completed_ignored;
     }
 
     pub fn probe_capabilities(&self, options: &RecognitionOptions) -> ProviderCapabilityReport {
@@ -298,6 +399,11 @@ impl OpenAiCompatibleEngine {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(ToOwned::to_owned);
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_retry_after);
 
         Ok(RawTranscriptionHttpResponse {
             status,
@@ -305,6 +411,7 @@ impl OpenAiCompatibleEngine {
             content_type,
             upload_metadata: metadata,
             upload_encoding,
+            retry_after,
         })
     }
 
@@ -323,7 +430,163 @@ impl OpenAiCompatibleEngine {
             content_type: raw.content_type,
             upload_metadata: raw.upload_metadata,
             upload_encoding: raw.upload_encoding,
+            retry_after: raw.retry_after,
         })
+    }
+
+    fn transcribe_batch_internal(
+        &self,
+        audio: &AudioSegment,
+        options: &RecognitionOptions,
+        reset_diagnostics: bool,
+        allow_retries: bool,
+    ) -> Result<TranscriptResult, StableErrorCode> {
+        if reset_diagnostics {
+            self.reset_diagnostics();
+        }
+
+        let max_retries = if allow_retries {
+            self.config.retry.batch_max_retries
+        } else {
+            0
+        };
+        let mut attempt = 0_u8;
+
+        loop {
+            match self.transcribe_batch_once(audio, options) {
+                Ok(result) => return Ok(result),
+                Err(failure) if should_retry(failure.code) && attempt < max_retries => {
+                    attempt += 1;
+                    let (wait, hinted) = self.retry_wait_for(attempt, &failure);
+                    if failure.code == StableErrorCode::ProviderRateLimited {
+                        self.record_rate_limit_wait(wait, hinted);
+                    }
+                    self.record_retry_attempt(attempt, failure.code, wait);
+                    sleep_for_retry(wait);
+                }
+                Err(failure) => return Err(failure.code),
+            }
+        }
+    }
+
+    fn transcribe_batch_once(
+        &self,
+        audio: &AudioSegment,
+        options: &RecognitionOptions,
+    ) -> Result<TranscriptResult, ProviderFailure> {
+        let started = Instant::now();
+        let model = self.config.model(options).map_err(ProviderFailure::from)?;
+
+        let network_started = Instant::now();
+        let response = self
+            .send_transcription_request(audio, options, false)
+            .map_err(ProviderFailure::from)?;
+        let network_round_trip = network_started.elapsed();
+
+        if !response.status.is_success() {
+            return Err(ProviderFailure {
+                code: map_provider_status(response.status, &response.body),
+                retry_after: response.retry_after,
+            });
+        }
+
+        let payload: OpenAiTranscriptionResponse = serde_json::from_str(&response.body)
+            .map_err(|_| ProviderFailure::from(StableErrorCode::ProviderIncompatible))?;
+        let text = payload
+            .text
+            .ok_or_else(|| ProviderFailure::from(StableErrorCode::ProviderIncompatible))?;
+
+        Ok(TranscriptResult {
+            request_id: RecognitionRequestId(0),
+            text,
+            language: Some(RecognizedLanguage {
+                primary: options.language_preference,
+                confidence_millis: None,
+            }),
+            finality: TranscriptFinality::Final,
+            timing: TimingMetrics {
+                upload_encoding: Some(response.upload_encoding),
+                network_round_trip: Some(network_round_trip),
+                total: Some(started.elapsed()),
+                ..TimingMetrics::default()
+            },
+            model: Some(payload.model.unwrap_or(model)),
+        })
+    }
+
+    fn transcribe_stream_once(
+        &self,
+        audio: &AudioSegment,
+        options: &RecognitionOptions,
+        partial: &mut dyn FnMut(TranscriptResult),
+    ) -> Result<TranscriptResult, StreamFailure> {
+        let started = Instant::now();
+        let model = self.config.model(options).map_err(ProviderFailure::from)?;
+        let network_started = Instant::now();
+        let raw = self
+            .send_raw_transcription_request(audio, options, true)
+            .map_err(ProviderFailure::from)?;
+        let network_round_trip = network_started.elapsed();
+
+        if is_streaming_rejected(raw.status) {
+            return Err(StreamFailure::DowngradeToBatch);
+        }
+
+        if !raw.status.is_success() {
+            let retry_after = raw.retry_after;
+            let body = raw.response.text().map_err(map_reqwest_error)?;
+            return Err(ProviderFailure {
+                code: map_provider_status(raw.status, &body),
+                retry_after,
+            }
+            .into());
+        }
+
+        let content_type = raw.content_type.as_deref().unwrap_or_default();
+        if !content_type
+            .to_ascii_lowercase()
+            .contains("text/event-stream")
+        {
+            return Err(StreamFailure::DowngradeToBatch);
+        }
+
+        let mut state = SseTranscriptState::new(model, options.language_preference, started);
+        let upload_encoding = raw.upload_encoding;
+        let reader = BufReader::new(raw.response);
+        for line in reader.lines() {
+            let line = line.map_err(|_| StableErrorCode::StreamingFailed)?;
+            state.ingest_line(&line, partial)?;
+        }
+        state.flush_event(partial)?;
+
+        let ordering = state.ordering_diagnostics().clone();
+        let delivered_partials = state.delivered_partial_count();
+        let result = state.into_final_result(upload_encoding, network_round_trip);
+        self.record_ordering_diagnostics(&ordering);
+
+        match result {
+            Ok(result) => Ok(result),
+            Err(_error) if delivered_partials > 0 => Err(StreamFailure::AfterPartials),
+            Err(error) => Err(StreamFailure::Failed(ProviderFailure::from(error))),
+        }
+    }
+
+    fn retry_wait_for(&self, attempt: u8, failure: &ProviderFailure) -> (Duration, bool) {
+        if failure.code == StableErrorCode::ProviderRateLimited {
+            if let Some(wait) = failure.retry_after {
+                return (wait.min(self.config.retry.max_rate_limit_wait), true);
+            }
+            return (self.config.retry.default_rate_limit_backoff, false);
+        }
+
+        let multiplier = 1_u32.checked_shl((attempt - 1) as u32).unwrap_or(u32::MAX);
+        let wait = self
+            .config
+            .retry
+            .initial_backoff
+            .saturating_mul(multiplier)
+            .min(self.config.retry.max_backoff);
+        (wait, false)
     }
 
     fn encoder(&self) -> Result<&dyn UploadAudioEncoder, StableErrorCode> {
@@ -351,6 +614,7 @@ struct RawTranscriptionHttpResponse {
     content_type: Option<String>,
     upload_metadata: UploadPayloadMetadata,
     upload_encoding: Duration,
+    retry_after: Option<Duration>,
 }
 
 #[derive(Clone, Debug)]
@@ -360,6 +624,41 @@ struct TranscriptionHttpResponse {
     content_type: Option<String>,
     upload_metadata: UploadPayloadMetadata,
     upload_encoding: Duration,
+    retry_after: Option<Duration>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProviderFailure {
+    code: StableErrorCode,
+    retry_after: Option<Duration>,
+}
+
+impl From<StableErrorCode> for ProviderFailure {
+    fn from(code: StableErrorCode) -> Self {
+        Self {
+            code,
+            retry_after: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamFailure {
+    DowngradeToBatch,
+    AfterPartials,
+    Failed(ProviderFailure),
+}
+
+impl From<ProviderFailure> for StreamFailure {
+    fn from(failure: ProviderFailure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+impl From<StableErrorCode> for StreamFailure {
+    fn from(code: StableErrorCode) -> Self {
+        Self::Failed(ProviderFailure::from(code))
+    }
 }
 
 impl SpeechRecognitionEngine for OpenAiCompatibleEngine {
@@ -368,37 +667,7 @@ impl SpeechRecognitionEngine for OpenAiCompatibleEngine {
         audio: &AudioSegment,
         options: &RecognitionOptions,
     ) -> Result<TranscriptResult, StableErrorCode> {
-        let started = Instant::now();
-        let model = self.config.model(options)?;
-
-        let network_started = Instant::now();
-        let response = self.send_transcription_request(audio, options, false)?;
-        let network_round_trip = network_started.elapsed();
-
-        if !response.status.is_success() {
-            return Err(map_provider_status(response.status, &response.body));
-        }
-
-        let payload: OpenAiTranscriptionResponse = serde_json::from_str(&response.body)
-            .map_err(|_| StableErrorCode::ProviderIncompatible)?;
-        let text = payload.text.ok_or(StableErrorCode::ProviderIncompatible)?;
-
-        Ok(TranscriptResult {
-            request_id: RecognitionRequestId(0),
-            text,
-            language: Some(RecognizedLanguage {
-                primary: options.language_preference,
-                confidence_millis: None,
-            }),
-            finality: TranscriptFinality::Final,
-            timing: TimingMetrics {
-                upload_encoding: Some(response.upload_encoding),
-                network_round_trip: Some(network_round_trip),
-                total: Some(started.elapsed()),
-                ..TimingMetrics::default()
-            },
-            model: Some(payload.model.unwrap_or(model)),
-        })
+        self.transcribe_batch_internal(audio, options, true, true)
     }
 
     fn transcribe_stream(
@@ -407,43 +676,40 @@ impl SpeechRecognitionEngine for OpenAiCompatibleEngine {
         options: &RecognitionOptions,
         partial: &mut dyn FnMut(TranscriptResult),
     ) -> Result<TranscriptResult, StableErrorCode> {
+        self.reset_diagnostics();
+
         if !options.partial_transcripts {
-            return self.transcribe_batch(audio, options);
+            return self.transcribe_batch_internal(audio, options, false, true);
         }
 
-        let started = Instant::now();
-        let model = self.config.model(options)?;
-        let network_started = Instant::now();
-        let raw = self.send_raw_transcription_request(audio, options, true)?;
-        let network_round_trip = network_started.elapsed();
+        let max_retries = self.config.retry.sse_max_retries;
+        let mut attempt = 0_u8;
 
-        if is_streaming_rejected(raw.status) {
-            return self.transcribe_batch(audio, options);
+        loop {
+            match self.transcribe_stream_once(audio, options, partial) {
+                Ok(result) => return Ok(result),
+                Err(StreamFailure::DowngradeToBatch) => {
+                    self.record_streaming_downgrade();
+                    return self.transcribe_batch_internal(audio, options, false, true);
+                }
+                Err(StreamFailure::AfterPartials) => {
+                    self.record_batch_recovery();
+                    return self.transcribe_batch_internal(audio, options, false, false);
+                }
+                Err(StreamFailure::Failed(failure))
+                    if should_retry(failure.code) && attempt < max_retries =>
+                {
+                    attempt += 1;
+                    let (wait, hinted) = self.retry_wait_for(attempt, &failure);
+                    if failure.code == StableErrorCode::ProviderRateLimited {
+                        self.record_rate_limit_wait(wait, hinted);
+                    }
+                    self.record_retry_attempt(attempt, failure.code, wait);
+                    sleep_for_retry(wait);
+                }
+                Err(StreamFailure::Failed(failure)) => return Err(failure.code),
+            }
         }
-
-        if !raw.status.is_success() {
-            let body = raw.response.text().map_err(map_reqwest_error)?;
-            return Err(map_provider_status(raw.status, &body));
-        }
-
-        let content_type = raw.content_type.as_deref().unwrap_or_default();
-        if !content_type
-            .to_ascii_lowercase()
-            .contains("text/event-stream")
-        {
-            return self.transcribe_batch(audio, options);
-        }
-
-        let mut state = SseTranscriptState::new(model, options.language_preference, started);
-        let upload_encoding = raw.upload_encoding;
-        let reader = BufReader::new(raw.response);
-        for line in reader.lines() {
-            let line = line.map_err(|_| StableErrorCode::StreamingFailed)?;
-            state.ingest_line(&line, partial)?;
-        }
-        state.flush_event(partial)?;
-
-        state.into_final_result(upload_encoding, network_round_trip)
     }
 }
 
@@ -506,6 +772,12 @@ struct OpenAiTranscriptionResponse {
     model: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SseOrderingDiagnostics {
+    partial_deltas_dropped: u64,
+    events_after_completed_ignored: u64,
+}
+
 #[derive(Debug)]
 struct SseTranscriptState {
     model: String,
@@ -517,7 +789,10 @@ struct SseTranscriptState {
     final_text: Option<String>,
     completed: bool,
     next_sequence: u64,
+    last_upstream_sequence: Option<u64>,
+    delivered_partial_count: u64,
     first_delta_latency: Option<Duration>,
+    ordering_diagnostics: SseOrderingDiagnostics,
 }
 
 impl SseTranscriptState {
@@ -532,7 +807,10 @@ impl SseTranscriptState {
             final_text: None,
             completed: false,
             next_sequence: 1,
+            last_upstream_sequence: None,
+            delivered_partial_count: 0,
             first_delta_latency: None,
+            ordering_diagnostics: SseOrderingDiagnostics::default(),
         }
     }
 
@@ -571,20 +849,33 @@ impl SseTranscriptState {
 
         if event == "transcript.text.delta" {
             if self.completed {
+                self.ordering_diagnostics.events_after_completed_ignored += 1;
                 return Ok(());
             }
 
-            let text = extract_sse_text(&data)?;
-            if !text.is_empty() {
+            let sse_event = extract_sse_text_event(&data)?;
+            if let Some(upstream_sequence) = sse_event.upstream_sequence {
+                if self
+                    .last_upstream_sequence
+                    .is_some_and(|last_sequence| upstream_sequence <= last_sequence)
+                {
+                    self.ordering_diagnostics.partial_deltas_dropped += 1;
+                    return Ok(());
+                }
+                self.last_upstream_sequence = Some(upstream_sequence);
+            }
+
+            if !sse_event.text.is_empty() {
                 if self.first_delta_latency.is_none() {
                     self.first_delta_latency = Some(self.started.elapsed());
                 }
                 let sequence = self.next_sequence;
                 self.next_sequence += 1;
-                self.accumulated_text.push_str(&text);
+                self.delivered_partial_count += 1;
+                self.accumulated_text.push_str(&sse_event.text);
                 partial(TranscriptResult {
                     request_id: RecognitionRequestId(0),
-                    text,
+                    text: sse_event.text,
                     language: Some(RecognizedLanguage {
                         primary: self.language_preference,
                         confidence_millis: None,
@@ -599,19 +890,28 @@ impl SseTranscriptState {
             }
         } else if event == "transcript.text.done" {
             if self.completed {
+                self.ordering_diagnostics.events_after_completed_ignored += 1;
                 return Ok(());
             }
 
-            let text = extract_sse_text(&data)?;
-            self.final_text = Some(if text.is_empty() {
+            let sse_event = extract_sse_text_event(&data)?;
+            self.final_text = Some(if sse_event.text.is_empty() {
                 self.accumulated_text.clone()
             } else {
-                text
+                sse_event.text
             });
             self.completed = true;
         }
 
         Ok(())
+    }
+
+    fn ordering_diagnostics(&self) -> &SseOrderingDiagnostics {
+        &self.ordering_diagnostics
+    }
+
+    fn delivered_partial_count(&self) -> u64 {
+        self.delivered_partial_count
     }
 
     fn into_final_result(
@@ -648,22 +948,37 @@ impl SseTranscriptState {
     }
 }
 
-fn extract_sse_text(data: &str) -> Result<String, StableErrorCode> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SseTextEvent {
+    text: String,
+    upstream_sequence: Option<u64>,
+}
+
+fn extract_sse_text_event(data: &str) -> Result<SseTextEvent, StableErrorCode> {
     let trimmed = data.trim();
     if trimmed.is_empty() {
-        return Ok(String::new());
+        return Ok(SseTextEvent::default());
     }
 
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        for key in ["text", "delta", "transcript"] {
-            if let Some(text) = value.get(key).and_then(serde_json::Value::as_str) {
-                return Ok(text.to_owned());
-            }
-        }
-        return Ok(String::new());
+        let text = ["text", "delta", "transcript"]
+            .into_iter()
+            .find_map(|key| value.get(key).and_then(serde_json::Value::as_str))
+            .unwrap_or_default()
+            .to_owned();
+        let upstream_sequence = ["sequence", "seq", "index"]
+            .into_iter()
+            .find_map(|key| value.get(key).and_then(serde_json::Value::as_u64));
+        return Ok(SseTextEvent {
+            text,
+            upstream_sequence,
+        });
     }
 
-    Ok(trimmed.to_owned())
+    Ok(SseTextEvent {
+        text: trimmed.to_owned(),
+        upstream_sequence: None,
+    })
 }
 
 fn is_streaming_rejected(status: StatusCode) -> bool {
@@ -685,6 +1000,25 @@ fn validate_canonical_audio(audio: &AudioSegment) -> Result<(), StableErrorCode>
         return Err(StableErrorCode::UnsupportedAudioFormat);
     }
     Ok(())
+}
+
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    value.trim().parse::<u64>().ok().map(Duration::from_secs)
+}
+
+fn sleep_for_retry(wait: Duration) {
+    if !wait.is_zero() {
+        thread::sleep(wait);
+    }
+}
+
+fn should_retry(code: StableErrorCode) -> bool {
+    matches!(
+        code,
+        StableErrorCode::NetworkUnreachable
+            | StableErrorCode::RecognitionTimeout
+            | StableErrorCode::ProviderRateLimited
+    )
 }
 
 fn map_reqwest_error(error: reqwest::Error) -> StableErrorCode {
@@ -729,6 +1063,7 @@ mod tests {
         status: u16,
         content_type: &'static str,
         body: &'static str,
+        retry_after: Option<&'static str>,
     }
 
     struct MockHttpServer {
@@ -814,11 +1149,16 @@ mod tests {
         } else {
             "OK"
         };
+        let retry_after = response
+            .retry_after
+            .map(|value| format!("Retry-After: {value}\r\n"))
+            .unwrap_or_default();
         let wire = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
             response.status,
             reason,
             response.content_type,
+            retry_after,
             response.body.len(),
             response.body
         );
@@ -831,6 +1171,7 @@ mod tests {
             status: 200,
             content_type: "application/json",
             body,
+            retry_after: None,
         }
     }
 
@@ -852,6 +1193,30 @@ mod tests {
             partial_transcripts: true,
             ..options()
         }
+    }
+
+    fn zero_wait_retry_config() -> RecognitionRetryConfig {
+        RecognitionRetryConfig {
+            batch_max_retries: 2,
+            sse_max_retries: 1,
+            initial_backoff: Duration::ZERO,
+            max_backoff: Duration::ZERO,
+            default_rate_limit_backoff: Duration::ZERO,
+            max_rate_limit_wait: Duration::ZERO,
+        }
+    }
+
+    fn engine_with_retry(
+        server: &MockHttpServer,
+        retry: RecognitionRetryConfig,
+    ) -> OpenAiCompatibleEngine {
+        OpenAiCompatibleEngine::new(OpenAiCompatibleConfig {
+            base_url: server.base_url.clone(),
+            api_key: Some("test-key".to_owned()),
+            retry,
+            ..OpenAiCompatibleConfig::default()
+        })
+        .unwrap()
     }
 
     #[test]
@@ -978,6 +1343,49 @@ mod tests {
     }
 
     #[test]
+    fn sse_parser_drops_out_of_order_deltas_and_ignores_after_completed() {
+        let mut state = SseTranscriptState::new(
+            "gpt-4o-mini-transcribe".to_owned(),
+            LanguagePreference::MixedTraditionalChineseEnglish,
+            Instant::now(),
+        );
+        let mut partials = Vec::new();
+
+        for line in [
+            "event: transcript.text.delta",
+            "data: {\"sequence\":2,\"delta\":\"new\"}",
+            "",
+            "event: transcript.text.delta",
+            "data: {\"sequence\":1,\"delta\":\"old\"}",
+            "",
+            "event: transcript.text.done",
+            "data: {\"text\":\"new\"}",
+            "",
+            "event: transcript.text.delta",
+            "data: {\"sequence\":3,\"delta\":\"late\"}",
+            "",
+            "event: transcript.text.done",
+            "data: {\"text\":\"late final\"}",
+            "",
+        ] {
+            state
+                .ingest_line(line, &mut |partial| partials.push(partial))
+                .unwrap();
+        }
+
+        let diagnostics = state.ordering_diagnostics().clone();
+        let result = state
+            .into_final_result(Duration::ZERO, Duration::ZERO)
+            .unwrap();
+
+        assert_eq!(result.text, "new");
+        assert_eq!(partials.len(), 1);
+        assert_eq!(partials[0].text, "new");
+        assert_eq!(diagnostics.partial_deltas_dropped, 1);
+        assert_eq!(diagnostics.events_after_completed_ignored, 2);
+    }
+
+    #[test]
     fn mocked_http_batch_success_maps_transcript_and_wav_upload() {
         let server = MockHttpServer::spawn(vec![json_response(
             r#"{"text":"hello nyvox","model":"gpt-4o-mini-transcribe"}"#,
@@ -1007,6 +1415,7 @@ mod tests {
             status: 401,
             content_type: "application/json",
             body: r#"{"error":{"message":"bad key"}}"#,
+            retry_after: None,
         }]);
         let engine = server.engine();
 
@@ -1023,6 +1432,7 @@ mod tests {
             status: 200,
             content_type: "text/event-stream",
             body: "event: transcript.text.delta\ndata: {\"delta\":\"hello\"}\n\nevent: transcript.text.delta\ndata: {\"delta\":\" nyvox\"}\n\nevent: transcript.text.done\ndata: {\"text\":\"hello nyvox\"}\n\n",
+            retry_after: None,
         }]);
         let engine = server.engine();
         let mut partials = Vec::new();
@@ -1050,24 +1460,31 @@ mod tests {
     }
 
     #[test]
-    fn mocked_http_sse_mid_stream_error_preserves_partials_and_fails() {
-        let server = MockHttpServer::spawn(vec![MockHttpResponse {
-            status: 200,
-            content_type: "text/event-stream",
-            body: "event: transcript.text.delta\ndata: {\"delta\":\"partial\"}\n\n",
-        }]);
+    fn mocked_http_sse_mid_stream_error_preserves_partials_and_recovers_via_batch() {
+        let server = MockHttpServer::spawn(vec![
+            MockHttpResponse {
+                status: 200,
+                content_type: "text/event-stream",
+                body: "event: transcript.text.delta\ndata: {\"delta\":\"partial\"}\n\n",
+                retry_after: None,
+            },
+            json_response(r#"{"text":"batch recovered"}"#),
+        ]);
         let engine = server.engine();
         let mut partials = Vec::new();
 
-        let result = engine.transcribe_stream(
-            &one_second_segment(),
-            &streaming_options(),
-            &mut |partial| partials.push(partial),
-        );
+        let result = engine
+            .transcribe_stream(
+                &one_second_segment(),
+                &streaming_options(),
+                &mut |partial| partials.push(partial),
+            )
+            .unwrap();
 
-        assert_eq!(result, Err(StableErrorCode::StreamingFailed));
+        assert_eq!(result.text, "batch recovered");
         assert_eq!(partials.len(), 1);
         assert_eq!(partials[0].text, "partial");
+        assert!(engine.diagnostics().recovered_via_batch);
         server.join();
     }
 
@@ -1078,6 +1495,7 @@ mod tests {
                 status: 400,
                 content_type: "application/json",
                 body: r#"{"error":{"message":"stream unsupported"}}"#,
+                retry_after: None,
             },
             json_response(r#"{"text":"batch fallback"}"#),
         ]);
@@ -1099,6 +1517,102 @@ mod tests {
         assert_eq!(server.requests().len(), 2);
         assert!(server.requests()[0].contains("name=\"stream\""));
         assert!(!server.requests()[1].contains("name=\"stream\""));
+        server.join();
+    }
+
+    #[test]
+    fn batch_5xx_retries_with_bounded_backoff() {
+        let server = MockHttpServer::spawn(vec![
+            MockHttpResponse {
+                status: 500,
+                content_type: "application/json",
+                body: r#"{"error":{"message":"temporary"}}"#,
+                retry_after: None,
+            },
+            json_response(r#"{"text":"after retry"}"#),
+        ]);
+        let engine = engine_with_retry(&server, zero_wait_retry_config());
+
+        let result = engine
+            .transcribe_batch(&one_second_segment(), &options())
+            .unwrap();
+
+        assert_eq!(result.text, "after retry");
+        assert_eq!(server.requests().len(), 2);
+        assert_eq!(engine.diagnostics().retry_attempts.len(), 1);
+        assert_eq!(
+            engine.diagnostics().retry_attempts[0].code,
+            StableErrorCode::NetworkUnreachable
+        );
+        server.join();
+    }
+
+    #[test]
+    fn batch_429_with_retry_hint_surfaces_rate_limit_wait() {
+        let server = MockHttpServer::spawn(vec![
+            MockHttpResponse {
+                status: 429,
+                content_type: "application/json",
+                body: r#"{"error":{"message":"rate limited"}}"#,
+                retry_after: Some("5"),
+            },
+            json_response(r#"{"text":"after hinted wait"}"#),
+        ]);
+        let engine = engine_with_retry(&server, zero_wait_retry_config());
+
+        let result = engine
+            .transcribe_batch(&one_second_segment(), &options())
+            .unwrap();
+
+        assert_eq!(result.text, "after hinted wait");
+        assert_eq!(engine.diagnostics().rate_limit_waits.len(), 1);
+        assert!(engine.diagnostics().rate_limit_waits[0].hinted);
+        assert_eq!(
+            engine.diagnostics().rate_limit_waits[0].wait,
+            Duration::ZERO
+        );
+        server.join();
+    }
+
+    #[test]
+    fn batch_429_without_retry_hint_uses_default_rate_limit_backoff() {
+        let server = MockHttpServer::spawn(vec![
+            MockHttpResponse {
+                status: 429,
+                content_type: "application/json",
+                body: r#"{"error":{"message":"rate limited"}}"#,
+                retry_after: None,
+            },
+            json_response(r#"{"text":"after default wait"}"#),
+        ]);
+        let engine = engine_with_retry(&server, zero_wait_retry_config());
+
+        let result = engine
+            .transcribe_batch(&one_second_segment(), &options())
+            .unwrap();
+
+        assert_eq!(result.text, "after default wait");
+        assert_eq!(engine.diagnostics().rate_limit_waits.len(), 1);
+        assert!(!engine.diagnostics().rate_limit_waits[0].hinted);
+        server.join();
+    }
+
+    #[test]
+    fn auth_and_quota_failures_are_not_retried() {
+        let server = MockHttpServer::spawn(vec![MockHttpResponse {
+            status: 403,
+            content_type: "application/json",
+            body: r#"{"error":{"message":"quota exhausted"}}"#,
+            retry_after: None,
+        }]);
+        let engine = engine_with_retry(&server, zero_wait_retry_config());
+
+        assert_eq!(
+            engine.transcribe_batch(&one_second_segment(), &options()),
+            Err(StableErrorCode::ProviderQuotaExhausted)
+        );
+        assert_eq!(server.requests().len(), 1);
+        assert!(engine.diagnostics().retry_attempts.is_empty());
         server.join();
     }
 
