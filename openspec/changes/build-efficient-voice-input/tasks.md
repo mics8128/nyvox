@@ -65,12 +65,12 @@
 
 ## 6. System Text Insertion (macOS first)
 
-- [ ] 6.1 Define `TextInsertionAdapter` interface and insertion result/error types
-- [ ] 6.2 Implement platform-neutral mock insertion adapter for integration tests
+- [x] 6.1 Define `TextInsertionAdapter` interface and insertion result/error types
+- [x] 6.2 Implement platform-neutral mock insertion adapter for integration tests
 - [ ] 6.3 Implement macOS MVP insertion adapter with CGEvent Unicode keyboard event as the primary path and pasteboard + synthesized ⌘V (with clipboard save/restore per Decision 17) as the fallback path triggered by user action on the HUD failure-recovery surface (per Decision 22); skip AXUIElement direct injection in MVP; expose explicit error variants for unsupported targets and `SecureInputBlocked`
-- [ ] 6.4 Provide Windows stub insertion adapter that returns a stable `PlatformNotSupportedYet` error and is excluded from MVP integration tests
-- [ ] 6.5 Ensure insertion failures return final text and a stable error code so the UI can offer copy/retry actions instead of losing content
-- [ ] 6.6 Add tests for successful insertion, no active target, empty text skip, insertion failure recovery, and Windows stub behavior
+- [x] 6.4 Provide Windows stub insertion adapter that returns a stable `PlatformNotSupportedYet` error and is excluded from MVP integration tests
+- [x] 6.5 Ensure insertion failures return final text and a stable error code so the UI can offer copy/retry actions instead of losing content
+- [x] 6.6 Add tests for successful insertion, no active target, empty text skip, insertion failure recovery, and Windows stub behavior
 - [ ] 6.7 Keep IMK/TSF behind a separate adapter milestone gated by verification notes and a minimal PoC
 - [ ] 6.8 If the macOS adapter uses a pasteboard-based path under auto-insert, snapshot the existing clipboard before writing and restore it within a bounded window after the paste keystroke; restore the snapshot on paste failure; ensure clipboard-only mode bypasses save/restore and that non-pasteboard adapter paths never touch the clipboard; record save/restore in diagnostics without storing the clipboard payload
 - [ ] 6.9 Implement Secure Input Field detection on macOS (via `IsSecureEventInputEnabled` or equivalent) and abort automatic insertion with a stable `SecureInputBlocked` error code while preserving the final text; require explicit user action for any clipboard handoff from the failure recovery surface; allow retry once the secure state clears

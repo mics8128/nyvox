@@ -217,6 +217,20 @@ mod tests {
     }
 
     #[test]
+    fn mock_insertion_records_successful_insertion() {
+        let adapter = MockInsertionAdapter::inserted();
+
+        let result = adapter.insert_text(InsertionRequest {
+            text: "final text".to_owned(),
+            output_mode: OutputMode::AutoInsert,
+        });
+
+        assert_eq!(result.status, InsertionStatus::Inserted);
+        assert_eq!(result.preserved_text, "final text");
+        assert_eq!(adapter.requests().len(), 1);
+    }
+
+    #[test]
     fn mock_insertion_preserves_text_on_failure() {
         let adapter = MockInsertionAdapter::failed(StableErrorCode::InsertionTargetMissing);
 
@@ -231,5 +245,34 @@ mod tests {
         );
         assert_eq!(result.preserved_text, "final text");
         assert_eq!(adapter.requests().len(), 1);
+    }
+
+    #[test]
+    fn mock_insertion_models_no_active_target_as_recoverable_failure() {
+        let adapter = MockInsertionAdapter::failed(StableErrorCode::InsertionTargetLost);
+
+        let result = adapter.insert_text(InsertionRequest {
+            text: "recover me".to_owned(),
+            output_mode: OutputMode::AutoInsert,
+        });
+
+        assert_eq!(
+            result.status,
+            InsertionStatus::Failed(StableErrorCode::InsertionTargetLost)
+        );
+        assert_eq!(result.preserved_text, "recover me");
+    }
+
+    #[test]
+    fn mock_insertion_skips_empty_text() {
+        let adapter = MockInsertionAdapter::inserted();
+
+        let result = adapter.insert_text(InsertionRequest {
+            text: String::new(),
+            output_mode: OutputMode::AutoInsert,
+        });
+
+        assert_eq!(result.status, InsertionStatus::SkippedEmpty);
+        assert_eq!(result.preserved_text, "");
     }
 }
