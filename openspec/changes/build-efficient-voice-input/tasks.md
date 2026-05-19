@@ -12,9 +12,9 @@
 
 ## 2. Project Skeleton and Core Types
 
-- [ ] 2.1 Create Rust core module/crate structure for voice sessions, recognition engines, post-processing, insertion adapters, settings, and diagnostics
-- [ ] 2.2 Define shared data types for canonical audio segments, upload-encoded payload metadata, transcript results, language preferences, timing metrics, stable error codes, and session state events
-- [ ] 2.3 Add feature flags or module boundaries so platform adapters and recognition backends can be compiled/tested independently; default build targets macOS only, Windows behind a feature flag with stub implementations
+- [x] 2.1 Create Rust core module/crate structure for voice sessions, recognition engines, post-processing, insertion adapters, settings, and diagnostics
+- [x] 2.2 Define shared data types for canonical audio segments, upload-encoded payload metadata, transcript results, language preferences, timing metrics, stable error codes, and session state events
+- [x] 2.3 Add feature flags or module boundaries so platform adapters and recognition backends can be compiled/tested independently; default build targets macOS only, Windows behind a feature flag with stub implementations
 - [ ] 2.4 Add mock recognition engine and mock insertion adapter for deterministic end-to-end tests
 
 ## 3. Voice Capture Session
@@ -113,4 +113,4 @@
 - [ ] 9.1 Document OpenAI-compatible endpoint configuration, supported request/response expectations, default WAV upload encoder behavior, future compressed encoder slots, SSE streaming support status per model, and known provider compatibility limits
 - [ ] 9.2 Document privacy behavior for remote recognition, API key storage via macOS Keychain, HUD endpoint disclosure, diagnostics scope, and debug audio opt-in policy
 - [ ] 9.3 Record unresolved decisions for VAD model, macOS injection technique, IMK strategy, Windows MVP timing, future local recognition backend, preview-first UX, debug retention UX, vocabulary manager scope, and advanced diagnostics scope
-- [ ] 9.4 Rewrite `ARCHITECTURE.md` and `ROADMAP.md` as concept-level documents that defer to specs for the implementation source of truth, removing Whisper.cpp / privacy-first MVP language
+- [x] 9.4 Rewrite `ARCHITECTURE.md` and `ROADMAP.md` as concept-level documents that defer to specs for the implementation source of truth, removing Whisper.cpp / privacy-first MVP language

@@ -1,0 +1,14 @@
+{
+  "name": "nyvox",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "pnpm --dir ui dev",
+    "build": "pnpm --dir ui build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

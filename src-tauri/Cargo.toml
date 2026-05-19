@@ -1,0 +1,19 @@
+[package]
+name = "nyvox-tauri"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Nyvox Tauri shell"
+authors = ["Nyvox Contributors"]
+
+[lib]
+name = "nyvox_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+nyvox-core.workspace = true

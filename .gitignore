@@ -2,3 +2,10 @@
 .codex
 .gemini
 .pi
+
+/target
+/node_modules
+/ui/node_modules
+/ui/dist
+/src-tauri/target
+.DS_Store

@@ -1,0 +1,16 @@
+//! Platform-neutral Nyvox core contracts.
+//!
+//! This crate holds shared types and module boundaries only. Runtime capture,
+//! network, UI, and platform implementation dependencies are added by later
+//! OpenSpec tasks.
+
+pub mod diagnostics;
+pub mod engine;
+pub mod insertion;
+pub mod post_processing;
+pub mod session;
+pub mod settings;
+pub mod types;
+
+#[cfg(feature = "windows")]
+pub mod windows;

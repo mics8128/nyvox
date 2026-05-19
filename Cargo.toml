@@ -1,0 +1,17 @@
+[workspace]
+members = [
+    "crates/nyvox-core",
+    "crates/nyvox-platform-macos",
+    "crates/nyvox-engine-openai",
+    "src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+nyvox-core = { path = "crates/nyvox-core" }
