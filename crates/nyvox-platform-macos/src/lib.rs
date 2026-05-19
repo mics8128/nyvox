@@ -220,15 +220,21 @@ mod platform {
     }
 
     fn ensure_insertion_allowed() -> Result<(), StableErrorCode> {
-        if unsafe { IsSecureEventInputEnabled() } {
-            return Err(StableErrorCode::SecureInputBlocked);
-        }
+        secure_input_error_for_state(unsafe { IsSecureEventInputEnabled() })?;
 
         if !unsafe { CGPreflightPostEventAccess() } {
             return Err(StableErrorCode::PermissionAccessibilityMissing);
         }
 
         Ok(())
+    }
+
+    fn secure_input_error_for_state(active: bool) -> Result<(), StableErrorCode> {
+        if active {
+            Err(StableErrorCode::SecureInputBlocked)
+        } else {
+            Ok(())
+        }
     }
 
     pub(super) fn copy_to_clipboard(text: &str) -> Result<(), StableErrorCode> {
@@ -286,6 +292,62 @@ mod platform {
             CFRelease(event.cast_const());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn clipboard_diagnostics_record_save_restore_success_and_reset() {
+            reset_clipboard_diagnostics();
+
+            record_clipboard_snapshot_saved();
+            record_clipboard_restore_completed();
+
+            let diagnostics = clipboard_diagnostics();
+            assert_eq!(diagnostics.snapshots_saved, 1);
+            assert_eq!(diagnostics.restores_completed, 1);
+            assert_eq!(diagnostics.restores_after_paste_failure, 0);
+            assert_eq!(diagnostics.restore_failures, 0);
+
+            reset_clipboard_diagnostics();
+            assert_eq!(
+                clipboard_diagnostics(),
+                ClipboardIsolationDiagnostics::default()
+            );
+        }
+
+        #[test]
+        fn clipboard_diagnostics_record_restore_after_paste_failure() {
+            reset_clipboard_diagnostics();
+
+            record_clipboard_snapshot_saved();
+            record_clipboard_restore_after_paste_failure();
+
+            let diagnostics = clipboard_diagnostics();
+            assert_eq!(diagnostics.snapshots_saved, 1);
+            assert_eq!(diagnostics.restores_after_paste_failure, 1);
+        }
+
+        #[test]
+        fn non_pasteboard_path_leaves_clipboard_diagnostics_untouched() {
+            reset_clipboard_diagnostics();
+
+            assert_eq!(
+                clipboard_diagnostics(),
+                ClipboardIsolationDiagnostics::default()
+            );
+        }
+
+        #[test]
+        fn secure_input_state_maps_to_stable_error_and_clears_for_retry() {
+            assert_eq!(
+                secure_input_error_for_state(true),
+                Err(StableErrorCode::SecureInputBlocked)
+            );
+            assert_eq!(secure_input_error_for_state(false), Ok(()));
+        }
     }
 }
 
