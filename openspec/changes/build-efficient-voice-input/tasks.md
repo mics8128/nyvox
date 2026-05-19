@@ -36,15 +36,15 @@
 
 ## 4. OpenAI-Compatible Recognition Backend
 
-- [ ] 4.1 Define `SpeechRecognitionEngine` interface used by the capture pipeline, exposing both `transcribe_batch` and `transcribe_stream` paths
-- [ ] 4.2 Implement OpenAI-compatible batch backend (`POST /v1/audio/transcriptions`) with configurable base URL, API key, model, timeout, language/profile, optional `prompt`, optional headers, and selected upload encoder (default `wav-pcm16`)
-- [ ] 4.3 Define an `UploadAudioEncoder` boundary that accepts canonical 16 kHz mono int16 PCM and returns provider upload payload bytes plus content type, filename/extension, encoded size, duration, and codec/container metadata
-- [ ] 4.4 Implement the MVP `wav-pcm16` upload encoder and use it for both batch transcription and SSE transcription requests
-- [ ] 4.5 Reserve encoder slots for future WebM/Opus, M4A/AAC, MP3, or provider-specific compressed uploads, gated by provider capability probing and benchmark results; do not implement compressed encoders in this change
-- [ ] 4.6 Map provider responses into common transcript results after upload encoding succeeds
-- [ ] 4.7 Implement sanitized error handling for missing config, auth failure, rate limit, timeout, network unreachable, encoder failure, unsupported upload format, and incompatible response shape; all error variants carry stable codes for diagnostics
-- [ ] 4.8 Implement provider capability smoke test that probes batch, SSE streaming, accepted MVP WAV upload behavior, and (later) realtime support without storing audio or secrets
-- [ ] 4.9 Implement SSE streaming path with `stream=true`, consuming `transcript.text.delta` / `transcript.text.done` events and emitting partial transcripts to the session; auto-fallback to batch when provider rejects streaming
+- [x] 4.1 Define `SpeechRecognitionEngine` interface used by the capture pipeline, exposing both `transcribe_batch` and `transcribe_stream` paths
+- [x] 4.2 Implement OpenAI-compatible batch backend (`POST /v1/audio/transcriptions`) with configurable base URL, API key, model, timeout, language/profile, optional `prompt`, optional headers, and selected upload encoder (default `wav-pcm16`)
+- [x] 4.3 Define an `UploadAudioEncoder` boundary that accepts canonical 16 kHz mono int16 PCM and returns provider upload payload bytes plus content type, filename/extension, encoded size, duration, and codec/container metadata
+- [x] 4.4 Implement the MVP `wav-pcm16` upload encoder and use it for both batch transcription and SSE transcription requests
+- [x] 4.5 Reserve encoder slots for future WebM/Opus, M4A/AAC, MP3, or provider-specific compressed uploads, gated by provider capability probing and benchmark results; do not implement compressed encoders in this change
+- [x] 4.6 Map provider responses into common transcript results after upload encoding succeeds
+- [x] 4.7 Implement sanitized error handling for missing config, auth failure, rate limit, timeout, network unreachable, encoder failure, unsupported upload format, and incompatible response shape; all error variants carry stable codes for diagnostics
+- [x] 4.8 Implement provider capability smoke test that probes batch, SSE streaming, accepted MVP WAV upload behavior, and (later) realtime support without storing audio or secrets
+- [x] 4.9 Implement SSE streaming path with `stream=true`, consuming `transcript.text.delta` / `transcript.text.done` events and emitting partial transcripts to the session; auto-fallback to batch when provider rejects streaming
 - [ ] 4.10 Add tests using a mocked HTTP server for WAV encoder metadata, batch success, batch failure, SSE streaming success, SSE mid-stream error, unsupported upload format, and provider downgrade
 - [ ] 4.11 Preserve local-recognition extension point without implementing Whisper.cpp in this change
 - [ ] 4.12 Reserve interface slot for a Realtime WebSocket adapter (PCM16 24 kHz, `input_audio_buffer.append`, transcription delta/completed) — implementation deferred to a follow-up milestone
