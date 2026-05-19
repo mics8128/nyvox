@@ -51,3 +51,37 @@ The system SHALL record insertion success, failure category, and adapter timing 
 #### Scenario: Failed insertion recorded
 - **WHEN** text insertion fails
 - **THEN** diagnostics include adapter type, stable error code, and elapsed time without recording the inserted text body
+
+### Requirement: Clipboard side-effect isolation
+The system SHALL avoid mutating the user's clipboard as a side effect of automatic insertion when the user has not selected clipboard-only output.
+
+#### Scenario: Pasteboard fallback save and restore
+- **WHEN** the insertion adapter falls back to a pasteboard-based path (such as pasteboard + paste keystroke) under auto-insert mode
+- **THEN** the adapter snapshots the existing clipboard contents before writing, restores them within a bounded window after the paste completes, and records the save/restore in diagnostics without storing the clipboard payload
+
+#### Scenario: Restore on insertion failure
+- **WHEN** a pasteboard-based insertion path is used and the paste step fails before the user could observe inserted text
+- **THEN** the adapter restores the snapshot clipboard contents and surfaces the failure through the standard insertion error path
+
+#### Scenario: Clipboard-only mode bypasses save and restore
+- **WHEN** the active output mode is clipboard-only
+- **THEN** the adapter writes the final text to the clipboard as the intentional output and does not snapshot or restore prior clipboard contents
+
+#### Scenario: Adapter path that does not touch clipboard
+- **WHEN** the insertion adapter uses a path that does not interact with the clipboard, such as a direct keyboard event path
+- **THEN** the adapter does not read, write, snapshot, or restore the clipboard
+
+### Requirement: Secure input field protection
+The system SHALL detect when the active text target is a secure input field and SHALL refuse to inject text into it.
+
+#### Scenario: Secure input detected before injection
+- **WHEN** the platform reports that secure event input or a secure text entry field is active at the moment insertion would occur
+- **THEN** the adapter aborts automatic insertion, returns a stable `SecureInputBlocked` error code with preserved final text, and the UI surfaces the block without inserting into the secure field
+
+#### Scenario: Secure input fallback to clipboard prompt
+- **WHEN** insertion is blocked because of a secure input field and the user has not opted out of clipboard handoff for blocked-target cases
+- **THEN** the system offers a clipboard handoff through the failure recovery surface and requires an explicit user action rather than copying the transcript automatically
+
+#### Scenario: Secure input cleared mid-session
+- **WHEN** the secure input state clears before the user retries insertion and the user invokes retry from the failure recovery surface
+- **THEN** the adapter retries insertion through its normal path against the now-non-secure target

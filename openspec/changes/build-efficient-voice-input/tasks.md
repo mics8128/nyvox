@@ -4,7 +4,7 @@
 - [ ] 1.1b Verify OpenAI SSE streaming on the same endpoint: `stream=true` supported only on gpt-4o transcribe models, event names `transcript.text.delta` / `transcript.text.done`, behavior with WAV multipart payloads, and behavior when an OpenAI-compatible provider rejects `stream=true`
 - [ ] 1.1c Verify OpenAI Realtime transcription endpoint `wss://api.openai.com/v1/realtime?intent=transcription`: PCM16 24 kHz input format, `input_audio_buffer.append`, `conversation.item.input_audio_transcription.delta/.completed`, `turn_detection` server_vad, `language` and `prompt` configuration (for the future Realtime milestone)
 - [ ] 1.1d Build a capability smoke-test runner that classifies a configured OpenAI-compatible endpoint into `batch-only`, `batch+sse`, or `realtime`, records accepted upload container/codec support where discoverable, and records the result in diagnostics
-- [ ] 1.2 Verify macOS Accessibility-based text injection (CGEvent Unicode keyboard event, AXUIElement focused element, pasteboard fallback) and IMK requirements against Apple documentation, including TCC Accessibility / Input Monitoring permissions, bundle/entitlement, signing, and app compatibility notes
+- [ ] 1.2 Verify macOS Accessibility-based text injection against Apple documentation for the MVP-selected paths (Decision 22): CGEvent Unicode keyboard event (primary), pasteboard + synthesized ⌘V with clipboard save/restore (fallback). Investigate AXUIElement direct value injection only enough to record why it is deferred. Cover TCC Accessibility / Input Monitoring permissions, bundle/entitlement, signing, Secure Input Field detection (`IsSecureEventInputEnabled` or equivalent), and per-app compatibility notes
 - [ ] 1.3 Verify Windows SendInput/clipboard-safe insertion and TSF requirements against Microsoft documentation (kept for future milestone; document only, no MVP implementation)
 - [ ] 1.4 Verify Tauri v2 plugin behavior on macOS for `tauri-plugin-global-shortcut`, `tauri-plugin-keyring` (system keychain via the `keyring` crate), `tauri-plugin-macos-permissions`, capability/permission ACL, and Info.plist `NSMicrophoneUsageDescription` requirements
 - [ ] 1.5 Verify `cpal` CoreAudio capture on macOS (callback model, native sample rates, lack of latency query API), and benchmark candidate VAD crates (`webrtc-vad`, `voice_activity_detector` with Silero V5 ONNX) on real microphone input
@@ -27,6 +27,12 @@
 - [ ] 3.6 Implement audio resampling pipeline that delivers 16 kHz mono int16 to the recognition layer regardless of capture sample rate
 - [ ] 3.7 Define behavior when the hotkey fires while Nyvox's own settings window is focused (session must still start, never insert into Nyvox's own input fields)
 - [ ] 3.8 Add unit tests for lifecycle transitions, cancellation, empty input, max duration, permission/device failures, and self-window-focus rejection
+- [ ] 3.9 Implement hotkey activation modes (push-to-talk and toggle) with default push-to-talk; ensure mode changes apply only to subsequent sessions
+- [ ] 3.10 Implement VAD-vs-hotkey precedence: in push-to-talk, VAD silence finalizes the current utterance segment but does not stop the session; in toggle, VAD may finalize segments while recording continues until the user toggles off or max duration is reached; apply post-roll on every stop path
+- [ ] 3.11 Define and emit a single ordered `SessionEvent` stream with monotonic sequence numbers covering state transitions, audio level samples (during recording), and segment-ready notifications; make audio level events drop-tolerant while guaranteeing state and segment events are never dropped, and record drop counts in diagnostics
+- [ ] 3.12 Implement silence-only short-circuit: when VAD reports no speech segments above the configured energy and minimum-duration thresholds, complete the session with an empty-input result without invoking the recognition engine, and record the short-circuit in diagnostics
+- [ ] 3.13 Implement terminal-state reset: after Failed or Cancelled, release capture resources, clear in-memory buffers (except those explicitly preserved for an in-session retry), and return to Idle within a bounded reset window; force release with a stable reset-timeout error if the window elapses; reject hotkey activations during reset with a transient busy error
+- [ ] 3.14 Add unit tests for push-to-talk release stop, toggle stop, VAD-while-held segment finalization, post-roll preservation, event-stream ordering and drop policy, silence-only short-circuit, and terminal-state reset including reset-timeout
 
 ## 4. OpenAI-Compatible Recognition Backend
 
@@ -42,6 +48,10 @@
 - [ ] 4.10 Add tests using a mocked HTTP server for WAV encoder metadata, batch success, batch failure, SSE streaming success, SSE mid-stream error, unsupported upload format, and provider downgrade
 - [ ] 4.11 Preserve local-recognition extension point without implementing Whisper.cpp in this change
 - [ ] 4.12 Reserve interface slot for a Realtime WebSocket adapter (PCM16 24 kHz, `input_audio_buffer.append`, transcription delta/completed) — implementation deferred to a follow-up milestone
+- [ ] 4.13 Implement partial transcript event ordering: stamp every SSE delta with a monotonically increasing per-request sequence number, drop out-of-order deltas with diagnostic recording, and ignore any delta or completed event arriving after a completed event for the same request
+- [ ] 4.14 Implement the recognition retry/backoff policy: bounded retries with exponential backoff on 5xx and connection reset, honor 429 retry hints up to a configured maximum wait, apply configured default backoff on 429 without a hint, do not retry 401/403/quota-exhausted, and on SSE failure after partials with retry budget exhausted, fall back to a single batch attempt on the same audio while preserving delivered partials and marking the result as recovered-via-batch in diagnostics
+- [ ] 4.15 Surface rate-limit waits to the session/UI so the HUD can show a paused-by-rate-limit state instead of an unexplained delay
+- [ ] 4.16 Add tests for delta sequence ordering, out-of-order delta drop, delta-after-completed handling, 5xx retry with backoff, 429 with and without retry hint, 401/403/quota no-retry, and SSE-to-batch recovery
 
 ## 5. Text Post-Processing
 
@@ -57,11 +67,14 @@
 
 - [ ] 6.1 Define `TextInsertionAdapter` interface and insertion result/error types
 - [ ] 6.2 Implement platform-neutral mock insertion adapter for integration tests
-- [ ] 6.3 Implement macOS MVP insertion adapter using a verified path from task 1.2 (CGEvent Unicode keyboard event, AXUIElement, or pasteboard fallback), with explicit error variants for unsupported targets
+- [ ] 6.3 Implement macOS MVP insertion adapter with CGEvent Unicode keyboard event as the primary path and pasteboard + synthesized ⌘V (with clipboard save/restore per Decision 17) as the fallback path triggered by user action on the HUD failure-recovery surface (per Decision 22); skip AXUIElement direct injection in MVP; expose explicit error variants for unsupported targets and `SecureInputBlocked`
 - [ ] 6.4 Provide Windows stub insertion adapter that returns a stable `PlatformNotSupportedYet` error and is excluded from MVP integration tests
 - [ ] 6.5 Ensure insertion failures return final text and a stable error code so the UI can offer copy/retry actions instead of losing content
 - [ ] 6.6 Add tests for successful insertion, no active target, empty text skip, insertion failure recovery, and Windows stub behavior
 - [ ] 6.7 Keep IMK/TSF behind a separate adapter milestone gated by verification notes and a minimal PoC
+- [ ] 6.8 If the macOS adapter uses a pasteboard-based path under auto-insert, snapshot the existing clipboard before writing and restore it within a bounded window after the paste keystroke; restore the snapshot on paste failure; ensure clipboard-only mode bypasses save/restore and that non-pasteboard adapter paths never touch the clipboard; record save/restore in diagnostics without storing the clipboard payload
+- [ ] 6.9 Implement Secure Input Field detection on macOS (via `IsSecureEventInputEnabled` or equivalent) and abort automatic insertion with a stable `SecureInputBlocked` error code while preserving the final text; require explicit user action for any clipboard handoff from the failure recovery surface; allow retry once the secure state clears
+- [ ] 6.10 Add tests for clipboard save/restore under pasteboard fallback (success and paste failure), clipboard-only mode bypass, non-pasteboard path leaving clipboard untouched, `SecureInputBlocked` error path, and retry after secure state clears
 
 ## 7. Settings, Secrets, and Diagnostics
 
@@ -90,6 +103,10 @@
 - [ ] 8.12 Keep debug audio retention, full vocabulary manager UI, and advanced diagnostics behind explicit future/disabled surfaces; MVP must not imply they are fully implemented
 - [ ] 8.13 Add an end-to-end test with mock audio, WAV upload encoding, mocked OpenAI-compatible endpoint (batch + SSE), HUD state events, post-processing, selected output mode, and mock insertion
 - [ ] 8.14 Add manual verification checklist for macOS covering first-run onboarding, HUD states, microphone/Accessibility/Input Monitoring permissions, endpoint validation, voice input, insertion in 5+ representative apps (Safari, Notes, Slack, VS Code, terminal), clipboard-only mode, and failure recovery
+- [ ] 8.15 Wire the capture `SessionEvent` stream to the Tauri UI layer with explicit back-pressure semantics (audio level drops first; state and segment events guaranteed) and surface drop counts in diagnostics
+- [ ] 8.16 Add Input settings UI for activation mode selection (push-to-talk / toggle) with push-to-talk as default
+- [ ] 8.17 Add HUD rate-limit state rendering that consumes the engine's paused-by-rate-limit signal so the user can see why recognition is waiting
+- [ ] 8.18 Extend the manual verification checklist with: push-to-talk release stop, toggle stop, silence-only short-circuit (no speech detected outcome), Secure Input Field block (password field across at least two apps), and clipboard preservation after pasteboard insertion
 
 ## 9. Documentation and Decision Records
 

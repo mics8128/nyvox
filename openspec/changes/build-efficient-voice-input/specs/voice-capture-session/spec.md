@@ -80,3 +80,90 @@ The system SHALL detect that the configured recognition endpoint is unreachable 
 #### Scenario: Connection lost mid-recognition
 - **WHEN** the connection to the recognition endpoint fails after audio has been sent
 - **THEN** the system marks the session failed with a stable network error code and exposes any partial transcript already received to the UI
+
+### Requirement: Hotkey activation mode
+The system SHALL support a configurable hotkey activation mode of either push-to-talk (hold-to-talk) or toggle (press-to-start / press-to-stop) and SHALL apply the selected mode consistently within a single session.
+
+#### Scenario: Push-to-talk press starts session
+- **WHEN** activation mode is push-to-talk and the user presses the configured hotkey
+- **THEN** the system enters the recording state and continues capturing audio while the hotkey remains held
+
+#### Scenario: Push-to-talk release stops session
+- **WHEN** activation mode is push-to-talk and the user releases the held hotkey while recording
+- **THEN** the system stops capture after applying the configured post-roll, transitions to the recognizing state, and does not re-enter recording until the next press
+
+#### Scenario: Toggle press starts session
+- **WHEN** activation mode is toggle and the user presses the configured hotkey from idle
+- **THEN** the system enters the recording state and ignores hotkey release events
+
+#### Scenario: Toggle press stops session
+- **WHEN** activation mode is toggle and the user presses the configured hotkey while recording
+- **THEN** the system stops capture after applying the configured post-roll and transitions to the recognizing state
+
+#### Scenario: Activation mode change mid-session
+- **WHEN** the user changes activation mode while a session is active
+- **THEN** the current session completes using the mode it started with and the new mode applies only to subsequent sessions
+
+### Requirement: VAD and hotkey precedence
+The system SHALL define a deterministic precedence between voice activity detection and hotkey-driven stop signals so that captured audio is not lost when both fire.
+
+#### Scenario: VAD detects silence while push-to-talk hotkey is held
+- **WHEN** activation mode is push-to-talk, the hotkey is still held, and VAD reports an end-of-utterance silence
+- **THEN** the system marks the current utterance segment as ready but remains in the recording state until the hotkey is released, accumulating subsequent speech as new utterance segments within the same session
+
+#### Scenario: Hotkey release before VAD finalization in push-to-talk
+- **WHEN** activation mode is push-to-talk and the user releases the hotkey while speech is ongoing
+- **THEN** the system stops capture immediately, applies the configured post-roll to preserve trailing audio, and submits all captured utterance segments for recognition without waiting for additional VAD silence
+
+#### Scenario: VAD silence in toggle mode
+- **WHEN** activation mode is toggle and VAD reports prolonged silence beyond the configured threshold
+- **THEN** the system finalizes the current segment for recognition while remaining in the recording state until the user toggles off or the maximum duration is reached
+
+### Requirement: Capture session event stream
+The system SHALL expose a single ordered event stream from the capture session that downstream consumers SHALL use to render UI state and collect diagnostics.
+
+#### Scenario: State transition event
+- **WHEN** the session transitions between any two states in its lifecycle
+- **THEN** the session emits a state transition event identifying the previous and next states with a monotonically increasing event sequence number
+
+#### Scenario: Audio level sample event
+- **WHEN** the session is in the recording state
+- **THEN** the session emits periodic audio level events at a configured cadence carrying a normalized level magnitude and a capture timestamp, without exposing raw PCM samples on the event stream
+
+#### Scenario: Utterance segment ready event
+- **WHEN** the session finalizes an utterance segment for recognition
+- **THEN** the session emits a segment-ready event carrying segment duration and sequence index, but not raw audio bytes
+
+#### Scenario: Event consumer slow or disconnected
+- **WHEN** an event consumer cannot keep up with the emission rate
+- **THEN** the session drops audio level events first while preserving every state transition and segment-ready event, and records the drop count in diagnostics
+
+### Requirement: Silence-only short-circuit
+The system SHALL avoid sending audio to the recognition engine when the captured audio contains no detectable speech.
+
+#### Scenario: Entire capture is silence
+- **WHEN** the session ends and VAD reports no speech segments above the configured energy and duration thresholds for the entire capture
+- **THEN** the system completes the session with an empty-input result, does not invoke the recognition engine, and records the silence short-circuit in diagnostics
+
+#### Scenario: Speech segments below short-circuit threshold
+- **WHEN** the only detected speech segments are shorter than the configured minimum total speech duration
+- **THEN** the system completes the session with an empty-input result and does not invoke the recognition engine
+
+### Requirement: Terminal-state recovery to idle
+The system SHALL return the session state machine to idle after every terminal state so that subsequent hotkey activations always start cleanly.
+
+#### Scenario: Failed session resets
+- **WHEN** the session has entered the failed state and the UI has consumed the failure event
+- **THEN** the system releases capture resources, clears in-memory audio buffers except those explicitly preserved for an in-session retry, and returns to idle within a bounded reset window
+
+#### Scenario: Cancelled session resets
+- **WHEN** the session has entered the cancelled state
+- **THEN** the system releases capture resources, discards any pending audio buffers, and returns to idle within a bounded reset window
+
+#### Scenario: Reset window exceeded
+- **WHEN** the bounded reset window elapses before resources have been released
+- **THEN** the system forces resource release, records a stable reset-timeout error in diagnostics, and returns to idle
+
+#### Scenario: Hotkey pressed during reset
+- **WHEN** the user presses the activation hotkey while the session is still resetting from a terminal state
+- **THEN** the system rejects the new activation with a transient busy error and emits a diagnostic event without leaving residual state

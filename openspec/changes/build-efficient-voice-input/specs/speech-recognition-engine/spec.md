@@ -106,3 +106,45 @@ The system SHALL classify each configured OpenAI-compatible endpoint as `batch-o
 #### Scenario: Streaming probe fails on a configured endpoint
 - **WHEN** the capability probe shows the endpoint rejects `stream=true` or returns an incompatible event shape
 - **THEN** the engine downgrades the endpoint to `batch-only` and surfaces the downgrade in diagnostics
+
+### Requirement: Partial transcript event ordering
+The system SHALL define ordering and stability guarantees for partial transcript events emitted from the streaming path so that downstream consumers can render them without flicker or duplication.
+
+#### Scenario: Partial deltas ordered within a session
+- **WHEN** the streaming path emits multiple partial transcript delta events for the same recognition request
+- **THEN** each delta carries a monotonically increasing sequence number scoped to that request and identifies the request it belongs to
+
+#### Scenario: Out-of-order delta dropped
+- **WHEN** a delta arrives with a sequence number less than or equal to the most recent delivered delta for the same request
+- **THEN** the engine drops the out-of-order delta and records a diagnostic event without surfacing the stale text to consumers
+
+#### Scenario: Completed event closes the stream
+- **WHEN** the streaming path emits a completed event
+- **THEN** no further delta or completed events are emitted for that request and the completed event carries the final transcript regardless of which deltas were previously delivered
+
+#### Scenario: Delta after completed
+- **WHEN** an additional delta arrives after a completed event for the same request
+- **THEN** the engine ignores the delta and records a diagnostic event without retracting the final transcript
+
+### Requirement: Recognition retry and rate-limit policy
+The system SHALL define a deterministic retry policy for recognition requests so that transient provider failures do not silently lose audio or repeatedly burn user quota.
+
+#### Scenario: Transient server error retried
+- **WHEN** the engine receives a 5xx response or a connection reset on a batch or SSE request that has not yet delivered a final transcript
+- **THEN** the engine retries the request up to a bounded retry count with exponential backoff, surfaces the retry attempts in diagnostics, and fails with a stable error code if the retry budget is exhausted
+
+#### Scenario: Rate limit response observed
+- **WHEN** the engine receives a 429 response that includes a retry hint
+- **THEN** the engine waits for the hinted delay before the next attempt, bounded by a configured maximum wait, and surfaces the rate-limit state to the UI so the user is not left wondering why recognition is paused
+
+#### Scenario: Rate limit without retry hint
+- **WHEN** the engine receives a 429 response without a retry hint
+- **THEN** the engine applies the configured default rate-limit backoff for the next attempt and emits a diagnostic event with the sanitized response metadata
+
+#### Scenario: Authentication or quota failure not retried
+- **WHEN** the engine receives a 401, 403, or quota-exhausted response category
+- **THEN** the engine does not retry, fails the session with a stable credential or quota error code, and surfaces remediation metadata to the UI
+
+#### Scenario: Streaming failure mid-delta retried as batch
+- **WHEN** the SSE streaming path fails after partial deltas have been delivered and the streaming retry budget is exhausted
+- **THEN** the engine falls back to a single batch transcription attempt on the same captured audio, preserves any partial transcript already delivered, and marks the result as recovered-via-batch in diagnostics

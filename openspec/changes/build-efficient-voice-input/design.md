@@ -200,6 +200,127 @@ Output mode MVP：先支援 `auto-insert` 與 `clipboard-only`。`preview-first`
 
 替代方案：只做 settings window 與系統通知。缺點是語音輸入期間缺少連續狀態、partial transcript 與救援入口，體驗更像背景腳本而不是可靠輸入工具。
 
+### 14. Hotkey activation: support push-to-talk and toggle, default push-to-talk
+
+The session state machine accepts two activation modes selected per user: push-to-talk (hold-to-talk; release stops capture) and toggle (press to start, press again to stop). The mode is part of the input settings; default is push-to-talk because it matches the "high-efficiency, low-latency" framing of the product and gives the clearest mental model for one-shot dictation. Mode changes apply only to subsequent sessions; in-flight sessions complete under the mode they started with.
+
+Reason: Hotkey behavior is not just UI — it changes which events terminate a session. Specifying both modes up-front avoids re-litigating stop semantics when we later add streaming or long-form capture.
+
+Alternative: Only support toggle. Lower complexity, but loses the "press and speak briefly" pattern that competing voice input tools have trained users on.
+
+### 15. VAD does not override hotkey in push-to-talk; finalizes segments in toggle
+
+In push-to-talk mode VAD silence finalizes the *current utterance segment* but does not stop the session — the user's release event is the only authoritative stop signal. In toggle mode VAD silence may finalize segments while recording continues; only the user's second toggle press or the max-duration limit stops capture. Post-roll is applied on every stop path so trailing audio is not clipped.
+
+Reason: Holding the hotkey is the user's explicit signal that they still intend to speak; auto-stopping on VAD silence while held would feel like the tool cuts them off. In toggle mode the user has no continuous signal, so VAD is the only practical way to chunk segments without dropping audio.
+
+Alternative: VAD always wins regardless of mode. Simpler, but contradicts the held-hotkey contract and would force users to babysit timing.
+
+### 16. Capture session emits a single ordered event stream
+
+The capture session exposes one ordered event stream (`SessionEvent`) carrying state transitions, audio level samples (during recording), and segment-ready notifications. Every event carries a monotonically increasing sequence number. Audio level events are drop-tolerant; state transitions and segment-ready events must not be dropped. The Tauri UI layer subscribes to this stream and is the only consumer that converts events into HUD updates.
+
+Reason: HUD and diagnostics both depend on knowing exact session state. Modeling level/state/segment as separate channels invites ordering bugs and inconsistent HUD frames. A single ordered stream with explicit drop policy gives back-pressure semantics without bespoke per-event glue.
+
+Alternative: Separate callbacks for level vs state. Slightly cheaper to wire on day one, but produces "HUD shows recording while session already failed" races as the system grows.
+
+### 17. Pasteboard insertion paths must save and restore the clipboard
+
+If the macOS insertion adapter chooses a pasteboard-based path (write text → simulate ⌘V → restore), it must snapshot the prior clipboard contents and restore them within a bounded window after the paste keystroke completes. Clipboard-only output mode is the only configuration in which the final text is allowed to remain on the clipboard intentionally. Non-pasteboard adapter paths (e.g., CGEvent Unicode keyboard event) must not touch the clipboard at all.
+
+Reason: Silently overwriting the user's clipboard is a hostile side effect and creates a second exfiltration surface for the transcript. Save/restore keeps clipboard semantics user-owned and keeps clipboard-only mode the only intentional clipboard write.
+
+Alternative: Document the side effect and move on. Rejected — most clipboard managers and password tools would surface the transient transcript value and undermine the "audio is not persisted by default" promise.
+
+### 18. Block injection into Secure Input Fields
+
+When the platform reports that secure event input or a secure text entry field is active at the moment of insertion, the adapter must abort automatic injection and return a stable `SecureInputBlocked` error. The final transcript is preserved and offered through the failure-recovery surface, but no clipboard handoff happens without an explicit user action.
+
+Reason: Secure fields are the user's strongest signal that the text they are about to type should not leak to logs, accessibility, IME, or clipboard layers. Injecting through CGEvent or pasteboard there is exactly the kind of behavior that turns the tool into a leak.
+
+Alternative: Inject anyway and rely on the user to delete. Rejected — silently writing voice transcripts into password fields is unacceptable even as a temporary MVP behavior.
+
+### 19. Retry policy: bounded retries on transient errors, none on auth/quota
+
+`speech-recognition-engine` defines a single retry policy used by both batch and SSE paths:
+
+- 5xx and connection resets: bounded retry count with exponential backoff before the engine surfaces a stable error.
+- 429 with retry hint: wait the hinted delay, bounded by a configured maximum.
+- 429 without retry hint: apply the configured default rate-limit backoff.
+- 401 / 403 / quota exhausted: do not retry; surface a credential or quota error with remediation metadata.
+- SSE failure after partials delivered with retry budget exhausted: one batch fallback attempt on the same captured audio, preserving any partial transcript already delivered.
+
+Retry attempts, hinted delays, and downgrades are recorded in diagnostics. The HUD surfaces rate-limit waits so the user is not left wondering why recognition is paused.
+
+Reason: Cloud transcription will hit transient 5xx, network resets, and rate limits in normal use; without an explicit policy each backend implementation will improvise. Refusing to retry auth/quota failures is just as important — quiet auto-retries on 401 burn quota and confuse the user.
+
+Alternative: Retry everything until it works. Rejected — burns paid quota and masks systemic problems.
+
+### 20. Silence-only captures must not be sent to the recognition engine
+
+`VoiceCaptureSession` short-circuits the recognition call when VAD reports no speech segments above the configured energy and minimum-duration thresholds. The session ends with an empty-input result, records the short-circuit in diagnostics, and does not consume provider quota. This is independent of the existing "too short recording" guard, which only checks total wall-clock duration.
+
+Reason: The MVP runs on paid endpoints. Sending 30 seconds of silence to OpenAI on every fat-finger hotkey press is both a cost and a privacy regression. Local short-circuit also gives the HUD a clean "no speech detected" outcome instead of a hollow transcript.
+
+Alternative: Always send. Cheaper to implement, but trains users to expect ghost transcripts and increases provider load for nothing.
+
+### 21. Terminal states reset to idle within a bounded window
+
+After the session reaches Failed or Cancelled and the UI has consumed the terminal event, the capture session releases resources, drops in-memory buffers (except those explicitly preserved for an in-session retry), and returns to Idle within a bounded reset window. If the reset window elapses with resources still held, the session forces release and records a stable reset-timeout error. Hotkey activations during reset are rejected with a transient busy error rather than queued.
+
+Reason: Without an explicit reset contract, a stuck audio device or a slow IPC consumer can leave the session pinned in a terminal state and silently break subsequent activations. Bounding the reset window makes the failure mode loud (a logged timeout) instead of quiet (the hotkey just stops working).
+
+Alternative: Reset only on next hotkey press. Subtle but breaks "hotkey is always responsive" — the first press after a failure becomes a wasted no-op.
+
+### 22. macOS insertion path: CGEvent primary, pasteboard+restore fallback, AXUIElement deferred
+
+Concrete MVP narrowing of Decision 6 for macOS:
+
+- **Primary**: `CGEventCreateKeyboardEvent` + `CGEventKeyboardSetUnicodeString`, dispatched through the HID event tap. No clipboard side effect, works in most native and Electron apps.
+- **Fallback**: Pasteboard write + synthesized ⌘V with clipboard snapshot/restore per Decision 17. Used when the primary path fails to deliver (e.g., apps that filter Unicode keyboard events or require IME-routed input).
+- **Deferred**: Direct AXUIElement value/text injection via `kAXValueAttribute` / `kAXSelectedTextAttribute`. Unreliable across apps that expose AX roles but don't honor value writes; high investment for narrow gain. Verification note may still investigate it, but no MVP code path.
+- **Fallback trigger (MVP)**: explicit user action on the HUD failure-recovery surface ("paste instead"). Auto-detection of failed CGEvent insertion is deferred — it requires per-app heuristics or pre/post AX value comparison and is not worth blocking MVP on.
+
+Reason: The three candidates differ by clipboard side-effect and per-app compatibility. CGEvent is the lowest-side-effect path with broad compatibility; pasteboard with proper save/restore is the most universal escape hatch. AX direct injection is the option most likely to silently misbehave per app, so it stays out of MVP. Picking the order now lets the adapter implementation and the failure-recovery UI converge before benchmarking.
+
+Alternative: Default to pasteboard for universal compatibility. Rejected — clipboard restore is best-effort and pasteboard managers/security tools may still see the transient transcript. Reserve it as the fallback the user opts into.
+
+## Implementation Defaults
+
+These defaults apply across modules so independent implementations stay consistent. Each is overridable in settings or via per-build tuning, but engineering must not silently pick different values per module.
+
+| Setting | Default | Source spec/decision | Rationale |
+|---|---|---|---|
+| Activation mode | push-to-talk | Decision 14, voice-capture-session | Matches one-shot dictation framing |
+| Default hotkey (macOS) | Right Option (⌥) | voice-input-ui | Avoids built-in Mac dictation (Fn) and shipping Cmd-key conflicts |
+| Min recording duration | 300 ms | voice-capture-session "Too short recording" | Below this is almost always accidental |
+| Max recording duration | 60 s | task 3.4 | Well under 25 MB upload limit at 16 kHz mono int16 |
+| Pre-roll buffer | 200 ms | voice-capture-session "Speech segment detected" | Recovers leading consonants when VAD opens late |
+| Post-roll buffer | 300 ms | Decisions 14 & 15 stop paths | Preserves trailing audio on hotkey release / VAD close |
+| VAD silence end-of-utterance | 700 ms | voice-capture-session "Silence ends utterance" | Industry-typical range (500–1000 ms) |
+| VAD initial energy threshold | -40 dBFS | task 3.5 | Conservative for typical desk mics; tunable per device later |
+| Silence short-circuit min total speech | 200 ms | voice-capture-session "Silence-only short-circuit" | Even a single syllable should pass; pure silence won't |
+| Audio level event cadence | 30 Hz (~33 ms) | voice-capture-session "Capture session event stream" | Smooth waveform without IPC flood |
+| Terminal-state reset window | 500 ms | voice-capture-session "Terminal-state recovery" | Resource release should be fast; surface if not |
+| Network reachability probe timeout | 2 s | voice-capture-session "Network reachability gating" | Fail fast before paying full request timeout |
+| Batch HTTP request timeout | 30 s | speech-recognition-engine | Covers 60 s WAV upload (~1.9 MB) on slow links |
+| Batch retry count | 2 retries (3 attempts total) | Decision 19 | Standard exponential backoff |
+| Batch initial backoff | 500 ms | Decision 19 | Quick first retry |
+| Batch max backoff | 4 s | Decision 19 | Cap before declaring failure |
+| SSE mid-stream retry count | 1 | Decision 19 | One recovery attempt, then batch fallback |
+| 429 default backoff (no hint) | 2 s | Decision 19 | Polite to provider, fast enough for user |
+| 429 max honored wait | 30 s | Decision 19 | Beyond this surface paused-state and let user cancel |
+| Pasteboard restore window | 500 ms after paste keystroke | Decision 17 | Time for receiving app to consume paste |
+| Default output mode | auto-insert | voice-input-ui "MVP output mode UI" | Matches "voice input" framing; clipboard-only is opt-in |
+| Default upload encoder | `wav-pcm16` | Decision 11 | Only encoder implemented in MVP |
+| Default model | `gpt-4o-mini-transcribe` | Decision 3 | Best latency/cost balance for MVP |
+| Default endpoint base URL | `https://api.openai.com` | Decision 3 | Verified provider |
+| Default language profile | Traditional Chinese (zh-TW) primary, English secondary | text-post-processing "Traditional Chinese output profile" | Product targets Taiwan users |
+| Partial transcript display | enabled | settings spec, voice-input-ui | Cuts perceived latency; user can disable |
+| Raw audio retention | off | Decision 8 | Privacy default; debug retention is opt-in future |
+
+Values flagged with "initial" (VAD threshold, silence end-of-utterance) are explicit benchmark targets in tasks 1.5 and 3.5; they may shift after real-microphone measurement, but the default goes in at code-in time so initial behavior is uniform.
+
 ## Risks / Trade-offs
 
 - [OpenAI-compatible provider 不完全相容] → 將 endpoint 請求/回應 mapping 模組化，加入 provider capability test 與清楚錯誤訊息。
@@ -232,6 +353,16 @@ Rollback：此變更主要新增模組與規格；若某個 backend 或 adapter 
 - 預設 provider/model → OpenAI 官方 `gpt-4o-mini-transcribe` 為 default，可在設定切換 `gpt-4o-transcribe` / `whisper-1` 或自訂 base URL（Decision 3 matrix）。
 - API key 儲存 → macOS Keychain via `tauri-plugin-keyring`，環境變數作為 dev override 但 UI 揭露來源，不寫入 plain config（Decision 8 + tasks 7.2）。
 - UI 主路徑 → HUD/pill 與 first-run onboarding 是 MVP 必要；preview-first、debug retention、完整 vocabulary manager、advanced diagnostics 僅預留邊界（Decision 13）。
+- Hotkey activation → 支援 push-to-talk 與 toggle 兩種模式，預設 push-to-talk（Decision 14）。
+- VAD vs hotkey precedence → push-to-talk 模式下 VAD 只切段不停止；toggle 模式下 VAD 可切段，使用者再次觸發或達上限才停止（Decision 15）。
+- Capture event 介面 → 單一有序事件流（state transitions、audio level samples、segment-ready），audio level 為 drop-tolerant，state/segment 不得丟（Decision 16）。
+- Pasteboard 注入 → auto-insert 走 pasteboard fallback 時必須 snapshot/restore 原 clipboard；非 pasteboard adapter 不得碰 clipboard（Decision 17）。
+- Secure input → 偵測到 secure event input 時 abort 注入並回傳 `SecureInputBlocked`，clipboard handoff 必須使用者明確操作（Decision 18）。
+- Retry 政策 → 5xx/連線錯誤 bounded backoff、429 看 retry hint、401/403/quota 不重試、SSE 失敗 budget 用完降級為單次 batch（Decision 19）。
+- Silence-only short-circuit → VAD 整段無 speech 時不送雲端、不記 transcript、記錄 diagnostics（Decision 20）。
+- Terminal-state reset → Failed/Cancelled 後 bounded window 內回到 Idle，逾時強制釋放並記 reset-timeout（Decision 21）。
+- macOS 注入路徑 → MVP primary 為 CGEvent Unicode keyboard，fallback 為 pasteboard + clipboard 還原；AXUIElement 直接寫入延後（Decision 22）。
+- Implementation defaults → 集中於「Implementation Defaults」表，所有模組共用同一組數值預設。
 
 ## Open Questions（尚未鎖定）
 
