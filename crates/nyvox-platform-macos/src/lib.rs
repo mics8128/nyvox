@@ -11,6 +11,14 @@ use nyvox_core::insertion::{
 use nyvox_core::session::{ReadinessReport, SessionReadinessProbe};
 use nyvox_core::types::StableErrorCode;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardIsolationDiagnostics {
+    pub snapshots_saved: u64,
+    pub restores_completed: u64,
+    pub restores_after_paste_failure: u64,
+    pub restore_failures: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MacosReadinessProbe;
 
@@ -25,6 +33,7 @@ mod platform {
     use std::ffi::c_void;
     use std::io::Write;
     use std::process::{Command, Stdio};
+    use std::sync::{Mutex, OnceLock};
     use std::thread;
     use std::time::Duration;
 
@@ -33,10 +42,14 @@ mod platform {
     use nyvox_core::types::StableErrorCode;
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 
+    use super::ClipboardIsolationDiagnostics;
+
     const K_CG_HID_EVENT_TAP: u32 = 0;
     const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 1 << 20;
     const KEYCODE_V: u16 = 9;
     const PASTEBOARD_RESTORE_WINDOW: Duration = Duration::from_millis(500);
+
+    static CLIPBOARD_DIAGNOSTICS: OnceLock<Mutex<ClipboardIsolationDiagnostics>> = OnceLock::new();
 
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
@@ -138,13 +151,72 @@ mod platform {
         ensure_insertion_allowed()?;
 
         let snapshot = read_clipboard()?;
+        record_clipboard_snapshot_saved();
         if let Err(error) = copy_to_clipboard(text).and_then(|()| synthesize_command_v()) {
-            let _ = copy_to_clipboard(&snapshot);
+            if copy_to_clipboard(&snapshot).is_ok() {
+                record_clipboard_restore_after_paste_failure();
+            } else {
+                record_clipboard_restore_failure();
+            }
             return Err(error);
         }
 
         thread::sleep(PASTEBOARD_RESTORE_WINDOW);
-        copy_to_clipboard(&snapshot)
+        match copy_to_clipboard(&snapshot) {
+            Ok(()) => {
+                record_clipboard_restore_completed();
+                Ok(())
+            }
+            Err(error) => {
+                record_clipboard_restore_failure();
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn clipboard_diagnostics() -> ClipboardIsolationDiagnostics {
+        clipboard_diagnostics_cell()
+            .lock()
+            .expect("clipboard diagnostics lock")
+            .clone()
+    }
+
+    pub(super) fn reset_clipboard_diagnostics() {
+        *clipboard_diagnostics_cell()
+            .lock()
+            .expect("clipboard diagnostics lock") = ClipboardIsolationDiagnostics::default();
+    }
+
+    fn clipboard_diagnostics_cell() -> &'static Mutex<ClipboardIsolationDiagnostics> {
+        CLIPBOARD_DIAGNOSTICS.get_or_init(|| Mutex::new(ClipboardIsolationDiagnostics::default()))
+    }
+
+    fn record_clipboard_snapshot_saved() {
+        clipboard_diagnostics_cell()
+            .lock()
+            .expect("clipboard diagnostics lock")
+            .snapshots_saved += 1;
+    }
+
+    fn record_clipboard_restore_completed() {
+        clipboard_diagnostics_cell()
+            .lock()
+            .expect("clipboard diagnostics lock")
+            .restores_completed += 1;
+    }
+
+    fn record_clipboard_restore_after_paste_failure() {
+        clipboard_diagnostics_cell()
+            .lock()
+            .expect("clipboard diagnostics lock")
+            .restores_after_paste_failure += 1;
+    }
+
+    fn record_clipboard_restore_failure() {
+        clipboard_diagnostics_cell()
+            .lock()
+            .expect("clipboard diagnostics lock")
+            .restore_failures += 1;
     }
 
     fn ensure_insertion_allowed() -> Result<(), StableErrorCode> {
@@ -238,6 +310,14 @@ pub struct MacosInsertionAdapter;
 
 #[cfg(target_os = "macos")]
 impl MacosInsertionAdapter {
+    pub fn clipboard_diagnostics(&self) -> ClipboardIsolationDiagnostics {
+        platform::clipboard_diagnostics()
+    }
+
+    pub fn reset_clipboard_diagnostics(&self) {
+        platform::reset_clipboard_diagnostics();
+    }
+
     pub fn pasteboard_fallback_user_initiated(&self, text: impl Into<String>) -> InsertionResult {
         let text = text.into();
         let started = Instant::now();
