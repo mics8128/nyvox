@@ -78,39 +78,39 @@
 
 ## 7. Settings, Secrets, and Diagnostics
 
-- [ ] 7.1 Implement persistent settings for hotkey behavior, language profile, endpoint base URL, selected model, capture limits, partial-transcript toggle, backend selection, output mode (`auto-insert` / `clipboard-only`), onboarding completion, and remote-disclosure acknowledgement; default model is `gpt-4o-mini-transcribe` against `https://api.openai.com`
-- [ ] 7.2 Store API keys through `tauri-plugin-keyring` (macOS Keychain). When the system keychain is unavailable, refuse to persist the key and surface a clear error rather than falling back to plain config; allow an explicit `NYVOX_API_KEY` environment variable for dev with a UI badge that discloses the source
-- [ ] 7.3 Implement settings validation and safe defaults for missing or unsupported values
-- [ ] 7.4 Implement permission diagnostics for microphone, Accessibility, and Input Monitoring permissions on macOS, including remediation links to the relevant System Settings pane
-- [ ] 7.5 Implement endpoint/model diagnostics with sanitized endpoint host, credential presence, provider capability classification (batch-only / batch+sse / realtime), selected upload encoder, accepted upload format metadata where known, and remediation metadata
-- [ ] 7.6 Implement privacy-preserving performance diagnostics for capture, upload encoding, recognition, post-processing, and insertion timings, including encoded payload size, network RTT, and first-delta latency when streaming
-- [ ] 7.7 Implement offline / network-unreachable handling: detect before sending, fail the session with a stable `NetworkUnreachable` error, and surface to the UI without losing the captured audio buffer in-session
-- [ ] 7.8 Add tests that verify logs and exported diagnostics never include API keys, raw audio, or target application text by default
+- [x] 7.1 Implement persistent settings for hotkey behavior, language profile, endpoint base URL, selected model, capture limits, partial-transcript toggle, backend selection, output mode (`auto-insert` / `clipboard-only`), onboarding completion, and remote-disclosure acknowledgement; default model is `gpt-4o-mini-transcribe` against `https://api.openai.com`
+- [x] 7.2 Store API keys through `tauri-plugin-keyring` (macOS Keychain). When the system keychain is unavailable, refuse to persist the key and surface a clear error rather than falling back to plain config; allow an explicit `NYVOX_API_KEY` environment variable for dev with a UI badge that discloses the source
+- [x] 7.3 Implement settings validation and safe defaults for missing or unsupported values
+- [x] 7.4 Implement permission diagnostics for microphone, Accessibility, and Input Monitoring permissions on macOS, including remediation links to the relevant System Settings pane
+- [x] 7.5 Implement endpoint/model diagnostics with sanitized endpoint host, credential presence, provider capability classification (batch-only / batch+sse / realtime), selected upload encoder, accepted upload format metadata where known, and remediation metadata
+- [x] 7.6 Implement privacy-preserving performance diagnostics for capture, upload encoding, recognition, post-processing, and insertion timings, including encoded payload size, network RTT, and first-delta latency when streaming
+- [x] 7.7 Implement offline / network-unreachable handling: detect before sending, fail the session with a stable `NetworkUnreachable` error, and surface to the UI without losing the captured audio buffer in-session
+- [x] 7.8 Add tests that verify logs and exported diagnostics never include API keys, raw audio, or target application text by default
 
 ## 8. HUD, Onboarding, End-to-End Integration, and UI Hooks
 
-- [ ] 8.1 Wire hotkey/event entry point to voice capture, recognition, post-processing, and insertion pipeline
-- [ ] 8.2 Expose session state events, audio level/waveform data, partial transcript stream, output results, and diagnostics to the Tauri UI layer
-- [ ] 8.3 Implement the MVP HUD/pill shell and state rendering for recording, recognizing, inserting, success, failure, and cancelled states
-- [ ] 8.4 Implement HUD recording view with live audio level/waveform, elapsed timer, sanitized endpoint host, and cancel affordance
-- [ ] 8.5 Implement HUD recognizing view with batch waiting state and SSE partial transcript display when available
-- [ ] 8.6 Implement HUD success toast and failure recovery card with preserved text, stable error category, Copy, Retry Insert, and Close actions
-- [ ] 8.7 Implement first-run onboarding flow for remote-recognition disclosure, endpoint/API key/model setup, capability test, permissions, hotkey setup, and test dictation
-- [ ] 8.8 Add settings UI hooks and layout sections for General, Recognition, Input, Output, Privacy, Diagnostics, and Advanced/Future features
-- [ ] 8.9 Add output mode UI for `auto-insert` and `clipboard-only`; reserve `preview-first` as hidden/disabled future mode without implementing a preview editor in this change
-- [ ] 8.10 Add prominent user-facing disclosure that audio is sent to the configured OpenAI-compatible endpoint for MVP recognition, including endpoint host display in onboarding, settings, and active HUD
-- [ ] 8.11 Add basic diagnostics cards for permissions, provider capability, upload encoder, network reachability, and last session timings; reserve advanced diagnostics as an expandable/future surface without raw-audio persistence
-- [ ] 8.12 Keep debug audio retention, full vocabulary manager UI, and advanced diagnostics behind explicit future/disabled surfaces; MVP must not imply they are fully implemented
-- [ ] 8.13 Add an end-to-end test with mock audio, WAV upload encoding, mocked OpenAI-compatible endpoint (batch + SSE), HUD state events, post-processing, selected output mode, and mock insertion
-- [ ] 8.14 Add manual verification checklist for macOS covering first-run onboarding, HUD states, microphone/Accessibility/Input Monitoring permissions, endpoint validation, voice input, insertion in 5+ representative apps (Safari, Notes, Slack, VS Code, terminal), clipboard-only mode, and failure recovery
-- [ ] 8.15 Wire the capture `SessionEvent` stream to the Tauri UI layer with explicit back-pressure semantics (audio level drops first; state and segment events guaranteed) and surface drop counts in diagnostics
-- [ ] 8.16 Add Input settings UI for activation mode selection (push-to-talk / toggle) with push-to-talk as default
-- [ ] 8.17 Add HUD rate-limit state rendering that consumes the engine's paused-by-rate-limit signal so the user can see why recognition is waiting
-- [ ] 8.18 Extend the manual verification checklist with: push-to-talk release stop, toggle stop, silence-only short-circuit (no speech detected outcome), Secure Input Field block (password field across at least two apps), and clipboard preservation after pasteboard insertion
+- [x] 8.1 Wire hotkey/event entry point to voice capture, recognition, post-processing, and insertion pipeline
+- [x] 8.2 Expose session state events, audio level/waveform data, partial transcript stream, output results, and diagnostics to the Tauri UI layer
+- [x] 8.3 Implement the MVP HUD/pill shell and state rendering for recording, recognizing, inserting, success, failure, and cancelled states
+- [x] 8.4 Implement HUD recording view with live audio level/waveform, elapsed timer, sanitized endpoint host, and cancel affordance
+- [x] 8.5 Implement HUD recognizing view with batch waiting state and SSE partial transcript display when available
+- [x] 8.6 Implement HUD success toast and failure recovery card with preserved text, stable error category, Copy, Retry Insert, and Close actions
+- [x] 8.7 Implement first-run onboarding flow for remote-recognition disclosure, endpoint/API key/model setup, capability test, permissions, hotkey setup, and test dictation
+- [x] 8.8 Add settings UI hooks and layout sections for General, Recognition, Input, Output, Privacy, Diagnostics, and Advanced/Future features
+- [x] 8.9 Add output mode UI for `auto-insert` and `clipboard-only`; reserve `preview-first` as hidden/disabled future mode without implementing a preview editor in this change
+- [x] 8.10 Add prominent user-facing disclosure that audio is sent to the configured OpenAI-compatible endpoint for MVP recognition, including endpoint host display in onboarding, settings, and active HUD
+- [x] 8.11 Add basic diagnostics cards for permissions, provider capability, upload encoder, network reachability, and last session timings; reserve advanced diagnostics as an expandable/future surface without raw-audio persistence
+- [x] 8.12 Keep debug audio retention, full vocabulary manager UI, and advanced diagnostics behind explicit future/disabled surfaces; MVP must not imply they are fully implemented
+- [x] 8.13 Add an end-to-end test with mock audio, WAV upload encoding, mocked OpenAI-compatible endpoint (batch + SSE), HUD state events, post-processing, selected output mode, and mock insertion
+- [x] 8.14 Add manual verification checklist for macOS covering first-run onboarding, HUD states, microphone/Accessibility/Input Monitoring permissions, endpoint validation, voice input, insertion in 5+ representative apps (Safari, Notes, Slack, VS Code, terminal), clipboard-only mode, and failure recovery
+- [x] 8.15 Wire the capture `SessionEvent` stream to the Tauri UI layer with explicit back-pressure semantics (audio level drops first; state and segment events guaranteed) and surface drop counts in diagnostics
+- [x] 8.16 Add Input settings UI for activation mode selection (push-to-talk / toggle) with push-to-talk as default
+- [x] 8.17 Add HUD rate-limit state rendering that consumes the engine's paused-by-rate-limit signal so the user can see why recognition is waiting
+- [x] 8.18 Extend the manual verification checklist with: push-to-talk release stop, toggle stop, silence-only short-circuit (no speech detected outcome), Secure Input Field block (password field across at least two apps), and clipboard preservation after pasteboard insertion
 
 ## 9. Documentation and Decision Records
 
-- [ ] 9.1 Document OpenAI-compatible endpoint configuration, supported request/response expectations, default WAV upload encoder behavior, future compressed encoder slots, SSE streaming support status per model, and known provider compatibility limits
-- [ ] 9.2 Document privacy behavior for remote recognition, API key storage via macOS Keychain, HUD endpoint disclosure, diagnostics scope, and debug audio opt-in policy
-- [ ] 9.3 Record unresolved decisions for VAD model, macOS injection technique, IMK strategy, Windows MVP timing, future local recognition backend, preview-first UX, debug retention UX, vocabulary manager scope, and advanced diagnostics scope
+- [x] 9.1 Document OpenAI-compatible endpoint configuration, supported request/response expectations, default WAV upload encoder behavior, future compressed encoder slots, SSE streaming support status per model, and known provider compatibility limits
+- [x] 9.2 Document privacy behavior for remote recognition, API key storage via macOS Keychain, HUD endpoint disclosure, diagnostics scope, and debug audio opt-in policy
+- [x] 9.3 Record unresolved decisions for VAD model, macOS injection technique, IMK strategy, Windows MVP timing, future local recognition backend, preview-first UX, debug retention UX, vocabulary manager scope, and advanced diagnostics scope
 - [x] 9.4 Rewrite `ARCHITECTURE.md` and `ROADMAP.md` as concept-level documents that defer to specs for the implementation source of truth, removing Whisper.cpp / privacy-first MVP language
