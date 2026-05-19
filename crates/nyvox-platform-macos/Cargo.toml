@@ -11,4 +11,6 @@ macos = []
 windows = ["nyvox-core/windows"]
 
 [dependencies]
+cpal = "0.17.3"
 nyvox-core.workspace = true
+objc2-av-foundation = "0.3.2"

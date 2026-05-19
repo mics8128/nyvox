@@ -4,6 +4,7 @@
 //! network, UI, and platform implementation dependencies are added by later
 //! OpenSpec tasks.
 
+pub mod audio;
 pub mod diagnostics;
 pub mod engine;
 pub mod insertion;
@@ -12,6 +13,7 @@ pub mod post_processing;
 pub mod session;
 pub mod settings;
 pub mod types;
+pub mod vad;
 
 #[cfg(feature = "windows")]
 pub mod windows;

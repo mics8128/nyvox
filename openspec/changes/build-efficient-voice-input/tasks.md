@@ -21,13 +21,13 @@
 
 - [x] 3.1 Implement voice session state machine with idle, starting, recording, recognizing, inserting, completed, failed, and cancelled states
 - [x] 3.2 Implement start, stop, cancel, and overlapping-session rejection behavior
-- [ ] 3.3 Add microphone permission, Accessibility permission, and input device readiness checks with stable error codes (macOS first)
-- [ ] 3.4 Implement bounded audio buffering with configurable minimum duration, maximum duration (default 60 s), pre-roll, and post-roll
-- [ ] 3.5 Implement replaceable VAD interface with a simple initial energy-threshold strategy; reserve adapter slot for Silero/WebRTC after benchmark
-- [ ] 3.6 Implement audio resampling pipeline that delivers 16 kHz mono int16 to the recognition layer regardless of capture sample rate
-- [ ] 3.7 Define behavior when the hotkey fires while Nyvox's own settings window is focused (session must still start, never insert into Nyvox's own input fields)
-- [ ] 3.8 Add unit tests for lifecycle transitions, cancellation, empty input, max duration, permission/device failures, and self-window-focus rejection
-- [ ] 3.9 Implement hotkey activation modes (push-to-talk and toggle) with default push-to-talk; ensure mode changes apply only to subsequent sessions
+- [x] 3.3 Add microphone permission, Accessibility permission, and input device readiness checks with stable error codes (macOS first)
+- [x] 3.4 Implement bounded audio buffering with configurable minimum duration, maximum duration (default 60 s), pre-roll, and post-roll
+- [x] 3.5 Implement replaceable VAD interface with a simple initial energy-threshold strategy; reserve adapter slot for Silero/WebRTC after benchmark
+- [x] 3.6 Implement audio resampling pipeline that delivers 16 kHz mono int16 to the recognition layer regardless of capture sample rate
+- [x] 3.7 Define behavior when the hotkey fires while Nyvox's own settings window is focused (session must still start, never insert into Nyvox's own input fields)
+- [x] 3.8 Add unit tests for lifecycle transitions, cancellation, empty input, max duration, permission/device failures, and self-window-focus rejection
+- [x] 3.9 Implement hotkey activation modes (push-to-talk and toggle) with default push-to-talk; ensure mode changes apply only to subsequent sessions
 - [ ] 3.10 Implement VAD-vs-hotkey precedence: in push-to-talk, VAD silence finalizes the current utterance segment but does not stop the session; in toggle, VAD may finalize segments while recording continues until the user toggles off or max duration is reached; apply post-roll on every stop path
 - [ ] 3.11 Define and emit a single ordered `SessionEvent` stream with monotonic sequence numbers covering state transitions, audio level samples (during recording), and segment-ready notifications; make audio level events drop-tolerant while guaranteeing state and segment events are never dropped, and record drop counts in diagnostics
 - [ ] 3.12 Implement silence-only short-circuit: when VAD reports no speech segments above the configured energy and minimum-duration thresholds, complete the session with an empty-input result without invoking the recognition engine, and record the short-circuit in diagnostics
