@@ -61,6 +61,11 @@ mod platform {
         fn CFRelease(cf: *const c_void);
     }
 
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        fn IsSecureEventInputEnabled() -> bool;
+    }
+
     pub(super) fn check_readiness() -> ReadinessReport {
         ReadinessReport {
             microphone_permission: check_microphone_permission(),
@@ -113,9 +118,7 @@ mod platform {
     }
 
     pub(super) fn type_unicode_text(text: &str) -> Result<(), StableErrorCode> {
-        if !unsafe { CGPreflightPostEventAccess() } {
-            return Err(StableErrorCode::PermissionAccessibilityMissing);
-        }
+        ensure_insertion_allowed()?;
 
         let utf16 = text.encode_utf16().collect::<Vec<_>>();
         let event = unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, true) };
@@ -132,9 +135,7 @@ mod platform {
     }
 
     pub(super) fn pasteboard_fallback_insert(text: &str) -> Result<(), StableErrorCode> {
-        if !unsafe { CGPreflightPostEventAccess() } {
-            return Err(StableErrorCode::PermissionAccessibilityMissing);
-        }
+        ensure_insertion_allowed()?;
 
         let snapshot = read_clipboard()?;
         if let Err(error) = copy_to_clipboard(text).and_then(|()| synthesize_command_v()) {
@@ -144,6 +145,18 @@ mod platform {
 
         thread::sleep(PASTEBOARD_RESTORE_WINDOW);
         copy_to_clipboard(&snapshot)
+    }
+
+    fn ensure_insertion_allowed() -> Result<(), StableErrorCode> {
+        if unsafe { IsSecureEventInputEnabled() } {
+            return Err(StableErrorCode::SecureInputBlocked);
+        }
+
+        if !unsafe { CGPreflightPostEventAccess() } {
+            return Err(StableErrorCode::PermissionAccessibilityMissing);
+        }
+
+        Ok(())
     }
 
     pub(super) fn copy_to_clipboard(text: &str) -> Result<(), StableErrorCode> {

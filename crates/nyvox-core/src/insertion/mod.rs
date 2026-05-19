@@ -6,6 +6,15 @@ pub trait TextInsertionAdapter {
     fn insert_text(&self, request: InsertionRequest) -> InsertionResult;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InsertionBackendKind {
+    MacosCgEventUnicode,
+    MacosPasteboardFallback,
+    WindowsStub,
+    MacosImkFuture,
+    WindowsTsfFuture,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InsertionRequest {
     pub text: String,
@@ -65,6 +74,18 @@ mod tests {
         assert_eq!(
             output_mode_for_focus(OutputMode::AutoInsert, FocusTarget::ExternalApplication),
             OutputMode::AutoInsert
+        );
+    }
+
+    #[test]
+    fn imk_and_tsf_are_reserved_future_adapter_kinds() {
+        assert_ne!(
+            InsertionBackendKind::MacosCgEventUnicode,
+            InsertionBackendKind::MacosImkFuture
+        );
+        assert_ne!(
+            InsertionBackendKind::WindowsStub,
+            InsertionBackendKind::WindowsTsfFuture
         );
     }
 }
