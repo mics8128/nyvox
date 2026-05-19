@@ -15,12 +15,12 @@
 - [x] 2.1 Create Rust core module/crate structure for voice sessions, recognition engines, post-processing, insertion adapters, settings, and diagnostics
 - [x] 2.2 Define shared data types for canonical audio segments, upload-encoded payload metadata, transcript results, language preferences, timing metrics, stable error codes, and session state events
 - [x] 2.3 Add feature flags or module boundaries so platform adapters and recognition backends can be compiled/tested independently; default build targets macOS only, Windows behind a feature flag with stub implementations
-- [ ] 2.4 Add mock recognition engine and mock insertion adapter for deterministic end-to-end tests
+- [x] 2.4 Add mock recognition engine and mock insertion adapter for deterministic end-to-end tests
 
 ## 3. Voice Capture Session
 
-- [ ] 3.1 Implement voice session state machine with idle, starting, recording, recognizing, inserting, completed, failed, and cancelled states
-- [ ] 3.2 Implement start, stop, cancel, and overlapping-session rejection behavior
+- [x] 3.1 Implement voice session state machine with idle, starting, recording, recognizing, inserting, completed, failed, and cancelled states
+- [x] 3.2 Implement start, stop, cancel, and overlapping-session rejection behavior
 - [ ] 3.3 Add microphone permission, Accessibility permission, and input device readiness checks with stable error codes (macOS first)
 - [ ] 3.4 Implement bounded audio buffering with configurable minimum duration, maximum duration (default 60 s), pre-roll, and post-roll
 - [ ] 3.5 Implement replaceable VAD interface with a simple initial energy-threshold strategy; reserve adapter slot for Silero/WebRTC after benchmark

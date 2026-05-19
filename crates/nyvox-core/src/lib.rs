@@ -7,6 +7,7 @@
 pub mod diagnostics;
 pub mod engine;
 pub mod insertion;
+pub mod mocks;
 pub mod post_processing;
 pub mod session;
 pub mod settings;
