@@ -619,6 +619,10 @@ impl SseTranscriptState {
         upload_encoding: Duration,
         network_round_trip: Duration,
     ) -> Result<TranscriptResult, StableErrorCode> {
+        if !self.completed {
+            return Err(StableErrorCode::StreamingFailed);
+        }
+
         let text = self.final_text.unwrap_or(self.accumulated_text);
         if text.is_empty() {
             return Err(StableErrorCode::StreamingFailed);
@@ -713,8 +717,122 @@ fn map_provider_status(status: StatusCode, body: &str) -> StableErrorCode {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
     use super::*;
     use nyvox_core::types::SegmentId;
+
+    struct MockHttpResponse {
+        status: u16,
+        content_type: &'static str,
+        body: &'static str,
+    }
+
+    struct MockHttpServer {
+        base_url: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        handle: thread::JoinHandle<()>,
+    }
+
+    impl MockHttpServer {
+        fn spawn(responses: Vec<MockHttpResponse>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let requests_for_thread = Arc::clone(&requests);
+            let handle = thread::spawn(move || {
+                for response in responses {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let request = read_http_request(&mut stream);
+                    requests_for_thread.lock().unwrap().push(request);
+                    write_http_response(&mut stream, response);
+                }
+            });
+
+            Self {
+                base_url,
+                requests,
+                handle,
+            }
+        }
+
+        fn engine(&self) -> OpenAiCompatibleEngine {
+            OpenAiCompatibleEngine::new(OpenAiCompatibleConfig {
+                base_url: self.base_url.clone(),
+                api_key: Some("test-key".to_owned()),
+                ..OpenAiCompatibleConfig::default()
+            })
+            .unwrap()
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn join(self) {
+            self.handle.join().unwrap();
+        }
+    }
+
+    fn read_http_request(stream: &mut TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        let header_end = loop {
+            let read = stream.read(&mut buffer).unwrap();
+            assert_ne!(read, 0, "mock server connection closed before headers");
+            bytes.extend_from_slice(&buffer[..read]);
+            if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                break index + 4;
+            }
+        };
+
+        let header_text = String::from_utf8_lossy(&bytes[..header_end]).to_string();
+        let content_length = header_text
+            .lines()
+            .find_map(|line| {
+                line.split_once(':').and_then(|(name, value)| {
+                    name.eq_ignore_ascii_case("content-length").then_some(value)
+                })
+            })
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while bytes.len() < header_end + content_length {
+            let read = stream.read(&mut buffer).unwrap();
+            assert_ne!(read, 0, "mock server connection closed before body");
+            bytes.extend_from_slice(&buffer[..read]);
+        }
+
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    fn write_http_response(stream: &mut TcpStream, response: MockHttpResponse) {
+        let reason = if response.status >= 400 {
+            "Error"
+        } else {
+            "OK"
+        };
+        let wire = format!(
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response.status,
+            reason,
+            response.content_type,
+            response.body.len(),
+            response.body
+        );
+        stream.write_all(wire.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    }
+
+    fn json_response(body: &'static str) -> MockHttpResponse {
+        MockHttpResponse {
+            status: 200,
+            content_type: "application/json",
+            body,
+        }
+    }
 
     fn one_second_segment() -> AudioSegment {
         AudioSegment::new(SegmentId(42), vec![0; 16_000], Duration::from_secs(1))
@@ -726,6 +844,13 @@ mod tests {
             model: None,
             prompt: None,
             partial_transcripts: false,
+        }
+    }
+
+    fn streaming_options() -> RecognitionOptions {
+        RecognitionOptions {
+            partial_transcripts: true,
+            ..options()
         }
     }
 
@@ -850,6 +975,131 @@ mod tests {
             partials[1].finality,
             TranscriptFinality::Partial { sequence: 2 }
         );
+    }
+
+    #[test]
+    fn mocked_http_batch_success_maps_transcript_and_wav_upload() {
+        let server = MockHttpServer::spawn(vec![json_response(
+            r#"{"text":"hello nyvox","model":"gpt-4o-mini-transcribe"}"#,
+        )]);
+        let engine = server.engine();
+
+        let result = engine
+            .transcribe_batch(&one_second_segment(), &options())
+            .unwrap();
+
+        assert_eq!(result.text, "hello nyvox");
+        assert_eq!(result.finality, TranscriptFinality::Final);
+        assert_eq!(result.model.as_deref(), Some("gpt-4o-mini-transcribe"));
+        let requests = server.requests();
+        assert!(requests[0].starts_with("POST /v1/audio/transcriptions HTTP/1.1"));
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer test-key"));
+        assert!(requests[0].contains("nyvox-segment-42.wav"));
+        assert!(requests[0].contains("audio/wav"));
+        server.join();
+    }
+
+    #[test]
+    fn mocked_http_batch_failure_maps_stable_error() {
+        let server = MockHttpServer::spawn(vec![MockHttpResponse {
+            status: 401,
+            content_type: "application/json",
+            body: r#"{"error":{"message":"bad key"}}"#,
+        }]);
+        let engine = server.engine();
+
+        assert_eq!(
+            engine.transcribe_batch(&one_second_segment(), &options()),
+            Err(StableErrorCode::ProviderAuthFailed)
+        );
+        server.join();
+    }
+
+    #[test]
+    fn mocked_http_sse_success_emits_partial_transcripts() {
+        let server = MockHttpServer::spawn(vec![MockHttpResponse {
+            status: 200,
+            content_type: "text/event-stream",
+            body: "event: transcript.text.delta\ndata: {\"delta\":\"hello\"}\n\nevent: transcript.text.delta\ndata: {\"delta\":\" nyvox\"}\n\nevent: transcript.text.done\ndata: {\"text\":\"hello nyvox\"}\n\n",
+        }]);
+        let engine = server.engine();
+        let mut partials = Vec::new();
+
+        let result = engine
+            .transcribe_stream(
+                &one_second_segment(),
+                &streaming_options(),
+                &mut |partial| {
+                    partials.push(partial);
+                },
+            )
+            .unwrap();
+
+        assert_eq!(result.text, "hello nyvox");
+        assert_eq!(
+            partials
+                .iter()
+                .map(|partial| partial.text.as_str())
+                .collect::<Vec<_>>(),
+            ["hello", " nyvox"]
+        );
+        assert!(server.requests()[0].contains("name=\"stream\""));
+        server.join();
+    }
+
+    #[test]
+    fn mocked_http_sse_mid_stream_error_preserves_partials_and_fails() {
+        let server = MockHttpServer::spawn(vec![MockHttpResponse {
+            status: 200,
+            content_type: "text/event-stream",
+            body: "event: transcript.text.delta\ndata: {\"delta\":\"partial\"}\n\n",
+        }]);
+        let engine = server.engine();
+        let mut partials = Vec::new();
+
+        let result = engine.transcribe_stream(
+            &one_second_segment(),
+            &streaming_options(),
+            &mut |partial| partials.push(partial),
+        );
+
+        assert_eq!(result, Err(StableErrorCode::StreamingFailed));
+        assert_eq!(partials.len(), 1);
+        assert_eq!(partials[0].text, "partial");
+        server.join();
+    }
+
+    #[test]
+    fn mocked_http_streaming_rejection_downgrades_to_batch() {
+        let server = MockHttpServer::spawn(vec![
+            MockHttpResponse {
+                status: 400,
+                content_type: "application/json",
+                body: r#"{"error":{"message":"stream unsupported"}}"#,
+            },
+            json_response(r#"{"text":"batch fallback"}"#),
+        ]);
+        let engine = server.engine();
+        let mut partials = Vec::new();
+
+        let result = engine
+            .transcribe_stream(
+                &one_second_segment(),
+                &streaming_options(),
+                &mut |partial| {
+                    partials.push(partial);
+                },
+            )
+            .unwrap();
+
+        assert_eq!(result.text, "batch fallback");
+        assert!(partials.is_empty());
+        assert_eq!(server.requests().len(), 2);
+        assert!(server.requests()[0].contains("name=\"stream\""));
+        assert!(!server.requests()[1].contains("name=\"stream\""));
+        server.join();
     }
 
     #[test]

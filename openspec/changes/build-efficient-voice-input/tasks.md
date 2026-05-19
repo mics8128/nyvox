@@ -45,7 +45,7 @@
 - [x] 4.7 Implement sanitized error handling for missing config, auth failure, rate limit, timeout, network unreachable, encoder failure, unsupported upload format, and incompatible response shape; all error variants carry stable codes for diagnostics
 - [x] 4.8 Implement provider capability smoke test that probes batch, SSE streaming, accepted MVP WAV upload behavior, and (later) realtime support without storing audio or secrets
 - [x] 4.9 Implement SSE streaming path with `stream=true`, consuming `transcript.text.delta` / `transcript.text.done` events and emitting partial transcripts to the session; auto-fallback to batch when provider rejects streaming
-- [ ] 4.10 Add tests using a mocked HTTP server for WAV encoder metadata, batch success, batch failure, SSE streaming success, SSE mid-stream error, unsupported upload format, and provider downgrade
+- [x] 4.10 Add tests using a mocked HTTP server for WAV encoder metadata, batch success, batch failure, SSE streaming success, SSE mid-stream error, unsupported upload format, and provider downgrade
 - [ ] 4.11 Preserve local-recognition extension point without implementing Whisper.cpp in this change
 - [ ] 4.12 Reserve interface slot for a Realtime WebSocket adapter (PCM16 24 kHz, `input_audio_buffer.append`, transcription delta/completed) — implementation deferred to a follow-up milestone
 - [ ] 4.13 Implement partial transcript event ordering: stamp every SSE delta with a monotonically increasing per-request sequence number, drop out-of-order deltas with diagnostic recording, and ignore any delta or completed event arriving after a completed event for the same request
