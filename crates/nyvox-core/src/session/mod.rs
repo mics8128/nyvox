@@ -2,7 +2,10 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::settings::ActivationMode;
-use crate::types::{SessionEvent, SessionEventKind, SessionId, SessionState, StableErrorCode};
+use crate::types::{
+    DiagnosticEvent, SegmentId, SessionEvent, SessionEventKind, SessionId, SessionState,
+    StableErrorCode,
+};
 
 pub trait VoiceCaptureSession {
     fn state(&self) -> SessionState;
@@ -64,6 +67,13 @@ impl ReadinessReport {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentReadyMetadata {
+    pub segment_id: SegmentId,
+    pub index: u32,
+    pub duration: Duration,
+}
+
 #[derive(Clone, Debug)]
 pub struct CoreVoiceCaptureSession {
     session_id: SessionId,
@@ -72,9 +82,15 @@ pub struct CoreVoiceCaptureSession {
     events: VecDeque<SessionEvent>,
     configured_activation_mode: ActivationMode,
     active_activation_mode: Option<ActivationMode>,
+    audio_level_queue_limit: usize,
+    dropped_audio_level_events: u64,
+    finalized_segments: u32,
+    total_speech_duration: Duration,
 }
 
 impl CoreVoiceCaptureSession {
+    const DEFAULT_AUDIO_LEVEL_QUEUE_LIMIT: usize = 120;
+
     pub fn new(session_id: SessionId) -> Self {
         Self {
             session_id,
@@ -83,7 +99,17 @@ impl CoreVoiceCaptureSession {
             events: VecDeque::new(),
             configured_activation_mode: ActivationMode::PushToTalk,
             active_activation_mode: None,
+            audio_level_queue_limit: Self::DEFAULT_AUDIO_LEVEL_QUEUE_LIMIT,
+            dropped_audio_level_events: 0,
+            finalized_segments: 0,
+            total_speech_duration: Duration::ZERO,
         }
+    }
+
+    pub fn with_audio_level_queue_limit(session_id: SessionId, limit: usize) -> Self {
+        let mut session = Self::new(session_id);
+        session.audio_level_queue_limit = limit;
+        session
     }
 
     pub fn configured_activation_mode(&self) -> ActivationMode {
@@ -92,6 +118,14 @@ impl CoreVoiceCaptureSession {
 
     pub fn active_activation_mode(&self) -> Option<ActivationMode> {
         self.active_activation_mode
+    }
+
+    pub fn dropped_audio_level_events(&self) -> u64 {
+        self.dropped_audio_level_events
+    }
+
+    pub fn total_speech_duration(&self) -> Duration {
+        self.total_speech_duration
     }
 
     pub fn set_activation_mode(&mut self, mode: ActivationMode) {
@@ -115,6 +149,7 @@ impl CoreVoiceCaptureSession {
                 self.stop()
             }
             SessionState::Recording => Err(StableErrorCode::SessionBusy),
+            SessionState::Resetting => Err(StableErrorCode::SessionBusy),
             _ => Err(StableErrorCode::SessionBusy),
         }
     }
@@ -125,6 +160,63 @@ impl CoreVoiceCaptureSession {
             (SessionState::Recording, Some(ActivationMode::Toggle)) => Ok(()),
             _ => Err(StableErrorCode::Internal),
         }
+    }
+
+    pub fn emit_audio_level(
+        &mut self,
+        normalized_level: f32,
+        capture_time: Duration,
+    ) -> Result<(), StableErrorCode> {
+        self.expect_state(SessionState::Recording)?;
+
+        if self.pending_audio_level_events() >= self.audio_level_queue_limit {
+            self.dropped_audio_level_events += 1;
+            return Ok(());
+        }
+
+        self.push_event(SessionEventKind::AudioLevel {
+            normalized_level: normalized_level.clamp(0.0, 1.0),
+            capture_time,
+        });
+        Ok(())
+    }
+
+    pub fn vad_silence_finalizes_segment(
+        &mut self,
+        segment_id: SegmentId,
+        duration: Duration,
+    ) -> Result<SegmentReadyMetadata, StableErrorCode> {
+        self.expect_state(SessionState::Recording)?;
+
+        let metadata = SegmentReadyMetadata {
+            segment_id,
+            index: self.finalized_segments,
+            duration,
+        };
+        self.finalized_segments += 1;
+        self.total_speech_duration += duration;
+        self.push_event(SessionEventKind::SegmentReady {
+            segment_id: metadata.segment_id,
+            index: metadata.index,
+            duration: metadata.duration,
+        });
+        Ok(metadata)
+    }
+
+    pub fn complete_silence_only(&mut self) -> Result<(), StableErrorCode> {
+        self.expect_state(SessionState::Recording)?;
+
+        if self.total_speech_duration > Duration::ZERO {
+            return Err(StableErrorCode::Internal);
+        }
+
+        self.transition(SessionState::Completed);
+        self.active_activation_mode = None;
+        self.push_event(SessionEventKind::Diagnostics(DiagnosticEvent {
+            code: StableErrorCode::EmptyInput,
+            message: "silence-only capture short-circuited recognition".to_owned(),
+        }));
+        Ok(())
     }
 
     pub fn begin_insertion(&mut self) -> Result<(), StableErrorCode> {
@@ -151,23 +243,44 @@ impl CoreVoiceCaptureSession {
 
         self.transition(SessionState::Failed);
         self.active_activation_mode = None;
-        self.push_event(SessionEventKind::Diagnostics(
-            crate::types::DiagnosticEvent {
-                code: error,
-                message: "session failed".to_owned(),
-            },
-        ));
+        self.push_event(SessionEventKind::Diagnostics(DiagnosticEvent {
+            code: error,
+            message: "session failed".to_owned(),
+        }));
         Ok(())
     }
 
-    pub fn reset_to_idle(&mut self) -> Result<(), StableErrorCode> {
+    pub fn begin_reset(&mut self) -> Result<(), StableErrorCode> {
         match self.state {
-            SessionState::Completed | SessionState::Failed | SessionState::Cancelled => {
-                self.transition(SessionState::Idle);
+            SessionState::Failed | SessionState::Cancelled | SessionState::Completed => {
+                self.transition(SessionState::Resetting);
+                self.release_session_buffers();
                 Ok(())
             }
             _ => Err(StableErrorCode::Internal),
         }
+    }
+
+    pub fn finish_reset(&mut self) -> Result<(), StableErrorCode> {
+        self.expect_state(SessionState::Resetting)?;
+        self.transition(SessionState::Idle);
+        Ok(())
+    }
+
+    pub fn force_reset_timeout(&mut self) -> Result<(), StableErrorCode> {
+        self.expect_state(SessionState::Resetting)?;
+        self.release_session_buffers();
+        self.push_event(SessionEventKind::Diagnostics(DiagnosticEvent {
+            code: StableErrorCode::ResetTimeout,
+            message: "terminal-state reset exceeded bounded window".to_owned(),
+        }));
+        self.transition(SessionState::Idle);
+        Ok(())
+    }
+
+    pub fn reset_to_idle(&mut self) -> Result<(), StableErrorCode> {
+        self.begin_reset()?;
+        self.finish_reset()
     }
 
     fn expect_state(&self, expected: SessionState) -> Result<(), StableErrorCode> {
@@ -193,6 +306,19 @@ impl CoreVoiceCaptureSession {
         self.next_sequence += 1;
         self.events.push_back(event);
     }
+
+    fn pending_audio_level_events(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event.kind, SessionEventKind::AudioLevel { .. }))
+            .count()
+    }
+
+    fn release_session_buffers(&mut self) {
+        self.active_activation_mode = None;
+        self.finalized_segments = 0;
+        self.total_speech_duration = Duration::ZERO;
+    }
 }
 
 impl Default for CoreVoiceCaptureSession {
@@ -212,6 +338,8 @@ impl VoiceCaptureSession for CoreVoiceCaptureSession {
         }
 
         self.active_activation_mode = Some(self.configured_activation_mode);
+        self.finalized_segments = 0;
+        self.total_speech_duration = Duration::ZERO;
         self.transition(SessionState::Starting);
         self.transition(SessionState::Recording);
         Ok(())
@@ -380,6 +508,90 @@ mod tests {
     }
 
     #[test]
+    fn vad_silence_while_push_to_talk_held_finalizes_segment_without_stopping() {
+        let mut session = CoreVoiceCaptureSession::default();
+
+        session.handle_hotkey_pressed().unwrap();
+        let metadata = session
+            .vad_silence_finalizes_segment(SegmentId(9), Duration::from_millis(700))
+            .unwrap();
+
+        assert_eq!(session.state(), SessionState::Recording);
+        assert_eq!(metadata.index, 0);
+        assert_eq!(session.total_speech_duration(), Duration::from_millis(700));
+        assert!(matches!(
+            session.events.back().map(|event| &event.kind),
+            Some(SessionEventKind::SegmentReady { segment_id, .. }) if *segment_id == SegmentId(9)
+        ));
+    }
+
+    #[test]
+    fn vad_silence_in_toggle_finalizes_segment_until_user_toggles_off() {
+        let mut session = CoreVoiceCaptureSession::default();
+        session.set_activation_mode(ActivationMode::Toggle);
+
+        session.handle_hotkey_pressed().unwrap();
+        session
+            .vad_silence_finalizes_segment(SegmentId(1), Duration::from_millis(500))
+            .unwrap();
+        assert_eq!(session.state(), SessionState::Recording);
+
+        session.handle_hotkey_pressed().unwrap();
+        assert_eq!(session.state(), SessionState::Recognizing);
+    }
+
+    #[test]
+    fn event_stream_drops_audio_level_events_before_state_or_segment_events() {
+        let mut session = CoreVoiceCaptureSession::with_audio_level_queue_limit(SessionId(1), 1);
+        session.start().unwrap();
+
+        session
+            .emit_audio_level(0.1, Duration::from_millis(1))
+            .unwrap();
+        session
+            .emit_audio_level(0.2, Duration::from_millis(2))
+            .unwrap();
+        session
+            .vad_silence_finalizes_segment(SegmentId(2), Duration::from_millis(300))
+            .unwrap();
+
+        assert_eq!(session.dropped_audio_level_events(), 1);
+        let events = std::iter::from_fn(|| session.next_event()).collect::<Vec<_>>();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.kind, SessionEventKind::AudioLevel { .. }))
+                .count(),
+            1
+        );
+        assert!(events
+            .iter()
+            .any(|event| matches!(event.kind, SessionEventKind::SegmentReady { .. })));
+        assert!(events
+            .windows(2)
+            .all(|window| window[0].sequence < window[1].sequence));
+    }
+
+    #[test]
+    fn silence_only_short_circuits_without_recognition() {
+        let mut session = CoreVoiceCaptureSession::default();
+
+        session.start().unwrap();
+        session.complete_silence_only().unwrap();
+
+        assert_eq!(session.state(), SessionState::Completed);
+        assert!(std::iter::from_fn(|| session.next_event()).any(|event| {
+            matches!(
+                event.kind,
+                SessionEventKind::Diagnostics(DiagnosticEvent {
+                    code: StableErrorCode::EmptyInput,
+                    ..
+                })
+            )
+        }));
+    }
+
+    #[test]
     fn stop_moves_recording_to_recognizing() {
         let mut session = CoreVoiceCaptureSession::default();
 
@@ -419,5 +631,44 @@ mod tests {
         session.fail(StableErrorCode::NetworkUnreachable).unwrap();
 
         assert_eq!(session.state(), SessionState::Failed);
+    }
+
+    #[test]
+    fn terminal_state_reset_returns_to_idle_and_rejects_hotkey_during_reset() {
+        let mut session = CoreVoiceCaptureSession::default();
+
+        session.start().unwrap();
+        session.cancel().unwrap();
+        session.begin_reset().unwrap();
+
+        assert_eq!(session.state(), SessionState::Resetting);
+        assert_eq!(
+            session.handle_hotkey_pressed(),
+            Err(StableErrorCode::SessionBusy)
+        );
+
+        session.finish_reset().unwrap();
+        assert_eq!(session.state(), SessionState::Idle);
+    }
+
+    #[test]
+    fn reset_timeout_records_diagnostic_and_returns_to_idle() {
+        let mut session = CoreVoiceCaptureSession::default();
+
+        session.start().unwrap();
+        session.fail(StableErrorCode::NetworkUnreachable).unwrap();
+        session.begin_reset().unwrap();
+        session.force_reset_timeout().unwrap();
+
+        assert_eq!(session.state(), SessionState::Idle);
+        assert!(std::iter::from_fn(|| session.next_event()).any(|event| {
+            matches!(
+                event.kind,
+                SessionEventKind::Diagnostics(DiagnosticEvent {
+                    code: StableErrorCode::ResetTimeout,
+                    ..
+                })
+            )
+        }));
     }
 }
