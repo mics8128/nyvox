@@ -46,8 +46,8 @@
 - [x] 4.8 Implement provider capability smoke test that probes batch, SSE streaming, accepted MVP WAV upload behavior, and (later) realtime support without storing audio or secrets
 - [x] 4.9 Implement SSE streaming path with `stream=true`, consuming `transcript.text.delta` / `transcript.text.done` events and emitting partial transcripts to the session; auto-fallback to batch when provider rejects streaming
 - [x] 4.10 Add tests using a mocked HTTP server for WAV encoder metadata, batch success, batch failure, SSE streaming success, SSE mid-stream error, unsupported upload format, and provider downgrade
-- [ ] 4.11 Preserve local-recognition extension point without implementing Whisper.cpp in this change
-- [ ] 4.12 Reserve interface slot for a Realtime WebSocket adapter (PCM16 24 kHz, `input_audio_buffer.append`, transcription delta/completed) — implementation deferred to a follow-up milestone
+- [x] 4.11 Preserve local-recognition extension point without implementing Whisper.cpp in this change
+- [x] 4.12 Reserve interface slot for a Realtime WebSocket adapter (PCM16 24 kHz, `input_audio_buffer.append`, transcription delta/completed) — implementation deferred to a follow-up milestone
 - [ ] 4.13 Implement partial transcript event ordering: stamp every SSE delta with a monotonically increasing per-request sequence number, drop out-of-order deltas with diagnostic recording, and ignore any delta or completed event arriving after a completed event for the same request
 - [ ] 4.14 Implement the recognition retry/backoff policy: bounded retries with exponential backoff on 5xx and connection reset, honor 429 retry hints up to a configured maximum wait, apply configured default backoff on 429 without a hint, do not retry 401/403/quota-exhausted, and on SSE failure after partials with retry budget exhausted, fall back to a single batch attempt on the same audio while preserving delivered partials and marking the result as recovered-via-batch in diagnostics
 - [ ] 4.15 Surface rate-limit waits to the session/UI so the HUD can show a paused-by-rate-limit state instead of an unexplained delay
