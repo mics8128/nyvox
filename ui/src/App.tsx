@@ -70,7 +70,7 @@ function App() {
   const [settings, setSettings] = useState<UiSettings>(fallbackSettings);
   const [diagnostics, setDiagnostics] = useState<UiDiagnostics>(fallbackDiagnostics);
   const [events, setEvents] = useState<UiSessionEvent[]>([]);
-  const [hudState, setHudState] = useState("recording");
+  const [hudState, setHudState] = useState("ready");
   const [outputMode, setOutputMode] = useState("auto-insert");
   const [activationMode, setActivationMode] = useState("push-to-talk");
 
@@ -96,30 +96,41 @@ function App() {
   return (
     <main className="app-shell">
       <section className={`hud ${hudState}`} aria-label="Voice input HUD">
-        <div>
-          <span className="pill">{hudState}</span>
-          <h1>Nyvox Voice Input</h1>
-          <p>Remote recognition endpoint: <strong>{endpointHost}</strong></p>
+        <div className="hud-header">
+          <div>
+            <span className="pill">{hudState}</span>
+            <h1>Nyvox Voice Input</h1>
+            <p>Remote recognition endpoint: <strong>{endpointHost}</strong></p>
+          </div>
+          <div className="status-stack" aria-label="Runtime readiness">
+            <span>{status(diagnostics.microphone_ready)} mic</span>
+            <span>{status(diagnostics.accessibility_ready)} accessibility</span>
+            <span>{diagnostics.provider_capability}</span>
+          </div>
         </div>
-        <div className="waveform" aria-label="Live audio level waveform">
-          <span /> <span /> <span /> <span /> <span />
+
+        <div className="hud-body">
+          <div className="waveform" aria-label="Live audio level waveform">
+            <span /> <span /> <span /> <span /> <span />
+          </div>
+          <div>
+            <p className="partial">
+              {hudState === "recognizing" ? latestPartial : "Ready for push-to-talk test dictation. Runtime capture still needs signed app + permissions."}
+            </p>
+            <p className="muted">Mode: {activationMode} · Output: {outputMode} · Encoder: {diagnostics.selected_upload_encoder}</p>
+          </div>
         </div>
-        <p className="partial">{hudState === "recognizing" ? latestPartial : "00:03 recording · press Cancel to stop"}</p>
-        <div className="actions">
-          <button onClick={() => setHudState("recording")}>Recording</button>
-          <button onClick={() => setHudState("recognizing")}>Recognizing</button>
-          <button onClick={() => setHudState("inserting")}>Inserting</button>
-          <button onClick={() => setHudState("success")}>Success</button>
-          <button onClick={() => setHudState("failed")}>Failure</button>
-          <button onClick={() => setHudState("rate-limited")}>Rate limit</button>
-          <button onClick={() => setHudState("cancelled")}>Cancel</button>
+
+        <div className="actions primary-actions">
+          <button onClick={() => setHudState("recording")}>Preview recording</button>
+          <button onClick={() => setHudState("recognizing")}>Preview partials</button>
+          <button onClick={() => setHudState("rate-limited")}>Preview rate limit</button>
+          <button onClick={() => setHudState("failed")}>Preview recovery</button>
         </div>
-        {hudState === "success" && <p className="toast">Text {outputMode === "clipboard-only" ? "copied" : "inserted"}.</p>}
-        {hudState === "rate-limited" && <p className="toast">Recognition paused by provider rate limit. HUD can show retry wait instead of silent delay.</p>}
-        {hudState === "cancelled" && <p className="toast">Cancelled. No transcript inserted.</p>}
+        {hudState === "rate-limited" && <p className="toast">Recognition paused by provider rate limit. HUD will show retry wait instead of silent delay.</p>}
         {hudState === "failed" && (
           <div className="recovery-card">
-            <h2>Recovery</h2>
+            <h2>Failure recovery</h2>
             <p>Final/partial text is preserved for copy or retry.</p>
             <textarea readOnly value="保存的辨識文字 / preserved transcript" />
             <div className="actions"><button>Copy</button><button>Retry Insert</button><button>Close</button></div>

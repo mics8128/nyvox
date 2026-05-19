@@ -75,9 +75,38 @@ button:hover {
   letter-spacing: 0.06em;
 }
 
+.hud-header,
+.hud-body {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+.hud-body {
+  align-items: center;
+}
+
+.status-stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  max-width: 420px;
+}
+
+.status-stack span {
+  padding: 0.35rem 0.65rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #dbeafe;
+  font-size: 0.88rem;
+}
+
 .waveform {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 8px;
   height: 54px;
 }
@@ -102,10 +131,20 @@ button:hover {
   background: rgba(255, 255, 255, 0.1);
 }
 
+.muted {
+  margin-top: 8px;
+  color: #cbd5e1;
+  font-size: 0.92rem;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+.primary-actions button {
+  background: #e0ecff;
 }
 
 .recovery-card {
@@ -148,6 +187,17 @@ button:hover {
 
 .onboarding {
   margin-bottom: 16px;
+}
+
+@media (max-width: 760px) {
+  .hud-header,
+  .hud-body {
+    flex-direction: column;
+  }
+
+  .status-stack {
+    justify-content: flex-start;
+  }
 }
 
 @media (prefers-color-scheme: dark) {
