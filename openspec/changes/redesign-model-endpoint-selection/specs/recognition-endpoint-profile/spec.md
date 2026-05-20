@@ -1,0 +1,95 @@
+## ADDED Requirements
+
+### Requirement: Built-in recognition model catalog
+The system SHALL ship a built-in catalog of known OpenAI transcription models, where each entry records its supported recognition paths (batch, SSE, realtime), the realtime session shape that actually streams (`continuous` or `server-vad`), whether a batch fallback path exists, and curated speed/quality hints. The catalog SHALL be the authoritative source of capability for a known model id without any network probe.
+
+#### Scenario: Known model resolved from catalog
+- **WHEN** the selected model id matches a catalog entry
+- **THEN** the system uses the catalog's supported paths and realtime session shape to drive selection and runtime without performing a behavioral probe
+
+#### Scenario: Realtime-only model marked without batch fallback
+- **WHEN** the catalog describes a realtime-only model (e.g. `gpt-realtime-whisper`, which returns 404 on the batch endpoint)
+- **THEN** the entry marks batch and SSE as unsupported, realtime session shape as `continuous`, and has-batch-fallback as false
+
+#### Scenario: No-SSE model marked
+- **WHEN** the catalog describes `whisper-1` (whose `stream=true` request is silently ignored)
+- **THEN** the entry marks batch supported, SSE unsupported, and realtime session shape as `server-vad`
+
+#### Scenario: Catalog provides selection labels
+- **WHEN** a model is shown for selection
+- **THEN** the catalog supplies its speed and streaming-tier labels so the choice communicates the resulting experience
+
+### Requirement: Model choices from live discovery intersected with the catalog
+The system SHALL populate the user's model choices by querying the endpoint's `GET /v1/models` and intersecting the result with the catalog, presenting each choice with its speed and streaming tier. A model returned by the endpoint but absent from the catalog SHALL remain selectable as a plain entry, and when `/v1/models` is unavailable the system SHALL allow free-text model entry.
+
+#### Scenario: Dropdown reflects account access
+- **WHEN** the endpoint's `GET /v1/models` succeeds
+- **THEN** the model dropdown lists the intersection of the returned ids and the catalog, each annotated from catalog metadata, defaulting the selection to the recommended catalog model when present
+
+#### Scenario: Unknown discovered model is selectable
+- **WHEN** `GET /v1/models` returns a model id not present in the catalog
+- **THEN** the system still offers it as a selectable plain entry whose capability is resolved by behavioral probe
+
+#### Scenario: Discovery endpoint unavailable
+- **WHEN** the endpoint does not implement `GET /v1/models` or it cannot be reached
+- **THEN** the system falls back to free-text model entry and behavioral probing rather than blocking setup
+
+#### Scenario: Selected model absent from account list
+- **WHEN** the chosen model id is not present in a successful `GET /v1/models` result
+- **THEN** the system warns at setup time and suggests a listed model rather than failing only later during dictation
+
+### Requirement: Two-layer capability resolution
+The system SHALL resolve an endpoint/model's capability by identity first and behavior second: a model id matching the catalog resolves from the catalog with no network probe, including when reached through a custom OpenAI-compatible proxy because behavior follows the model id and not the host; only an unknown model id triggers the behavioral probe.
+
+#### Scenario: Known id resolves with zero probe
+- **WHEN** capability is needed for a catalog model id
+- **THEN** the system uses the catalog entry and performs no batch/SSE/realtime probe
+
+#### Scenario: Known id via custom proxy still uses the catalog
+- **WHEN** a catalog model id is served through a user-configured custom endpoint
+- **THEN** the system still resolves capability from the catalog fast path rather than re-probing the proxy
+
+#### Scenario: Unknown id triggers behavioral probe
+- **WHEN** capability is needed for a model id absent from the catalog
+- **THEN** the system runs the behavioral probe and persists the resulting profile
+
+### Requirement: Persisted endpoint profile
+The system SHALL persist an endpoint profile recording the supported paths (batch, SSE, realtime), the working realtime session shape, whether a batch fallback path is available, and the endpoint/model it was measured against; and SHALL treat the profile as stale when that endpoint or model changes.
+
+#### Scenario: Profile persisted with shape and fallback flag
+- **WHEN** capability resolution completes for an endpoint/model
+- **THEN** the system persists supported paths, the realtime session shape, batch-fallback availability, and the endpoint and model the profile was measured against
+
+#### Scenario: Profile invalidated on configuration change
+- **WHEN** the endpoint base URL or model changes from what the profile was measured against
+- **THEN** the persisted profile is treated as stale and is re-resolved before it is used to drive a session
+
+#### Scenario: Fresh profile reused without re-resolving
+- **WHEN** a session starts and a fresh profile exists for the current endpoint and model
+- **THEN** the system uses the profile to pick the path and realtime session shape without re-resolving
+
+### Requirement: Recognition path selection contract
+The system SHALL choose a session's recognition path from the persisted profile and a persisted user path preference. The preference SHALL be offered only when the profile proves more than one path streams well, SHALL list only proven paths, and SHALL default to the robust batch+SSE path; the realtime option SHALL be applied with the profile's recorded session shape.
+
+#### Scenario: Multiple proven paths offer a choice
+- **WHEN** the profile proves both batch+SSE and realtime stream well for the selected model
+- **THEN** the system offers a path preference whose options are only those proven paths and whose default is batch+SSE
+
+#### Scenario: Single proven path hides the choice
+- **WHEN** the profile proves exactly one usable path
+- **THEN** the system does not present a path-preference control and uses that path
+
+#### Scenario: Realtime preference applies the recorded shape
+- **WHEN** the user prefers realtime and the profile's realtime path is proven
+- **THEN** the runtime opens the realtime session using the profile's recorded session shape
+
+### Requirement: Batch-fallback model for realtime-only selections
+When the selected model has no batch path, the system SHALL require a separate batch-fallback model so a dropped realtime session can still recover, defaulting that fallback to a fast catalog transcription model.
+
+#### Scenario: Realtime-only selection surfaces a fallback model
+- **WHEN** the user selects a model whose profile has no batch fallback
+- **THEN** the system surfaces a batch-fallback model choice defaulting to `gpt-4o-mini-transcribe`
+
+#### Scenario: Fallback model used on realtime failure
+- **WHEN** a realtime session using a realtime-only model fails recoverably mid-session
+- **THEN** the system recognizes the buffered audio over the batch path using the configured fallback model rather than failing silently
