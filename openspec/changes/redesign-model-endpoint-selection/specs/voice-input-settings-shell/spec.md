@@ -7,9 +7,9 @@ The settings shell and onboarding wizard SHALL let an ordinary user set up recog
 - **WHEN** the user enters or changes the API key
 - **THEN** the system reactively validates it and runs `GET /v1/models` (one call covering auth, reachability, and discovery), surfacing a live status and a plain-language result without requiring a separate save-then-scan sequence
 
-#### Scenario: Model chosen from a catalog-backed dropdown
-- **WHEN** discovery succeeds
-- **THEN** the model is selected from a dropdown built from `GET /v1/models` intersected with the catalog, each entry showing its speed and streaming tier, defaulting to the recommended model
+#### Scenario: OpenAI model chosen from a filtered dropdown
+- **WHEN** discovery succeeds for the default OpenAI endpoint
+- **THEN** the model is selected from a dropdown listing only catalog models present at the endpoint (unrelated models filtered out), each entry showing its speed and streaming tier, defaulting to the recommended model
 
 #### Scenario: Plain-language connection result
 - **WHEN** capability resolution completes
@@ -17,7 +17,7 @@ The settings shell and onboarding wizard SHALL let an ordinary user set up recog
 
 #### Scenario: Custom endpoint via a lightweight toggle
 - **WHEN** the user switches the OpenAI / custom-endpoint toggle to custom
-- **THEN** the endpoint URL and an optional API key become editable, capability is still resolved automatically, and a known catalog model id served through the custom endpoint stays on the catalog fast path
+- **THEN** the endpoint URL and an optional API key become editable, the model is entered manually as free text (no discovery-driven dropdown), capability is still resolved automatically, and a known catalog model id served through the custom endpoint stays on the catalog fast path
 
 #### Scenario: Path preference shown only when more than one path is proven
 - **WHEN** the resolved profile proves both batch+SSE and realtime stream well

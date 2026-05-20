@@ -148,9 +148,10 @@ struct UiDiagnostics {
     input_monitoring_label: &'static str,
 }
 
-/// A model offered for selection: a discovered id annotated with catalog
-/// metadata (when known). `in_catalog=false` entries remain selectable plain
-/// entries whose capability is resolved by behavioral probe.
+/// A model offered for selection in the OpenAI dropdown: a discovered id that
+/// matched the built-in catalog, annotated with its metadata. Non-catalog ids
+/// are filtered out (custom endpoints use manual entry instead), so `in_catalog`
+/// is always true here.
 #[derive(Clone, Debug, Serialize)]
 struct ModelChoice {
     id: String,
@@ -1007,11 +1008,17 @@ async fn discover_models(app: AppHandle) -> DiscoverModelsResult {
 
 /// Build the selectable model list: discovered ids ∩ catalog (annotated) plus
 /// discovered unknown ids as plain entries.
+// OpenAI's `/v1/models` lists every model the account can access (chat,
+// embeddings, image, …). The recognition dropdown only ever offers the
+// transcription/realtime models we have a catalog entry for, so unrelated ids
+// are filtered out here. Unknown models reach the system only via custom
+// endpoints, which use manual model entry rather than this dropdown.
 fn build_model_choices(discovered: &[String]) -> Vec<ModelChoice> {
     discovered
         .iter()
-        .map(|id| match catalog_lookup(id) {
-            Some(entry) => ModelChoice {
+        .filter_map(|id| {
+            let entry = catalog_lookup(id)?;
+            Some(ModelChoice {
                 id: id.clone(),
                 in_catalog: true,
                 recommended: entry.recommended_default,
@@ -1021,18 +1028,7 @@ fn build_model_choices(discovered: &[String]) -> Vec<ModelChoice> {
                 sse_supported: entry.sse_supported,
                 realtime_supported: entry.realtime_supported,
                 realtime_only: entry.realtime_supported && !entry.batch_supported,
-            },
-            None => ModelChoice {
-                id: id.clone(),
-                in_catalog: false,
-                recommended: false,
-                speed_hint: String::new(),
-                streaming_hint: String::new(),
-                batch_supported: false,
-                sse_supported: false,
-                realtime_supported: false,
-                realtime_only: false,
-            },
+            })
         })
         .collect()
 }
@@ -1848,20 +1844,20 @@ mod tests {
     }
 
     #[test]
-    fn model_choices_annotate_catalog_and_keep_unknown_as_plain() {
+    fn model_choices_filter_out_non_catalog_models() {
         let choices = build_model_choices(&[
             "gpt-4o-mini-transcribe".to_owned(),
             "gpt-realtime-whisper".to_owned(),
+            // Unrelated OpenAI models the account can access are filtered out.
+            "gpt-4o".to_owned(),
+            "text-embedding-3-small".to_owned(),
             "some-unknown-model".to_owned(),
         ]);
-        assert_eq!(choices.len(), 3);
-        assert!(choices[0].in_catalog);
+        assert_eq!(choices.len(), 2);
+        assert!(choices.iter().all(|c| c.in_catalog));
         assert!(choices[0].recommended);
         assert!(!choices[0].realtime_only);
-        assert!(choices[1].in_catalog);
         assert!(choices[1].realtime_only);
-        assert!(!choices[2].in_catalog);
-        assert!(!choices[2].recommended);
     }
 
     #[test]

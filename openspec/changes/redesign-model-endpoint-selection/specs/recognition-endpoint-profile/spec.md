@@ -19,24 +19,24 @@ The system SHALL ship a built-in catalog of known OpenAI transcription models, w
 - **WHEN** a model is shown for selection
 - **THEN** the catalog supplies its speed and streaming-tier labels so the choice communicates the resulting experience
 
-### Requirement: Model choices from live discovery intersected with the catalog
-The system SHALL populate the user's model choices by querying the endpoint's `GET /v1/models` and intersecting the result with the catalog, presenting each choice with its speed and streaming tier. A model returned by the endpoint but absent from the catalog SHALL remain selectable as a plain entry, and when `/v1/models` is unavailable the system SHALL allow free-text model entry.
+### Requirement: Model selection differs by endpoint kind
+For the default OpenAI endpoint, the system SHALL present the model as a dropdown listing only built-in-catalog models confirmed available via `GET /v1/models`, filtering out non-catalog (unrelated) models, each annotated with its speed and streaming tier. For a custom endpoint, the system SHALL accept the model as a manually entered free-text id and SHALL NOT drive the choice from `GET /v1/models`. In both cases, capability for the selected/typed id is resolved by catalog lookup when it matches a known id, otherwise by behavioral probe.
 
-#### Scenario: Dropdown reflects account access
-- **WHEN** the endpoint's `GET /v1/models` succeeds
-- **THEN** the model dropdown lists the intersection of the returned ids and the catalog, each annotated from catalog metadata, defaulting the selection to the recommended catalog model when present
+#### Scenario: OpenAI dropdown filtered to catalog
+- **WHEN** the default OpenAI endpoint's `GET /v1/models` succeeds
+- **THEN** the model dropdown lists only the catalog models present in the returned ids, each annotated from catalog metadata, defaulting to the recommended catalog model
 
-#### Scenario: Unknown discovered model is selectable
-- **WHEN** `GET /v1/models` returns a model id not present in the catalog
-- **THEN** the system still offers it as a selectable plain entry whose capability is resolved by behavioral probe
+#### Scenario: Unrelated OpenAI models excluded
+- **WHEN** `GET /v1/models` returns ids that are not transcription/realtime catalog models (e.g. chat, embedding, or image models)
+- **THEN** those ids are filtered out of the model dropdown rather than offered as choices
 
-#### Scenario: Discovery endpoint unavailable
-- **WHEN** the endpoint does not implement `GET /v1/models` or it cannot be reached
-- **THEN** the system falls back to free-text model entry and behavioral probing rather than blocking setup
+#### Scenario: Custom endpoint uses manual model entry
+- **WHEN** the endpoint is a custom endpoint
+- **THEN** the model is entered as free text and the system does not populate a discovery-driven dropdown from `GET /v1/models`
 
-#### Scenario: Selected model absent from account list
-- **WHEN** the chosen model id is not present in a successful `GET /v1/models` result
-- **THEN** the system warns at setup time and suggests a listed model rather than failing only later during dictation
+#### Scenario: Typed model resolved by identity then probe
+- **WHEN** a model id is selected or typed
+- **THEN** its capability is resolved from the catalog when the id is known, otherwise by behavioral probe
 
 ### Requirement: Two-layer capability resolution
 The system SHALL resolve an endpoint/model's capability by identity first and behavior second: a model id matching the catalog resolves from the catalog with no network probe, including when reached through a custom OpenAI-compatible proxy because behavior follows the model id and not the host; only an unknown model id triggers the behavioral probe.

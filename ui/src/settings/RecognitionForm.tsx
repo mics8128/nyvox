@@ -75,13 +75,20 @@ export function RecognitionForm(props: {
         const updated = await saveRecognitionSettings(ep, md, nextCustom);
         onSaved(updated);
 
-        const discovery: DiscoverModelsResult = await discoverModels();
-        setDiscoveryUnavailable(discovery.discovery_unavailable);
-        if (discovery.ok) {
-          setModels(discovery.models);
-        } else if (!discovery.discovery_unavailable) {
-          setPill({ kind: "error", text: discovery.message });
-          return;
+        // OpenAI uses a catalog-filtered dropdown from /v1/models; custom
+        // endpoints use manual model entry, so skip discovery there.
+        if (!nextCustom) {
+          const discovery: DiscoverModelsResult = await discoverModels();
+          setDiscoveryUnavailable(discovery.discovery_unavailable);
+          if (discovery.ok) {
+            setModels(discovery.models);
+          } else if (!discovery.discovery_unavailable) {
+            setPill({ kind: "error", text: discovery.message });
+            return;
+          }
+        } else {
+          setModels([]);
+          setDiscoveryUnavailable(false);
         }
 
         const resolved = await resolveRecognitionConnection();
@@ -143,7 +150,8 @@ export function RecognitionForm(props: {
   }
 
   const profile = settings.profile;
-  const useDropdown = models.length > 0 && !discoveryUnavailable;
+  // OpenAI: catalog-filtered dropdown. Custom endpoint: manual model entry.
+  const useDropdown = !custom && models.length > 0 && !discoveryUnavailable;
 
   return (
     <div className="rec-form">
@@ -227,9 +235,11 @@ export function RecognitionForm(props: {
           />
         )}
       </label>
-      {discoveryUnavailable && (
+      {custom ? (
+        <p className="form-hint">自訂端點請手動輸入模型名稱（已知名稱直接套用能力，否則以行為偵測判斷）。</p>
+      ) : discoveryUnavailable ? (
         <p className="form-hint">此端點未提供 /v1/models 清單，請手動輸入 model（將以行為偵測判斷能力）。</p>
-      )}
+      ) : null}
 
       {/* Path preference: shown only when more than one path is proven. */}
       {profile.offers_path_choice && (
