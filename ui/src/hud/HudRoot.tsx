@@ -2,20 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { cancelActiveSession, dismissHud, retryInsertion } from "../lib/api";
-import type { HudState, SessionEventPayload } from "../lib/types";
+import type { SessionEventPayload } from "../lib/types";
+import { MiniTheme } from "./themes/MiniTheme";
+import type { HudView } from "./themes/types";
 
 const WAVE_BARS = 9;
-
-type HudView = {
-  state: HudState;
-  partial: string;
-  finalText: string;
-  preserved: string;
-  errorCode: string | null;
-  message: string | null;
-  endpointHost: string | null;
-  levels: number[];
-};
+const Theme = MiniTheme;
 
 const INITIAL: HudView = {
   state: "idle",
@@ -68,15 +60,22 @@ function reduce(view: HudView, ev: SessionEventPayload): HudView {
   return next;
 }
 
+function hasTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
 export function HudRoot() {
   const [view, setView] = useState<HudView>(INITIAL);
   const viewRef = useRef(view);
   viewRef.current = view;
 
   useEffect(() => {
-    const unlisten = listen<SessionEventPayload>("session-event", (event) => {
-      setView((current) => reduce(current, event.payload));
-    });
+    const canUseTauri = hasTauriRuntime();
+    const unlisten = canUseTauri
+      ? listen<SessionEventPayload>("session-event", (event) => {
+          setView((current) => reduce(current, event.payload));
+        })
+      : Promise.resolve(() => {});
 
     // DEV-only visual fixture, dynamically imported so it never enters the
     // production bundle. Enable with hud.html?debug=1 during `vite dev`.
@@ -97,7 +96,7 @@ export function HudRoot() {
 
   // Resize HUD window based on actual DOM height
   useEffect(() => {
-    if (view.state === "idle") return;
+    if (view.state === "idle" || !hasTauriRuntime()) return;
 
     const observer = new ResizeObserver(() => {
       const element = document.querySelector(".hud-pill, .hud-recovery");
@@ -123,115 +122,15 @@ export function HudRoot() {
   }
 
   if (view.state === "failed-with-text") {
-    return <RecoveryCard view={view} />;
-  }
-
-  return <Pill view={view} />;
-}
-
-function Pill(props: { view: HudView }) {
-  const { view } = props;
-  return (
-    <div className={`hud-pill state-${view.state}`} role="status" aria-live="polite">
-      <StateGlyph state={view.state} levels={view.levels} />
-      <div className="hud-text">
-        <div className="hud-line">
-          {view.state === "success" ? (view.message || "完成") : label(view.state)}
-        </div>
-        {view.state === "recognizing" && (
-          <div className="hud-partial">{view.partial || "辨識中…"}</div>
-        )}
-        {view.state === "success" && view.finalText && (
-          <div className="hud-final">{view.finalText}</div>
-        )}
-        {view.endpointHost && view.state !== "success" && (
-          <div className="hud-host">{view.endpointHost}</div>
-        )}
-      </div>
-      {(view.state === "recording" || view.state === "recognizing") && (
-        <button className="hud-cancel" onClick={() => cancelActiveSession()} aria-label="Cancel">
-          ✕
-        </button>
-      )}
-    </div>
-  );
-}
-
-function RecoveryCard(props: { view: HudView }) {
-  const { view } = props;
-  const [copied, setCopied] = useState(false);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(view.preserved);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
-  }
-
-  return (
-    <div className="hud-recovery" role="alertdialog" aria-label="Recognition failed">
-      <div className="hud-recovery-head">
-        <span className="hud-line">{view.message || "辨識失敗"}</span>
-        {view.errorCode && <code className="hud-error">{view.errorCode}</code>}
-      </div>
-      {view.preserved && (
-        <textarea className="hud-preserved" readOnly value={view.preserved} />
-      )}
-      <div className="hud-actions">
-        {view.preserved && <button onClick={copy}>{copied ? "已複製" : "Copy"}</button>}
-        {view.preserved && (
-          <button onClick={() => retryInsertion(view.preserved)}>
-            重試
-          </button>
-        )}
-        <button className="hud-close" onClick={() => dismissHud()}>
-          關閉
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function StateGlyph(props: { state: HudState; levels: number[] }) {
-  if (props.state === "recording") {
     return (
-      <div className="hud-wave" aria-hidden>
-        {props.levels.map((level, i) => (
-          <span key={i} style={{ transform: `scaleY(${0.15 + level * 0.85})` }} />
-        ))}
-      </div>
+      <Theme.RecoveryCard
+        view={view}
+        onCopy={() => navigator.clipboard.writeText(view.preserved)}
+        onRetry={(text) => retryInsertion(text)}
+        onClose={() => dismissHud()}
+      />
     );
   }
-  if (props.state === "recognizing" || props.state === "inserting") {
-    return <div className="hud-spinner" aria-hidden />;
-  }
-  if (props.state === "success") {
-    return <div className="hud-dot ok" aria-hidden />;
-  }
-  if (props.state === "cancelled" || props.state === "empty") {
-    return <div className="hud-dot muted" aria-hidden />;
-  }
-  return <div className="hud-dot" aria-hidden />;
-}
 
-function label(state: HudState): string {
-  switch (state) {
-    case "recording":
-      return "錄音中";
-    case "recognizing":
-      return "辨識中";
-    case "inserting":
-      return "插入中";
-    case "success":
-      return "完成";
-    case "cancelled":
-      return "已取消";
-    case "empty":
-      return "沒有偵測到語音";
-    default:
-      return "";
-  }
+  return <Theme.Pill view={view} onCancel={() => cancelActiveSession()} />;
 }

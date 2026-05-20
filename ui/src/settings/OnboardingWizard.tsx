@@ -151,23 +151,18 @@ function DisclosureStep(props: {
 }) {
   return (
     <div className="step">
-      <h1>遠端辨識揭露</h1>
+      <h1>隱私與資料流向</h1>
       <p>
-        Nyvox MVP 使用雲端辨識：你的語音音訊會送往設定的 OpenAI-compatible endpoint
-        <strong> {props.host || "（尚未設定）"}</strong> 進行轉寫。
+        Nyvox 會將音訊傳送至 <strong>{props.host || "（尚未設定）"}</strong> 進行辨識。
+        API key 安全儲存於本機 Keychain，音訊在辨識完成後即丟棄，且診斷資訊不會包含任何敏感內容。
       </p>
-      <ul className="bullets">
-        <li>API key 儲存在 macOS Keychain，不會離開本機。</li>
-        <li>預設不保存原始音訊（raw-audio retention：{props.retention}）。</li>
-        <li>診斷資料不含原始音訊、API key 或目標應用內文。</li>
-      </ul>
       <label className="check">
         <input
           type="checkbox"
           checked={props.acknowledged}
           onChange={(e) => props.onToggle(e.currentTarget.checked)}
         />
-        我了解音訊會送往上述雲端 endpoint。
+        我同意將語音傳送至上述伺服器進行辨識。
       </label>
     </div>
   );
@@ -182,8 +177,7 @@ function RecognitionStep(props: {
   const present = diagnostics.status === "ready" ? diagnostics.value.credential_present : false;
   return (
     <div className="step">
-      <h1>辨識設定</h1>
-      <p>設定 OpenAI-compatible endpoint、模型與 API key：</p>
+      <h1>語音辨識設定</h1>
       <RecognitionForm settings={settings} credentialPresent={present} onSaved={onSaved} />
     </div>
   );
@@ -195,8 +189,6 @@ function PermissionsStep(props: {
 }) {
   const { diagnostics, onReloadDiagnostics } = props;
   const [needsRelaunch, setNeedsRelaunch] = useState(false);
-  // Retain the last successful read so the list doesn't flash back to the
-  // "loading" placeholder during each poll (the reloader briefly sets loading).
   const [lastGood, setLastGood] = useState<UiDiagnostics | null>(null);
 
   useEffect(() => {
@@ -209,10 +201,6 @@ function PermissionsStep(props: {
     ? d.microphone_ready && d.accessibility_ready && d.input_monitoring_ready
     : false;
 
-  // macOS doesn't notify the app when the user flips a permission toggle, so we
-  // re-poll while anything is missing. Also detect the "granted but stale for
-  // this process" case, which only a relaunch fixes. Deps are kept coarse so the
-  // interval isn't torn down and recreated on every successful poll.
   useEffect(() => {
     if (!hasData || allReady) return;
     const id = setInterval(() => {
@@ -227,39 +215,38 @@ function PermissionsStep(props: {
   if (!d) {
     return (
       <div className="step">
-        <h1>權限</h1>
-        <p className="muted">讀取權限狀態中…</p>
+        <h1>授權必要權限</h1>
+        <p className="muted">正在讀取權限狀態…</p>
       </div>
     );
   }
 
   const rows: { label: string; kind: PermissionKind; ready: boolean; why: string }[] = [
     {
-      label: "麥克風 Microphone",
+      label: "麥克風 (Microphone)",
       kind: "microphone",
       ready: d.microphone_ready,
-      why: "錄音擷取語音。",
+      why: "用於錄製您的語音音訊。",
     },
     {
-      label: "輔助功能 Accessibility",
+      label: "輔助功能 (Accessibility)",
       kind: "accessibility",
       ready: d.accessibility_ready,
-      why: "把辨識文字插入使用中的應用程式。",
+      why: "用於將辨識後的文字輸入至目前的應用程式。",
     },
     {
-      label: "輸入監控 Input Monitoring",
+      label: "輸入監控 (Input Monitoring)",
       kind: "input-monitoring",
       ready: d.input_monitoring_ready,
-      why: "偵測全域熱鍵。",
+      why: "用於偵測全域快捷鍵以啟動錄音。",
     },
   ];
 
   return (
     <div className="step">
-      <h1>權限</h1>
+      <h1>授權必要權限</h1>
       <p>
-        Nyvox 需要以下 macOS 權限。按「開啟設定」會自動把 Nyvox
-        加入清單,你只要<strong>把開關打開</strong>即可——不需要拖拉檔案。
+        請啟用以下權限。點擊「開啟設定」後，在系統設定中開啟 <strong>Nyvox</strong> 的開關即可。
       </p>
       <div className="perm-list">
         {rows.map((r) => (
@@ -279,31 +266,16 @@ function PermissionsStep(props: {
         ))}
       </div>
 
-      {!d.accessibility_ready && (
-        <ol className="perm-steps">
-          <li>
-            按「輔助功能」那列的<strong>開啟設定</strong>。
-          </li>
-          <li>
-            在打開的「隱私權與安全性 ▸ 輔助功能」清單中,把 <strong>Nyvox</strong>{" "}
-            旁邊的開關打開。
-          </li>
-          <li>
-            若 macOS 跳出「Nyvox 必須重新啟動」,點<strong>結束並重新打開</strong>。
-          </li>
-        </ol>
-      )}
-
       {needsRelaunch && (
         <div className="perm-relaunch">
-          <p>輔助功能已授權,但需要重新啟動 Nyvox 才會生效。</p>
+          <p>輔助功能已授權，需重啟 Nyvox 以使設定生效。</p>
           <button className="primary" onClick={() => restartApp()}>
-            重新啟動 Nyvox
+            重啟 Nyvox
           </button>
         </div>
       )}
 
-      {allReady && <p className="perm-ok">全部權限已就緒 ✓</p>}
+      {allReady && <p className="perm-ok">所有權限已啟用 ✓</p>}
     </div>
   );
 }
@@ -311,14 +283,14 @@ function PermissionsStep(props: {
 function HotkeyStep(props: { settings: UiSettings }) {
   return (
     <div className="step">
-      <h1>熱鍵</h1>
-      <p>使用以下熱鍵啟動語音輸入（自訂於後續版本提供）：</p>
+      <h1>啟動快捷鍵</h1>
+      <p>請使用預設快捷鍵啟動語音輸入：</p>
       <dl className="kv">
-        <dt>Hotkey</dt>
+        <dt>快捷鍵</dt>
         <dd>
           <code>{props.settings.hotkey}</code>
         </dd>
-        <dt>Activation</dt>
+        <dt>啟用模式</dt>
         <dd>{props.settings.activation_mode}</dd>
       </dl>
     </div>
@@ -328,13 +300,10 @@ function HotkeyStep(props: { settings: UiSettings }) {
 function TestStep(props: { hotkey: string }) {
   return (
     <div className="step">
-      <h1>試錄一次</h1>
+      <h1>測試語音輸入</h1>
       <p>
-        把游標放到任一輸入欄位，按下 <code>{props.hotkey}</code> 開始講話。
-        語音輸入啟動時，HUD 會浮現於螢幕下方；完成後文字會落到游標位置。
-      </p>
-      <p className="muted">
-        準備好就按「完成設定」。日後可從 General 分頁查看狀態、從 Diagnostics 檢視最近一次 session。
+        將游標置於任意輸入欄，按下 <code>{props.hotkey}</code> 並開始說話。
+        辨識完成後文字將自動輸入。
       </p>
     </div>
   );

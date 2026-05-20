@@ -13,7 +13,7 @@ export function PrivacySection(props: {
   return (
     <Section
       title="Privacy"
-      description="MVP 為雲端辨識；音訊會離開本機。以下說明資料流向。"
+      description="了解您的語音資料與 API 金鑰的安全防護機制。"
     >
       <Card title="Remote recognition disclosure">
         <Field label="Acknowledged">
@@ -21,19 +21,19 @@ export function PrivacySection(props: {
             {settings.remote_disclosure_acknowledged ? "yes" : "required"}
           </StatusBadge>
         </Field>
-        <Field label="Audio sent to" hint="辨識用 endpoint host。">
+        <Field label="Audio sent to" hint="進行語音辨識的伺服器。">
           <code>{host || "—"}</code>
         </Field>
       </Card>
 
       <Card title="Data handling">
-        <Field label="Raw-audio retention" hint="預設不保存原始音訊。">
+        <Field label="Raw-audio retention" hint="語音辨識後即刻丟棄音訊。">
           <StatusBadge state={settings.raw_audio_retention === "off" ? "ok" : "warn"}>
             {settings.raw_audio_retention}
           </StatusBadge>
         </Field>
         <Field label="API keys">儲存於 macOS Keychain</Field>
-        <Field label="Diagnostics policy" hint="診斷不含原始音訊、API key 或目標應用內文。">
+        <Field label="Diagnostics policy" hint="診斷資訊不含音訊或敏感內容。">
           privacy-preserving
         </Field>
       </Card>

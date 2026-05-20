@@ -8,7 +8,7 @@ export function DiagnosticsSection(props: {
   const { diagnostics, onReload } = props;
 
   return (
-    <Section title="Diagnostics" description="權限、辨識供應商與最近一次 session 的狀態。">
+    <Section title="Diagnostics" description="檢查權限、供應商與最近一次語音輸入。">
       <div className="section-toolbar">
         <button onClick={onReload}>重新整理</button>
       </div>
@@ -62,7 +62,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
             <code>{d.last_session_status}</code>
           </Field>
         )}
-        <Field label="Privacy-safe diagnostics">{boolBadge(d.privacy_safe)}</Field>
+        <Field label="Privacy-safe">{boolBadge(d.privacy_safe)}</Field>
       </Card>
     </>
   );

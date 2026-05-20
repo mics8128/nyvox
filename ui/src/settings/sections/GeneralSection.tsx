@@ -31,7 +31,7 @@ export function GeneralSection(props: {
   return (
     <Section
       title="General"
-      description="Nyvox 目前的整體狀態。按下熱鍵即可在游標位置進行語音輸入。"
+      description="檢視目前狀態，並使用快捷鍵啟動語音輸入。"
     >
       <Card title="Status">
         <Field label="Onboarding">
@@ -44,14 +44,14 @@ export function GeneralSection(props: {
             {settings.remote_disclosure_acknowledged ? "acknowledged" : "required"}
           </StatusBadge>
         </Field>
-        <Field label="Ready to dictate" hint="麥克風、權限與憑證皆就緒時為 ready。">
+        <Field label="Ready to dictate" hint="確認麥克風、權限與辨識憑證已就緒。">
           {ready === null ? (
             <StatusBadge state="unknown" />
           ) : (
             <StatusBadge state={ready ? "ok" : "warn"}>{ready ? "ready" : "needs setup"}</StatusBadge>
           )}
         </Field>
-        <Field label="設定精靈" hint="重新檢視揭露、辨識、權限與熱鍵設定;不會清除現有設定。">
+        <Field label="設定精靈" hint="重新執行設定流程以設定權限與服務。">
           <button className="ghost" onClick={reonboard} disabled={busy}>
             {busy ? "開啟中…" : "重新執行設定精靈"}
           </button>

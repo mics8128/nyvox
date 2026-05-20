@@ -12,11 +12,11 @@
 .hud-pill {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   width: 100%;
-  max-width: 388px;
-  padding: 10px 14px;
-  border-radius: 16px;
+  max-width: 268px;
+  padding: 8px 10px;
+  border-radius: 13px;
   background: rgba(18, 21, 28, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
@@ -31,12 +31,12 @@
 }
 
 .hud-line {
-  font-size: 0.92rem;
+  font-size: 0.84rem;
   font-weight: 600;
 }
 
 .hud-partial {
-  font-size: 0.85rem;
+  font-size: 0.76rem;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -44,7 +44,7 @@
 }
 
 .hud-host {
-  font-size: 0.72rem;
+  font-size: 0.66rem;
   color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;
@@ -52,7 +52,7 @@
 }
 
 .hud-final {
-  font-size: 0.9rem;
+  font-size: 0.78rem;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -61,8 +61,8 @@
 
 .hud-cancel {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   border: 1px solid var(--border-strong);
   background: transparent;
@@ -80,15 +80,15 @@
 .hud-wave {
   display: flex;
   align-items: center;
-  gap: 3px;
-  height: 28px;
+  gap: 2px;
+  height: 22px;
   flex: 0 0 auto;
 }
 
 .hud-wave span {
   display: block;
-  width: 3px;
-  height: 24px;
+  width: 2px;
+  height: 18px;
   border-radius: 2px;
   background: var(--accent);
   transform-origin: center;
@@ -97,8 +97,8 @@
 
 /* ---- Spinner / dots ---- */
 .hud-spinner {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.18);
   border-top-color: var(--accent);
@@ -113,8 +113,8 @@
 }
 
 .hud-dot {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: var(--accent);
   flex: 0 0 auto;
@@ -131,9 +131,9 @@
 /* ---- Recovery card ---- */
 .hud-recovery {
   width: 100%;
-  max-width: 388px;
-  padding: 12px 14px;
-  border-radius: 16px;
+  max-width: 268px;
+  padding: 10px;
+  border-radius: 13px;
   background: rgba(18, 21, 28, 0.96);
   border: 1px solid rgba(224, 99, 90, 0.35);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
@@ -149,11 +149,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .hud-error {
-  font-size: 0.74rem;
+  font-size: 0.68rem;
   color: var(--bad);
   background: rgba(224, 99, 90, 0.12);
   border-color: rgba(224, 99, 90, 0.3);
@@ -161,20 +161,20 @@
 
 .hud-preserved {
   width: 100%;
-  min-height: 56px;
+  min-height: 52px;
   resize: none;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--bg-input);
   color: var(--text);
-  padding: 8px 10px;
+  padding: 7px 8px;
   font: inherit;
-  font-size: 0.86rem;
+  font-size: 0.78rem;
 }
 
 .hud-actions {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   justify-content: flex-end;
 }
 
@@ -182,9 +182,9 @@
   background: var(--bg-input);
   color: var(--text);
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 6px 12px;
-  font-size: 0.85rem;
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 0.76rem;
 }
 
 .hud-actions .hud-close {

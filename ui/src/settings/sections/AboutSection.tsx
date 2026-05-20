@@ -16,7 +16,7 @@ export function AboutSection() {
   }, []);
 
   return (
-    <Section title="About" description="跨平台、模組化的系統級語音輸入。">
+    <Section title="About" description="Nyvox 版本與目前平台支援。">
       <Card title={name}>
         <Field label="Version">
           <code>{version}</code>

@@ -28,6 +28,9 @@ const MAIN_LABEL: &str = "main";
 const HUD_HIDE_DELAY_MS: u64 = 600;
 const HUD_SUCCESS_HIDE_DELAY_MS: u64 = 1800;
 const HUD_BOTTOM_MARGIN: f64 = 120.0;
+const HUD_WIDTH: f64 = 280.0;
+const HUD_DEFAULT_HEIGHT: f64 = 72.0;
+const HUD_RECOVERY_HEIGHT: f64 = 154.0;
 
 const KEYRING_SERVICE: &str = "dev.nyvox.app";
 const KEYRING_USER: &str = "openai-api-key";
@@ -586,7 +589,7 @@ fn position_hud(app: &AppHandle, target_height: f64) {
     let scale = monitor.scale_factor();
     let size = monitor.size();
     let origin = monitor.position();
-    let width = (400.0 * scale) as u32;
+    let width = (HUD_WIDTH * scale) as u32;
     let height = (target_height * scale) as u32;
     let margin = (HUD_BOTTOM_MARGIN * scale) as i32;
     let x = origin.x + (size.width as i32 - width as i32) / 2;
@@ -598,7 +601,7 @@ fn show_hud_window(app: &AppHandle, target_height: f64) {
     // Newer event: cancel any scheduled hide.
     app.state::<HudLifecycle>().hide_gen.fetch_add(1, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
-        let _ = window.set_size(Size::Logical(LogicalSize::new(400.0, target_height)));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(HUD_WIDTH, target_height)));
     }
     position_hud(app, target_height);
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
@@ -633,13 +636,13 @@ fn schedule_hide(app: &AppHandle, delay_ms: u64) {
 /// This is the seam the capture/recognition runtime calls for each event.
 pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
     let target_height = if payload.hud_state == "failed-with-text" {
-        180.0
+        HUD_RECOVERY_HEIGHT
     } else {
-        96.0
+        HUD_DEFAULT_HEIGHT
     };
 
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
-        let _ = window.set_size(Size::Logical(LogicalSize::new(400.0, target_height)));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(HUD_WIDTH, target_height)));
     }
     position_hud(app, target_height);
 
@@ -662,7 +665,7 @@ pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
 
 #[tauri::command]
 fn show_hud(app: AppHandle) {
-    show_hud_window(&app, 96.0);
+    show_hud_window(&app, HUD_DEFAULT_HEIGHT);
 }
 
 #[tauri::command]
@@ -709,7 +712,7 @@ fn retry_insertion(app: AppHandle, text: String) {
 #[tauri::command]
 fn adjust_hud_height(app: AppHandle, height: f64) {
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
-        let _ = window.set_size(Size::Logical(LogicalSize::new(400.0, height)));
+        let _ = window.set_size(Size::Logical(LogicalSize::new(HUD_WIDTH, height)));
         position_hud(&app, height);
     }
 }

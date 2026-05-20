@@ -6,21 +6,21 @@ export function InputSection(props: { settings: UiSettings }) {
   return (
     <Section
       title="Input"
-      description="熱鍵與擷取行為。本版為唯讀顯示，編輯能力於後續版本加入。"
+      description="檢視啟動熱鍵與音訊擷取相關設定。"
     >
       <Card title="Hotkey">
         <Field label="Activation mode">{settings.activation_mode}</Field>
-        <Field label="Key" hint="MVP 使用組合鍵；「按住右 Option 講話」為後續支援。">
+        <Field label="Key" hint="啟動語音輸入的快捷鍵組。">
           <code>{settings.hotkey}</code>
         </Field>
       </Card>
 
       <Card title="Capture">
         <Field label="Max duration">60s</Field>
-        <Field label="VAD silence" hint="靜音切段門檻（push-to-talk 不會因此停止 session）。">
+        <Field label="VAD silence" hint="無聲自動中斷並辨識的判定時間。">
           700ms
         </Field>
-        <Field label="Microphone device" hint="裝置選擇於後續版本提供。">
+        <Field label="Microphone device" hint="目前使用系統預設麥克風。">
           system default
         </Field>
       </Card>

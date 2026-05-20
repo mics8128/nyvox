@@ -40,6 +40,14 @@ export function startDebugFixture(
     hud_state: "success",
     text: "今天的天氣很好",
   });
+  // recovery card
+  at(4800, {
+    kind: "diagnostics",
+    hud_state: "failed-with-text",
+    text: "這段文字會保留在救援卡中",
+    error_code: "TargetLost",
+    message: "無法自動插入",
+  });
 
   return () => timers.forEach((t) => window.clearTimeout(t));
 }

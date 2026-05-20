@@ -18,11 +18,11 @@ export function RecognitionSection(props: {
   return (
     <Section
       title="Recognition"
-      description="MVP 採用 OpenAI-compatible 雲端辨識。音訊會送往下方 endpoint。"
+      description="配置相容於 OpenAI 格式的語音辨識服務。"
     >
       <Card title="Setup">
         <RecognitionForm settings={settings} credentialPresent={present} onSaved={onSaved} />
-        <Field label="Host" hint="從 endpoint base URL 推導。">
+        <Field label="Host" hint="目前所設定的伺服器網域。">
           <code>{settings.endpoint_host}</code>
         </Field>
         <Field label="Language profile">{settings.language_profile}</Field>
@@ -44,7 +44,7 @@ export function RecognitionSection(props: {
         <Field label="Upload encoder">
           {diag(diagnostics, (v) => v.selected_upload_encoder, (v) => <code>{v}</code>)}
         </Field>
-        <Field label="Partial transcripts" hint="SSE streaming 部分結果。">
+        <Field label="Partial transcripts" hint="即時顯示辨識過程的文字。">
           <StatusBadge state={settings.partial_transcripts ? "ok" : "warn"}>
             {settings.partial_transcripts ? "enabled" : "disabled"}
           </StatusBadge>
