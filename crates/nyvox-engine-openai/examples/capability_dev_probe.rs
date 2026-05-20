@@ -38,17 +38,32 @@ fn main() {
         ..OpenAiCompatibleConfig::default()
     };
     let engine = OpenAiCompatibleEngine::new(config).expect("engine");
-    let report = engine.probe_capabilities(&RecognitionOptions {
+
+    // Print whether the chosen model is a catalog model resolved with zero probe.
+    match nyvox_engine_openai::catalog_lookup(&engine.config().model) {
+        Some(entry) => eprintln!(
+            "catalog_hit=true recommended_default={} speed_hint={} streaming_hint={}",
+            entry.recommended_default, entry.speed_hint, entry.streaming_hint
+        ),
+        None => eprintln!("catalog_hit=false (unknown id → behavioral probe)"),
+    }
+
+    // Two-layer resolution: catalog identity first, behavioral probe for unknowns.
+    let report = engine.resolve_capabilities(&RecognitionOptions {
         language_preference: LanguagePreference::MixedTraditionalChineseEnglish,
         model: None,
         prompt: None,
         partial_transcripts: true,
     });
 
-    eprintln!("classification={:?}", report.classification);
+    eprintln!("resolved={}", report.resolved);
+    eprintln!("from_catalog={}", report.from_catalog);
+    eprintln!("capability={}", report.capability_label());
     eprintln!("batch_supported={}", report.batch_supported);
     eprintln!("sse_supported={}", report.sse_supported);
     eprintln!("realtime_supported={}", report.realtime_supported);
+    eprintln!("realtime_shape={}", report.realtime_shape.as_str());
+    eprintln!("has_batch_fallback={}", report.has_batch_fallback);
     eprintln!("error={:?}", report.error);
     for warning in report.warnings {
         eprintln!("warning={warning}");

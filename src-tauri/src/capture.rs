@@ -27,7 +27,7 @@ use nyvox_core::post_processing::{BasicTextPostProcessor, TextPostProcessor, Tex
 use nyvox_core::session::{
     CaptureLimits, CoreVoiceCaptureSession, VoiceCaptureSession, DEFAULT_FINAL_CAPTURE_TAIL,
 };
-use nyvox_core::settings::{ActivationMode, CaptureLimitSettings, DetectedCapability};
+use nyvox_core::settings::{ActivationMode, CaptureLimitSettings, EndpointProfile};
 use nyvox_core::types::{
     AudioSegment, RecognitionOptions, SegmentId, SessionId, StableErrorCode, TranscriptResult,
 };
@@ -120,6 +120,19 @@ fn terminal_hud_state(captured: bool) -> &'static str {
 fn prompt_option(settings: &nyvox_core::settings::VoiceInputSettings) -> Option<String> {
     let trimmed = settings.prompt.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Whether the batch-path recognition should attempt SSE streaming. SSE live
+/// preview is used only when recognizing over the primary model (not a
+/// fallback-model recovery) and the profile either proves SSE or is unknown
+/// (attempt + rely on the runtime downgrade). A profile that proves the primary
+/// has no SSE (e.g. whisper-1) recognizes over plain batch.
+fn recognition_path_streams(profile: &EndpointProfile, primary_has_batch: bool) -> bool {
+    if !primary_has_batch {
+        // Fallback-model recovery: one clean batch final, no SSE stitching.
+        return false;
+    }
+    !profile.is_known() || profile.sse_supported
 }
 
 /// Whether a realtime recognition failure is worth retrying over the batch path.
@@ -273,16 +286,36 @@ fn run_recognition(
             return;
         }
     };
+
+    // Pick the batch-path model. When the primary model has no batch path
+    // (realtime-only profile) we recognize over the configured batch-fallback
+    // model; when neither is available there is nothing to fall back to and we
+    // report a text-preserving terminal failure rather than 404 silently.
+    let profile = settings.fresh_profile();
+    let primary_has_batch = !profile.is_known() || profile.batch_supported;
+    let batch_model = if primary_has_batch {
+        None
+    } else if !settings.fallback_model.trim().is_empty() {
+        Some(settings.fallback_model.trim().to_owned())
+    } else {
+        if valid(&recognition_gen) {
+            emit_failure(&app, StableErrorCode::RealtimeUnavailable, &preserved_text);
+        }
+        return;
+    };
+
     let options = RecognitionOptions {
         language_preference: settings.language,
-        model: None,
+        model: batch_model,
         prompt: prompt_option(&settings),
         partial_transcripts: settings.partial_transcripts,
     };
 
     let mut last_partial = preserved_text;
-    let capability = settings.fresh_capability();
-    let should_stream = !matches!(capability, DetectedCapability::BatchOnly);
+    // SSE live preview is only used when the (batch-path) model proves SSE; an
+    // unknown/stale profile attempts streaming and relies on the runtime
+    // downgrade. whisper-1 / realtime-only fallbacks recognize over plain batch.
+    let should_stream = recognition_path_streams(&profile, primary_has_batch);
     let result = if should_stream {
         let app_cb = app.clone();
         let rg_cb = recognition_gen.clone();
@@ -368,11 +401,14 @@ fn run_realtime_recognition(
             return;
         }
     };
+    // Open the session with the profile's recorded shape, and carry the separate
+    // batch-fallback model (not the primary) as the recovery model role.
     let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
         &recognition_options,
-        settings.model.clone(),
+        settings.fallback_model.clone(),
         realtime_model,
-    );
+    )
+    .with_realtime_shape(settings.fresh_profile().realtime_shape);
     let mut session = if let Some(session) = warm_session {
         session
     } else {
@@ -1129,15 +1165,17 @@ impl Worker {
             .dropped_frames
             .store(0, Ordering::Relaxed);
         let gen = self.recognition_gen.load(Ordering::SeqCst);
-        // Pick the path from the persisted capability scan: realtime when the
-        // endpoint is verified realtime (or never scanned / stale → attempt it and
-        // rely on the WS→batch fallback). For known batch+sse / batch-only, skip
-        // the realtime worker entirely and recognize over the batch path directly.
-        let capability = settings.fresh_capability();
-        let use_realtime = matches!(
-            capability,
-            DetectedCapability::Realtime | DetectedCapability::Unknown
-        );
+        // Pick the path from the persisted profile + the user's path preference
+        // (D6). Realtime is used when the profile proves it AND it is preferred
+        // (or it is the only proven path). When the profile is stale/unknown we
+        // attempt realtime and rely on the WS→batch fallback. The default robust
+        // batch+SSE path skips the realtime worker entirely.
+        let profile = settings.fresh_profile();
+        let use_realtime = if profile.is_known() {
+            profile.prefers_realtime(settings.path_preference)
+        } else {
+            true
+        };
         self.realtime_tx = if use_realtime {
             let warm_session = current_credential(&self.app).and_then(|credential| {
                 take_warmed_realtime_session(&self.app, &settings, &credential)
@@ -1402,6 +1440,42 @@ mod tests {
     fn terminal_state_maps_capture_vs_silence() {
         assert_eq!(terminal_hud_state(true), "success");
         assert_eq!(terminal_hud_state(false), "empty");
+    }
+
+    #[test]
+    fn recognition_path_streams_follows_profile_and_fallback_role() {
+        use nyvox_core::settings::RealtimeShape;
+        // Unknown/stale profile → attempt SSE (rely on runtime downgrade).
+        let unknown = EndpointProfile::unknown();
+        assert!(recognition_path_streams(&unknown, true));
+
+        // Primary proves SSE → stream.
+        let sse = EndpointProfile {
+            resolved: true,
+            batch_supported: true,
+            sse_supported: true,
+            ..EndpointProfile::default()
+        };
+        assert!(recognition_path_streams(&sse, true));
+
+        // Primary proves batch but no SSE (whisper-1) → plain batch.
+        let no_sse = EndpointProfile {
+            resolved: true,
+            batch_supported: true,
+            sse_supported: false,
+            ..EndpointProfile::default()
+        };
+        assert!(!recognition_path_streams(&no_sse, true));
+
+        // Fallback-model recovery (primary has no batch path) → always plain
+        // batch, regardless of the primary profile.
+        let realtime_only = EndpointProfile {
+            resolved: true,
+            realtime_supported: true,
+            realtime_shape: RealtimeShape::Continuous,
+            ..EndpointProfile::default()
+        };
+        assert!(!recognition_path_streams(&realtime_only, false));
     }
 
     #[test]

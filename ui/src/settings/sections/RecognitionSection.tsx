@@ -27,7 +27,7 @@ export function RecognitionSection(props: {
       </Card>
 
       {settings.developer_mode && (
-        <Card title="Credential & capability (developer)">
+        <Card title="Credential & profile (developer)">
           <Field label="Credential source">
             {diag(
               diagnostics,
@@ -37,14 +37,27 @@ export function RecognitionSection(props: {
               ),
             )}
           </Field>
-          <Field label="Detected capability" hint="最近一次端點掃描的結果（unknown 表示未掃描或設定已變更）。">
-            <code>{settings.provider_capability}</code>
+          <Field
+            label="Resolved capability"
+            hint="目前 endpoint/model 解析出的能力（unknown 表示未解析或設定已變更）。"
+          >
+            <code>{settings.profile.capability_label}</code>
+          </Field>
+          <Field label="Realtime shape">
+            <code>{settings.profile.realtime_shape}</code>
+          </Field>
+          <Field label="Profile fresh">
+            {diag(
+              diagnostics,
+              (v) => !v.profile_stale,
+              (fresh) => <StatusBadge state={fresh ? "ok" : "warn"}>{fresh ? "fresh" : "stale"}</StatusBadge>,
+            )}
           </Field>
           <Field label="Upload encoder">
             {diag(diagnostics, (v) => v.selected_upload_encoder, (v) => <code>{v}</code>)}
           </Field>
           <Field label="Model used">
-            {diag(diagnostics, (v) => v.realtime_model, (v) => <code>{v}</code>)}
+            {diag(diagnostics, (v) => v.model, (v) => <code>{v}</code>)}
           </Field>
         </Card>
       )}

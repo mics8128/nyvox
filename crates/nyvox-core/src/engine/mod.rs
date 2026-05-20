@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::audio::CapturedAudioFormat;
+use crate::settings::RealtimeShape;
 use crate::types::{
     AudioSegment, LanguagePreference, RecognitionOptions, StableErrorCode, TranscriptResult,
     UploadPayloadMetadata,
@@ -57,10 +58,16 @@ impl RealtimeRecognitionContract {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RealtimeRecognitionOptions {
     pub language_preference: LanguagePreference,
+    /// Batch-fallback model used only for recovery (distinct role from the
+    /// primary realtime model).
     pub transcription_model: String,
+    /// Primary realtime model used to open the streaming session.
     pub realtime_model: String,
     pub prompt: Option<String>,
     pub partial_transcripts: bool,
+    /// The session shape recorded in the profile that actually streams deltas.
+    /// `None` means the caller did not pin a shape (the engine may try-all).
+    pub realtime_shape: RealtimeShape,
 }
 
 impl RealtimeRecognitionOptions {
@@ -75,7 +82,15 @@ impl RealtimeRecognitionOptions {
             realtime_model: realtime_model.into(),
             prompt: options.prompt.clone(),
             partial_transcripts: options.partial_transcripts,
+            realtime_shape: RealtimeShape::None,
         }
+    }
+
+    /// Pin the realtime session shape from the persisted profile so the engine
+    /// opens the session directly instead of trying all shapes.
+    pub fn with_realtime_shape(mut self, shape: RealtimeShape) -> Self {
+        self.realtime_shape = shape;
+        self
     }
 }
 

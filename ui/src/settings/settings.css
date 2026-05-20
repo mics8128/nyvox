@@ -243,7 +243,9 @@ button.ghost {
   font-size: 0.85rem;
 }
 
-.form-row input {
+.form-row input,
+.form-row select,
+.form-row textarea {
   width: 100%;
   background: var(--bg-input);
   color: var(--text);
@@ -252,6 +254,70 @@ button.ghost {
   padding: 8px 10px;
   font: inherit;
   font-size: 0.9rem;
+}
+
+/* Lightweight segmented control (provider toggle / path preference). */
+.seg {
+  display: inline-flex;
+  gap: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  width: fit-content;
+}
+
+.seg-item {
+  background: var(--bg-input);
+  color: var(--text-muted);
+  border: none;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.seg-item + .seg-item {
+  border-left: 1px solid var(--border-strong);
+}
+
+.seg-item.active {
+  background: var(--accent, #4a7);
+  color: #fff;
+}
+
+/* Live connection status pill. */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+}
+
+.pill-idle {
+  color: var(--text-muted);
+}
+
+.pill-checking {
+  color: var(--text-muted);
+}
+
+.pill-ok {
+  background: rgba(69, 192, 138, 0.12);
+  border-color: rgba(69, 192, 138, 0.3);
+  color: var(--ok);
+}
+
+.pill-warn {
+  color: var(--warn, #d8a200);
+}
+
+.pill-error {
+  background: rgba(224, 99, 90, 0.12);
+  border-color: rgba(224, 99, 90, 0.3);
+  color: var(--bad);
 }
 
 .form-hint {

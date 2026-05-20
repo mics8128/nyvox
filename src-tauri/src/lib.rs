@@ -17,13 +17,12 @@ use nyvox_core::engine::{
 };
 use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::settings::{
-    ApiKeyCredential, ApiKeyStore, CredentialSource, DetectedCapability, PersistentSettingsStore,
-    VoiceInputSettings,
+    ApiKeyCredential, ApiKeyStore, CredentialSource, EndpointProfile, PathPreference,
+    PersistentSettingsStore, VoiceInputSettings, DEFAULT_FALLBACK_MODEL,
 };
 use nyvox_core::types::{RecognitionOptions, StableErrorCode};
 use nyvox_engine_openai::{
-    OpenAiCompatibleConfig, OpenAiCompatibleEngine, ProviderCapabilityClassification,
-    ProviderCapabilityReport,
+    catalog_lookup, EndpointCapabilityReport, OpenAiCompatibleConfig, OpenAiCompatibleEngine,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, WindowEvent};
@@ -52,7 +51,14 @@ struct UiSettings {
     hotkey: String,
     endpoint_base_url: String,
     endpoint_host: String,
+    /// Primary recognition model.
     model: String,
+    /// Batch-fallback model used when the primary model has no batch path.
+    fallback_model: String,
+    /// OpenAI(default) vs custom-endpoint toggle.
+    custom_endpoint: bool,
+    /// Experience path preference ("robust" / "realtime").
+    path_preference: &'static str,
     platform: &'static str,
     credential_store_label: &'static str,
     language_profile: &'static str,
@@ -65,9 +71,54 @@ struct UiSettings {
     prompt: String,
     /// Reveals advanced diagnostics / implementation-detail UI when true.
     developer_mode: bool,
-    /// Capability for the current endpoint/model from the persisted scan, or
-    /// `"unknown"` when never scanned or stale.
-    provider_capability: &'static str,
+    /// Resolved endpoint profile for the *current* endpoint/model from the
+    /// persisted resolution (fields are defaults / `false` when stale).
+    profile: UiEndpointProfile,
+}
+
+/// Mirror of the persisted endpoint profile for the UI: supported paths, the
+/// working realtime session shape, batch-fallback availability, and whether the
+/// profile is fresh for the current endpoint/model.
+#[derive(Clone, Debug, Serialize)]
+struct UiEndpointProfile {
+    /// True when the persisted profile was measured against the current
+    /// endpoint/model (otherwise stale / never resolved).
+    fresh: bool,
+    resolved: bool,
+    batch_supported: bool,
+    sse_supported: bool,
+    realtime_supported: bool,
+    realtime_shape: &'static str,
+    has_batch_fallback: bool,
+    /// True only when more than one path is proven (path-preference control is
+    /// shown).
+    offers_path_choice: bool,
+    /// True when the primary model is realtime-only (fallback-model control is
+    /// shown).
+    realtime_only: bool,
+    /// Plain capability label for dev display.
+    capability_label: &'static str,
+}
+
+impl UiEndpointProfile {
+    fn from_settings(settings: &VoiceInputSettings) -> Self {
+        let fresh = settings.profile_is_fresh();
+        let profile = settings.fresh_profile();
+        Self {
+            fresh,
+            resolved: profile.resolved,
+            batch_supported: profile.batch_supported,
+            sse_supported: profile.sse_supported,
+            realtime_supported: profile.realtime_supported,
+            realtime_shape: profile.realtime_shape.as_str(),
+            has_batch_fallback: profile.has_batch_fallback,
+            offers_path_choice: profile.offers_path_choice(),
+            realtime_only: profile.resolved
+                && profile.realtime_supported
+                && !profile.batch_supported,
+            capability_label: profile.capability_label(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -78,10 +129,17 @@ struct UiDiagnostics {
     endpoint_host: String,
     credential_present: bool,
     credential_source: &'static str,
+    /// Plain capability label for the current endpoint/model.
     provider_capability: &'static str,
+    /// True when the profile is stale (config changed since it was measured).
+    profile_stale: bool,
+    profile: UiEndpointProfile,
+    /// Path preference in effect ("robust" / "realtime").
+    path_preference: &'static str,
     optimized_streaming_status: &'static str,
     realtime_endpoint_host: String,
-    realtime_model: String,
+    model: String,
+    fallback_model: String,
     selected_upload_encoder: &'static str,
     privacy_safe: bool,
     platform: &'static str,
@@ -90,13 +148,49 @@ struct UiDiagnostics {
     input_monitoring_label: &'static str,
 }
 
+/// A model offered for selection: a discovered id annotated with catalog
+/// metadata (when known). `in_catalog=false` entries remain selectable plain
+/// entries whose capability is resolved by behavioral probe.
+#[derive(Clone, Debug, Serialize)]
+struct ModelChoice {
+    id: String,
+    in_catalog: bool,
+    recommended: bool,
+    speed_hint: String,
+    streaming_hint: String,
+    batch_supported: bool,
+    sse_supported: bool,
+    realtime_supported: bool,
+    realtime_only: bool,
+}
+
+/// Result of `discover_models`: an auth + reachability check folded into model
+/// discovery. On success, `models` is `GET /v1/models` ∩ catalog plus unknown
+/// ids as plain entries.
+#[derive(Clone, Debug, Serialize)]
+struct DiscoverModelsResult {
+    ok: bool,
+    error_code: Option<String>,
+    message: String,
+    /// True when `/v1/models` was unavailable so the UI should fall back to
+    /// free-text model entry.
+    discovery_unavailable: bool,
+    models: Vec<ModelChoice>,
+    /// The recommended default model id to preselect, if any.
+    default_model: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct ConnectionTestResult {
     ok: bool,
+    /// Plain capability label ("realtime" / "realtime-only" / "batch+sse" /
+    /// "batch-only" / "unknown").
     classification: Option<String>,
     error_code: Option<String>,
     message: String,
     warnings: Vec<String>,
+    /// True when the result was resolved from the catalog with zero probe.
+    from_catalog: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -132,45 +226,42 @@ impl ConnectionTestResult {
             error_code: Some(format!("{code:?}")),
             message: connection_message(code).to_owned(),
             warnings: Vec::new(),
+            from_catalog: false,
         }
     }
 
-    fn from_report(report: ProviderCapabilityReport) -> Self {
-        if let Some(code) = report.error {
+    fn from_report(report: EndpointCapabilityReport) -> Self {
+        if !report.resolved {
+            let code = report.error.unwrap_or(StableErrorCode::ProviderIncompatible);
             return Self {
                 warnings: report.warnings,
+                from_catalog: report.from_catalog,
                 ..Self::failure(code)
             };
         }
-        let classification = report
-            .classification
-            .map(classification_label)
-            .map(str::to_owned)
-            .or_else(|| {
-                Some(
-                    if report.sse_supported {
-                        "batch+sse"
-                    } else {
-                        "batch-only"
-                    }
-                    .to_owned(),
-                )
-            });
         Self {
             ok: true,
-            classification,
+            classification: Some(report.capability_label().to_owned()),
             error_code: None,
-            message: "連線成功，設定可用。".to_owned(),
+            message: connection_success_message(&report).to_owned(),
             warnings: report.warnings,
+            from_catalog: report.from_catalog,
         }
     }
 }
 
-fn classification_label(c: ProviderCapabilityClassification) -> &'static str {
-    match c {
-        ProviderCapabilityClassification::BatchOnly => "batch-only",
-        ProviderCapabilityClassification::BatchSse => "batch+sse",
-        ProviderCapabilityClassification::Realtime => "realtime",
+/// Plain-language success copy framed as an experience (D7), not a raw code.
+fn connection_success_message(report: &EndpointCapabilityReport) -> &'static str {
+    if report.realtime_supported && !report.batch_supported {
+        "已連線 · 即時專用模式可用"
+    } else if report.realtime_supported && report.batch_supported {
+        "已連線 · 穩定與即時模式皆可用"
+    } else if report.sse_supported {
+        "已連線 · 穩定模式可用（即時串流）"
+    } else if report.batch_supported {
+        "已連線 · 穩定模式可用"
+    } else {
+        "已連線"
     }
 }
 
@@ -511,7 +602,12 @@ fn output_mode_label(settings: &VoiceInputSettings) -> &'static str {
     }
 }
 
+fn path_preference_label(settings: &VoiceInputSettings) -> &'static str {
+    settings.path_preference.as_str()
+}
+
 fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
+    let profile = UiEndpointProfile::from_settings(&settings);
     UiSettings {
         activation_mode: activation_label(&settings),
         hotkey: settings.hotkey.clone(),
@@ -523,7 +619,10 @@ fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
         remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
         raw_audio_retention: "off",
         developer_mode: settings.developer_mode,
-        provider_capability: settings.fresh_capability().as_str(),
+        path_preference: path_preference_label(&settings),
+        custom_endpoint: settings.custom_endpoint,
+        fallback_model: settings.fallback_model.clone(),
+        profile,
         prompt: settings.prompt.clone(),
         endpoint_base_url: settings.endpoint_base_url,
         model: settings.model,
@@ -541,13 +640,12 @@ fn get_voice_input_settings(app: AppHandle) -> UiSettings {
     to_ui_settings(load_settings(&app))
 }
 
-#[tauri::command]
-/// Honest optimized-streaming status derived from the persisted capability scan
-/// rather than a static placeholder.
+/// Honest optimized-streaming status derived from the persisted profile and the
+/// path preference rather than a static placeholder.
 fn optimized_streaming_status(
     settings: &VoiceInputSettings,
     credential_present: bool,
-    capability: DetectedCapability,
+    profile: &EndpointProfile,
 ) -> &'static str {
     if !credential_present
         || settings.endpoint_base_url.trim().is_empty()
@@ -555,11 +653,32 @@ fn optimized_streaming_status(
     {
         return "blocked";
     }
-    match capability {
-        DetectedCapability::Realtime => "verified_realtime",
-        DetectedCapability::BatchSse => "batch+sse",
-        DetectedCapability::BatchOnly => "batch-only",
-        DetectedCapability::Unknown => "not_scanned",
+    if !profile.is_known() {
+        return "not_resolved";
+    }
+    if profile.prefers_realtime(settings.path_preference) {
+        "verified_realtime"
+    } else if profile.sse_supported {
+        "batch+sse"
+    } else if profile.batch_supported {
+        "batch-only"
+    } else {
+        "not_resolved"
+    }
+}
+
+/// Map the persisted profile to the diagnostics `ProviderCapability` summary.
+fn profile_to_provider_capability(profile: &EndpointProfile) -> ProviderCapability {
+    if !profile.is_known() {
+        ProviderCapability::Unknown
+    } else if profile.realtime_supported {
+        ProviderCapability::Realtime
+    } else if profile.sse_supported {
+        ProviderCapability::BatchSse
+    } else if profile.batch_supported {
+        ProviderCapability::BatchOnly
+    } else {
+        ProviderCapability::Unknown
     }
 }
 
@@ -579,17 +698,12 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
     {
         readiness.input_monitoring_permission = Err(StableErrorCode::HotkeyPermissionMissing);
     }
-    let capability = settings.fresh_capability();
+    let profile = settings.fresh_profile();
     let snapshot = build_diagnostics_snapshot(
         &readiness,
         &settings,
         credential.as_ref(),
-        match capability {
-            DetectedCapability::Realtime => ProviderCapability::Realtime,
-            DetectedCapability::BatchSse => ProviderCapability::BatchSse,
-            DetectedCapability::BatchOnly => ProviderCapability::BatchOnly,
-            DetectedCapability::Unknown => ProviderCapability::Unknown,
-        },
+        profile_to_provider_capability(&profile),
         None,
         None,
         network,
@@ -608,11 +722,14 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
             }
             None => "missing",
         },
-        provider_capability: capability.as_str(),
+        provider_capability: profile.capability_label(),
+        profile_stale: !settings.profile_is_fresh(),
+        profile: UiEndpointProfile::from_settings(&settings),
+        path_preference: path_preference_label(&settings),
         optimized_streaming_status: optimized_streaming_status(
             &settings,
             snapshot.provider.credential_present,
-            capability,
+            &profile,
         ),
         realtime_endpoint_host: OpenAiCompatibleConfig {
             base_url: settings.endpoint_base_url.clone(),
@@ -621,7 +738,8 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         .realtime_url()
         .map(|url| nyvox_core::diagnostics::sanitize_endpoint_host(&url))
         .unwrap_or_default(),
-        realtime_model: settings.model.clone(),
+        model: settings.model.clone(),
+        fallback_model: settings.fallback_model.clone(),
         selected_upload_encoder: "wav-pcm16",
         privacy_safe: snapshot.assert_privacy_safe().is_ok(),
         platform: platform::platform_label(),
@@ -689,6 +807,7 @@ fn save_recognition_settings(
     app: AppHandle,
     endpoint_base_url: String,
     model: String,
+    custom_endpoint: Option<bool>,
 ) -> Result<UiSettings, String> {
     let endpoint = endpoint_base_url.trim();
     let model = model.trim();
@@ -700,12 +819,49 @@ fn save_recognition_settings(
     }
     let store = settings_store(&app);
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    let endpoint_or_model_changed =
+        settings.endpoint_base_url != endpoint || settings.model != model;
     settings.endpoint_base_url = endpoint.to_owned();
     settings.model = model.to_owned();
-    clear_realtime_warm(&app);
-    settings.detected_capability = DetectedCapability::Unknown;
-    settings.capability_endpoint = String::new();
-    settings.capability_model = String::new();
+    if let Some(custom) = custom_endpoint {
+        settings.custom_endpoint = custom;
+    }
+    if endpoint_or_model_changed {
+        clear_realtime_warm(&app);
+        // Endpoint or model changed → the persisted profile is stale; clear it so
+        // the next connect re-resolves before driving a session.
+        settings.profile = EndpointProfile::unknown();
+    }
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+/// Persist the experience path preference (robust / realtime). Only acted on by
+/// the runtime when the profile proves more than one path.
+#[tauri::command]
+fn save_path_preference(app: AppHandle, preference: String) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.path_preference = match preference.as_str() {
+        "robust" => PathPreference::Robust,
+        "realtime" => PathPreference::Realtime,
+        other => return Err(format!("未知的路徑偏好：{other}")),
+    };
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+/// Persist the batch-fallback model used when the primary model is realtime-only.
+#[tauri::command]
+fn save_fallback_model(app: AppHandle, model: String) -> Result<UiSettings, String> {
+    let trimmed = model.trim();
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.fallback_model = if trimmed.is_empty() {
+        DEFAULT_FALLBACK_MODEL.to_owned()
+    } else {
+        trimmed.to_owned()
+    };
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
 }
@@ -719,12 +875,12 @@ fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
     if trimmed.is_empty() {
         clear_api_key(&app);
         clear_realtime_warm(&app);
-        invalidate_detected_capability(&app);
+        invalidate_profile(&app);
         return Ok(current_credential(&app).is_some());
     }
     clear_realtime_warm(&app);
     store_api_key(&app, trimmed).map_err(|_| "無法寫入憑證儲存".to_owned())?;
-    invalidate_detected_capability(&app);
+    invalidate_profile(&app);
     Ok(true)
 }
 
@@ -732,7 +888,7 @@ fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
 fn delete_api_key(app: AppHandle) -> Result<(), String> {
     clear_api_key(&app);
     clear_realtime_warm(&app);
-    invalidate_detected_capability(&app);
+    invalidate_profile(&app);
     Ok(())
 }
 
@@ -787,15 +943,124 @@ pub(crate) fn build_engine_config(
     }
 }
 
-/// Probe the configured endpoint with the saved settings + credential and
-/// report a stable result. Uses the real engine probe (one short HTTP request)
-/// on a blocking task so the UI stays responsive.
+/// Discover the configured endpoint's model ids via `GET /v1/models`. One call
+/// that doubles as the API-key auth check, reachability check, and discovery.
+/// Returns ids intersected with the catalog (annotated) plus unknown ids as
+/// plain selectable entries. Operates on the *saved* settings + credential, so
+/// the UI persists the key/endpoint first.
 #[tauri::command]
-async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
+async fn discover_models(app: AppHandle) -> DiscoverModelsResult {
+    let settings = load_settings(&app);
+    if settings.endpoint_base_url.trim().is_empty() {
+        return discover_failure(StableErrorCode::ConfigurationMissing);
+    }
+    let Some(credential) = current_credential(&app) else {
+        return discover_failure(StableErrorCode::CredentialMissing);
+    };
+
+    let settings_for_probe = settings.clone();
+    let discovery = tauri::async_runtime::spawn_blocking(move || {
+        let config = build_engine_config(&settings_for_probe, &credential);
+        OpenAiCompatibleEngine::new(config).map(|engine| engine.discover_models())
+    })
+    .await;
+
+    let ids = match discovery {
+        Ok(Ok(Ok(ids))) => ids,
+        Ok(Ok(Err(code))) => {
+            // Auth/quota failures are real failures; an unreachable /v1/models
+            // (e.g. a proxy without it) falls back to free-text entry.
+            if matches!(
+                code,
+                StableErrorCode::ProviderAuthFailed | StableErrorCode::ProviderQuotaExhausted
+            ) {
+                return discover_failure(code);
+            }
+            return DiscoverModelsResult {
+                ok: false,
+                error_code: Some(format!("{code:?}")),
+                message: connection_message(code).to_owned(),
+                discovery_unavailable: true,
+                models: Vec::new(),
+                default_model: None,
+            };
+        }
+        Ok(Err(code)) => return discover_failure(code),
+        Err(_) => return discover_failure(StableErrorCode::Internal),
+    };
+
+    let models = build_model_choices(&ids);
+    let default_model = models
+        .iter()
+        .find(|choice| choice.recommended)
+        .or_else(|| models.iter().find(|choice| choice.in_catalog))
+        .map(|choice| choice.id.clone());
+    DiscoverModelsResult {
+        ok: true,
+        error_code: None,
+        message: "已連線 · 已載入可用模型".to_owned(),
+        discovery_unavailable: false,
+        models,
+        default_model,
+    }
+}
+
+/// Build the selectable model list: discovered ids ∩ catalog (annotated) plus
+/// discovered unknown ids as plain entries.
+fn build_model_choices(discovered: &[String]) -> Vec<ModelChoice> {
+    discovered
+        .iter()
+        .map(|id| match catalog_lookup(id) {
+            Some(entry) => ModelChoice {
+                id: id.clone(),
+                in_catalog: true,
+                recommended: entry.recommended_default,
+                speed_hint: entry.speed_hint.to_owned(),
+                streaming_hint: entry.streaming_hint.to_owned(),
+                batch_supported: entry.batch_supported,
+                sse_supported: entry.sse_supported,
+                realtime_supported: entry.realtime_supported,
+                realtime_only: entry.realtime_supported && !entry.batch_supported,
+            },
+            None => ModelChoice {
+                id: id.clone(),
+                in_catalog: false,
+                recommended: false,
+                speed_hint: String::new(),
+                streaming_hint: String::new(),
+                batch_supported: false,
+                sse_supported: false,
+                realtime_supported: false,
+                realtime_only: false,
+            },
+        })
+        .collect()
+}
+
+fn discover_failure(code: StableErrorCode) -> DiscoverModelsResult {
+    DiscoverModelsResult {
+        ok: false,
+        error_code: Some(format!("{code:?}")),
+        message: connection_message(code).to_owned(),
+        discovery_unavailable: false,
+        models: Vec::new(),
+        default_model: None,
+    }
+}
+
+/// Resolve the configured endpoint/model's capability and persist the profile.
+/// Two-layer resolution: a catalog model id resolves from the catalog with zero
+/// probe; an unknown id is resolved by a behavioral probe. Returns a
+/// plain-language result. Runs on a blocking task so the UI stays responsive.
+#[tauri::command]
+async fn resolve_recognition_connection(app: AppHandle) -> ConnectionTestResult {
     let settings = load_settings(&app);
     if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
         return ConnectionTestResult::failure(StableErrorCode::ConfigurationMissing);
     }
+    // Catalog models resolve with zero probe and need no credential to classify;
+    // only the behavioral probe requires a key. Still require a credential so the
+    // result reflects a usable, authenticated setup.
     let Some(credential) = current_credential(&app) else {
         return ConnectionTestResult::failure(StableErrorCode::CredentialMissing);
     };
@@ -811,7 +1076,7 @@ async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
             prompt: prompt_option(&settings_for_probe),
             partial_transcripts: true,
         };
-        OpenAiCompatibleEngine::new(config).map(|engine| engine.probe_capabilities(&options))
+        OpenAiCompatibleEngine::new(config).map(|engine| engine.resolve_capabilities(&options))
     })
     .await;
 
@@ -821,10 +1086,10 @@ async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
         Err(_) => return ConnectionTestResult::failure(StableErrorCode::Internal),
     };
 
-    // The scan is authoritative: persist the detected capability against the
+    // The resolution is authoritative: persist the profile against the
     // endpoint/model it was measured against so the runtime reuses it.
-    if let Some(classification) = report.classification {
-        persist_detected_capability(&app, classification, measured_endpoint, measured_model);
+    if report.resolved {
+        persist_profile(&app, &report, measured_endpoint, measured_model);
     }
     ConnectionTestResult::from_report(report)
 }
@@ -835,18 +1100,11 @@ fn prompt_option(settings: &VoiceInputSettings) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn classification_to_capability(c: ProviderCapabilityClassification) -> DetectedCapability {
-    match c {
-        ProviderCapabilityClassification::BatchOnly => DetectedCapability::BatchOnly,
-        ProviderCapabilityClassification::BatchSse => DetectedCapability::BatchSse,
-        ProviderCapabilityClassification::Realtime => DetectedCapability::Realtime,
-    }
-}
-
-/// Persist a scan verdict together with the endpoint/model it was measured against.
-fn persist_detected_capability(
+/// Persist the resolved profile together with the endpoint/model it was measured
+/// against.
+fn persist_profile(
     app: &AppHandle,
-    classification: ProviderCapabilityClassification,
+    report: &EndpointCapabilityReport,
     endpoint: String,
     model: String,
 ) {
@@ -854,22 +1112,27 @@ fn persist_detected_capability(
     let Ok(mut settings) = store.load().map(|r| r.settings) else {
         return;
     };
-    settings.detected_capability = classification_to_capability(classification);
-    settings.capability_endpoint = endpoint;
-    settings.capability_model = model;
+    settings.profile = EndpointProfile {
+        resolved: report.resolved,
+        batch_supported: report.batch_supported,
+        sse_supported: report.sse_supported,
+        realtime_supported: report.realtime_supported,
+        realtime_shape: report.realtime_shape,
+        has_batch_fallback: report.has_batch_fallback,
+        measured_endpoint: endpoint,
+        measured_model: model,
+    };
     let _ = store.save(&settings);
 }
 
-/// Invalidate the persisted capability (e.g. on credential change) so the next
+/// Invalidate the persisted profile (e.g. on credential change) so the next
 /// session does not act on a verdict measured under a different credential.
-fn invalidate_detected_capability(app: &AppHandle) {
+fn invalidate_profile(app: &AppHandle) {
     let store = settings_store(app);
     let Ok(mut settings) = store.load().map(|r| r.settings) else {
         return;
     };
-    settings.detected_capability = DetectedCapability::Unknown;
-    settings.capability_endpoint = String::new();
-    settings.capability_model = String::new();
+    settings.profile = EndpointProfile::unknown();
     let _ = store.save(&settings);
 }
 
@@ -904,11 +1167,14 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
         };
         let realtime_model = config.realtime_model(&recognition_options)?;
         let engine = OpenAiCompatibleEngine::new(config)?;
+        // Drive the dev smoke test by the persisted shape when fresh; otherwise
+        // let the engine try-all (unknown shape).
         let options = RealtimeRecognitionOptions::from_recognition_options(
             &recognition_options,
-            settings_for_probe.model.clone(),
+            settings_for_probe.fallback_model.clone(),
             realtime_model.clone(),
-        );
+        )
+        .with_realtime_shape(settings_for_probe.fresh_profile().realtime_shape);
         let mut session = engine.open_realtime_session(&options)?;
         let mut counts = RealtimeSmokeEventCounts::default();
         let mut committed_item: Option<String> = None;
@@ -1017,11 +1283,13 @@ fn start_realtime_warm(app: AppHandle, settings: VoiceInputSettings, credential:
             Ok(engine) => engine,
             Err(_) => return,
         };
+        let realtime_shape = settings.fresh_profile().realtime_shape;
         let options = RealtimeRecognitionOptions::from_recognition_options(
             &recognition_options,
-            settings.model,
+            settings.fallback_model.clone(),
             realtime_model,
-        );
+        )
+        .with_realtime_shape(realtime_shape);
         let session = match engine.open_realtime_session(&options) {
             Ok(session) => session,
             Err(_) => return,
@@ -1357,12 +1625,15 @@ pub fn run() {
             accessibility_needs_relaunch,
             restart_app,
             save_recognition_settings,
+            save_path_preference,
+            save_fallback_model,
             save_activation_mode,
             save_recognition_prompt,
             set_developer_mode,
             save_api_key,
             delete_api_key,
-            test_recognition_connection,
+            discover_models,
+            resolve_recognition_connection,
             test_realtime_streaming,
             // HUD window
             show_hud,
@@ -1399,6 +1670,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nyvox_core::settings::RealtimeShape;
 
     struct CloseCountingRealtimeSession {
         closes: Arc<AtomicU64>,
@@ -1510,19 +1782,116 @@ mod tests {
         }
     }
 
+    fn report(
+        batch: bool,
+        sse: bool,
+        realtime: bool,
+        shape: RealtimeShape,
+        has_batch_fallback: bool,
+    ) -> EndpointCapabilityReport {
+        EndpointCapabilityReport {
+            resolved: batch || sse || realtime,
+            from_catalog: true,
+            batch_supported: batch,
+            sse_supported: sse,
+            realtime_supported: realtime,
+            realtime_shape: shape,
+            has_batch_fallback,
+            upload_metadata: None,
+            warnings: Vec::new(),
+            error: None,
+        }
+    }
+
     #[test]
-    fn classification_labels_are_stable() {
+    fn connection_result_uses_plain_language_per_capability() {
+        // realtime-only
+        let r = ConnectionTestResult::from_report(report(
+            false,
+            false,
+            true,
+            RealtimeShape::Continuous,
+            false,
+        ));
+        assert!(r.ok);
+        assert_eq!(r.classification.as_deref(), Some("realtime-only"));
+        assert!(r.message.contains("即時專用"));
+        assert!(r.from_catalog);
+
+        // both paths
+        let r = ConnectionTestResult::from_report(report(
+            true,
+            true,
+            true,
+            RealtimeShape::ServerVad,
+            true,
+        ));
+        assert_eq!(r.classification.as_deref(), Some("realtime"));
+        assert!(r.message.contains("皆可用"));
+
+        // batch-only
+        let r =
+            ConnectionTestResult::from_report(report(true, false, false, RealtimeShape::None, true));
+        assert_eq!(r.classification.as_deref(), Some("batch-only"));
+        assert!(r.message.contains("穩定模式"));
+    }
+
+    #[test]
+    fn unresolved_report_becomes_failure() {
+        let mut r = report(false, false, false, RealtimeShape::None, false);
+        r.resolved = false;
+        r.error = Some(StableErrorCode::ProviderAuthFailed);
+        let result = ConnectionTestResult::from_report(r);
+        assert!(!result.ok);
+        assert_eq!(result.error_code.as_deref(), Some("ProviderAuthFailed"));
+        assert!(result.classification.is_none());
+    }
+
+    #[test]
+    fn model_choices_annotate_catalog_and_keep_unknown_as_plain() {
+        let choices = build_model_choices(&[
+            "gpt-4o-mini-transcribe".to_owned(),
+            "gpt-realtime-whisper".to_owned(),
+            "some-unknown-model".to_owned(),
+        ]);
+        assert_eq!(choices.len(), 3);
+        assert!(choices[0].in_catalog);
+        assert!(choices[0].recommended);
+        assert!(!choices[0].realtime_only);
+        assert!(choices[1].in_catalog);
+        assert!(choices[1].realtime_only);
+        assert!(!choices[2].in_catalog);
+        assert!(!choices[2].recommended);
+    }
+
+    #[test]
+    fn optimized_streaming_status_reflects_profile_and_preference() {
+        let mut settings = VoiceInputSettings::default();
+        settings.profile = EndpointProfile {
+            resolved: true,
+            batch_supported: true,
+            sse_supported: true,
+            realtime_supported: true,
+            realtime_shape: RealtimeShape::ServerVad,
+            has_batch_fallback: true,
+            measured_endpoint: settings.endpoint_base_url.clone(),
+            measured_model: settings.model.clone(),
+        };
+        let profile = settings.fresh_profile();
+        // Default robust preference → batch+sse.
         assert_eq!(
-            classification_label(ProviderCapabilityClassification::BatchOnly),
-            "batch-only"
-        );
-        assert_eq!(
-            classification_label(ProviderCapabilityClassification::BatchSse),
+            optimized_streaming_status(&settings, true, &profile),
             "batch+sse"
         );
+        settings.path_preference = PathPreference::Realtime;
         assert_eq!(
-            classification_label(ProviderCapabilityClassification::Realtime),
-            "realtime"
+            optimized_streaming_status(&settings, true, &profile),
+            "verified_realtime"
+        );
+        // No credential → blocked.
+        assert_eq!(
+            optimized_streaming_status(&settings, false, &profile),
+            "blocked"
         );
     }
 

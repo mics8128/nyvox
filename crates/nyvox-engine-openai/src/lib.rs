@@ -19,6 +19,7 @@ use nyvox_core::engine::{
     RealtimeRecognitionOptions, RealtimeSessionDiagnostics, RealtimeTranscriptEvent,
     RealtimeTranscriptionSession, SpeechRecognitionEngine, UploadAudioEncoder,
 };
+use nyvox_core::settings::RealtimeShape;
 use nyvox_core::types::{
     AudioSegment, LanguagePreference, RecognitionOptions, RecognitionRequestId, RecognizedLanguage,
     StableErrorCode, TimingMetrics, TranscriptFinality, TranscriptResult, UploadEncoderKind,
@@ -44,11 +45,38 @@ enum RealtimeSessionShape {
     ManualCommitLowDelay,
 }
 
+/// Candidate shapes tried by the unknown-model behavioral probe and by the
+/// fallback try-all session opener. Catalog/profile-driven sessions pick one
+/// shape directly via [`RealtimeSessionShape::for_profile_shape`] instead.
 const REALTIME_SESSION_SHAPES: [RealtimeSessionShape; 3] = [
     RealtimeSessionShape::ManualCommitLowDelay,
     RealtimeSessionShape::ServerVad,
     RealtimeSessionShape::ManualCommit,
 ];
+
+impl RealtimeSessionShape {
+    /// Map a persisted profile realtime shape to the wire session shape:
+    /// `continuous` (token-by-token, VAD off) → manual-commit low-delay;
+    /// `server-vad` (segments at pauses) → server VAD.
+    fn for_profile_shape(shape: RealtimeShape) -> Self {
+        match shape {
+            RealtimeShape::Continuous => RealtimeSessionShape::ManualCommitLowDelay,
+            // Default unknown/none to server VAD: the gpt-4o/whisper-1 family.
+            RealtimeShape::ServerVad | RealtimeShape::None => RealtimeSessionShape::ServerVad,
+        }
+    }
+
+    /// The profile realtime shape this wire shape corresponds to, used when the
+    /// behavioral probe records which shape streamed.
+    fn profile_shape(self) -> RealtimeShape {
+        match self {
+            RealtimeSessionShape::ServerVad => RealtimeShape::ServerVad,
+            RealtimeSessionShape::ManualCommit | RealtimeSessionShape::ManualCommitLowDelay => {
+                RealtimeShape::Continuous
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenAiCompatibleConfig {
@@ -84,6 +112,23 @@ impl OpenAiCompatibleConfig {
             Ok(format!("{base}/audio/transcriptions"))
         } else {
             Ok(format!("{base}/v1/audio/transcriptions"))
+        }
+    }
+
+    /// `GET /v1/models` discovery URL derived from the base URL.
+    pub fn models_url(&self) -> Result<String, StableErrorCode> {
+        let base = self.base_url.trim();
+        if base.is_empty() {
+            return Err(StableErrorCode::ConfigurationMissing);
+        }
+        let mut base = base.trim_end_matches('/').to_owned();
+        if base.ends_with("/audio/transcriptions") {
+            base.truncate(base.len() - "/audio/transcriptions".len());
+        }
+        if base.ends_with("/v1") {
+            Ok(format!("{base}/models"))
+        } else {
+            Ok(format!("{base}/v1/models"))
         }
     }
 
@@ -279,58 +324,191 @@ pub struct RateLimitWait {
     pub hinted: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProviderCapabilityClassification {
-    BatchOnly,
-    BatchSse,
-    Realtime,
-}
+// ---------------------------------------------------------------------------
+// Built-in OpenAI model catalog
+// ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProviderCapabilityReport {
-    pub classification: Option<ProviderCapabilityClassification>,
+/// A built-in catalog entry carrying the *measured* truth for a known OpenAI
+/// transcription model: which recognition paths it supports, the realtime
+/// session shape that actually streams transcript deltas, whether a batch
+/// fallback path exists, and curated speed/quality selection hints.
+///
+/// Values are measured against the live OpenAI endpoint (2026-05-21). The
+/// catalog is the authoritative capability source for a known model id with
+/// zero network probe — this holds even through a custom OpenAI-compatible
+/// proxy, because behaviour follows the model id and not the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogModel {
+    pub id: &'static str,
     pub batch_supported: bool,
     pub sse_supported: bool,
     pub realtime_supported: bool,
+    pub realtime_shape: RealtimeShape,
+    /// True when the model itself has a batch path (so it can recover a dropped
+    /// realtime session without a separate fallback model).
+    pub has_batch_fallback: bool,
+    /// The recommended default model for new setups.
+    pub recommended_default: bool,
+    /// Short experience hint (speed / quality / streaming tier).
+    pub speed_hint: &'static str,
+    /// Curated label for the streaming experience.
+    pub streaming_hint: &'static str,
+}
+
+/// Built-in catalog of known OpenAI transcription models. See [`CatalogModel`].
+pub const BUILTIN_CATALOG: &[CatalogModel] = &[
+    CatalogModel {
+        id: "gpt-4o-mini-transcribe",
+        batch_supported: true,
+        sse_supported: true,
+        realtime_supported: true,
+        realtime_shape: RealtimeShape::ServerVad,
+        has_batch_fallback: true,
+        recommended_default: true,
+        speed_hint: "快·便宜",
+        streaming_hint: "穩定串流",
+    },
+    CatalogModel {
+        id: "gpt-4o-transcribe",
+        batch_supported: true,
+        sse_supported: true,
+        realtime_supported: true,
+        realtime_shape: RealtimeShape::ServerVad,
+        has_batch_fallback: true,
+        recommended_default: false,
+        speed_hint: "準·標點最好",
+        streaming_hint: "穩定串流",
+    },
+    CatalogModel {
+        id: "whisper-1",
+        batch_supported: true,
+        // stream=true is silently ignored → full json, so NOT SSE.
+        sse_supported: false,
+        realtime_supported: true,
+        realtime_shape: RealtimeShape::ServerVad,
+        has_batch_fallback: true,
+        recommended_default: false,
+        speed_hint: "穩",
+        streaming_hint: "整段回傳",
+    },
+    CatalogModel {
+        id: "gpt-realtime-whisper",
+        // 404 on the batch endpoint → realtime-only, no batch fallback.
+        batch_supported: false,
+        sse_supported: false,
+        realtime_supported: true,
+        realtime_shape: RealtimeShape::Continuous,
+        has_batch_fallback: false,
+        recommended_default: false,
+        speed_hint: "最滑順·即時專用",
+        streaming_hint: "連續即時",
+    },
+];
+
+/// Look up a model id in the built-in catalog.
+pub fn catalog_lookup(model_id: &str) -> Option<&'static CatalogModel> {
+    let trimmed = model_id.trim();
+    BUILTIN_CATALOG.iter().find(|entry| entry.id == trimmed)
+}
+
+impl CatalogModel {
+    /// The capability report this catalog entry resolves to, with zero probe.
+    fn to_report(self) -> EndpointCapabilityReport {
+        EndpointCapabilityReport {
+            resolved: true,
+            from_catalog: true,
+            batch_supported: self.batch_supported,
+            sse_supported: self.sse_supported,
+            realtime_supported: self.realtime_supported,
+            realtime_shape: if self.realtime_supported {
+                self.realtime_shape
+            } else {
+                RealtimeShape::None
+            },
+            has_batch_fallback: self.has_batch_fallback,
+            upload_metadata: None,
+            warnings: Vec::new(),
+            error: None,
+        }
+    }
+}
+
+/// Result of resolving an endpoint/model's capability, by catalog identity or by
+/// behavioral probe. Carries per-path support, the working realtime session
+/// shape, and whether a batch fallback path exists (so realtime-only models are
+/// represented honestly). Replaces the old realtime⊇batch ladder report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointCapabilityReport {
+    /// True once resolution produced a usable verdict (some path or a known
+    /// catalog entry). False only on a hard failure.
+    pub resolved: bool,
+    /// True when resolved from the catalog (no network probe).
+    pub from_catalog: bool,
+    pub batch_supported: bool,
+    pub sse_supported: bool,
+    pub realtime_supported: bool,
+    /// The realtime session shape that streams deltas, or `None` when realtime is
+    /// unsupported.
+    pub realtime_shape: RealtimeShape,
+    /// Whether the model itself has a batch path (false → a separate batch
+    /// fallback model is required to recover dropped realtime sessions).
+    pub has_batch_fallback: bool,
     pub upload_metadata: Option<UploadPayloadMetadata>,
     pub warnings: Vec<String>,
     pub error: Option<StableErrorCode>,
 }
 
-impl ProviderCapabilityReport {
+impl EndpointCapabilityReport {
+    /// Build from the independent probe results of an unknown model. `realtime`
+    /// carries the working shape when realtime streamed.
     fn from_probe_results(
         batch: Result<UploadPayloadMetadata, StableErrorCode>,
         sse_supported: bool,
-        realtime_supported: bool,
+        realtime_shape: Option<RealtimeShape>,
         warnings: Vec<String>,
     ) -> Self {
         let (batch_supported, upload_metadata, batch_error) = match batch {
             Ok(metadata) => (true, Some(metadata), None),
             Err(error) => (false, None, Some(error)),
         };
-        let classification = if realtime_supported {
-            Some(ProviderCapabilityClassification::Realtime)
-        } else if sse_supported {
-            Some(ProviderCapabilityClassification::BatchSse)
-        } else if batch_supported {
-            Some(ProviderCapabilityClassification::BatchOnly)
-        } else {
-            None
-        };
-        let error = if classification.is_some() {
+        let realtime_supported = realtime_shape.is_some();
+        let resolved = batch_supported || sse_supported || realtime_supported;
+        let error = if resolved {
             None
         } else {
             batch_error.or(Some(StableErrorCode::RealtimeUnavailable))
         };
 
         Self {
-            classification,
+            resolved,
+            from_catalog: false,
             batch_supported,
             sse_supported,
             realtime_supported,
+            realtime_shape: realtime_shape.unwrap_or(RealtimeShape::None),
+            // An unknown model with a batch path can recover itself; realtime-only
+            // unknown models have no in-model batch fallback.
+            has_batch_fallback: batch_supported,
             upload_metadata,
             warnings,
             error,
+        }
+    }
+
+    /// Plain capability label for diagnostics / dev display (not user copy).
+    pub fn capability_label(&self) -> &'static str {
+        if !self.resolved {
+            "unknown"
+        } else if self.realtime_supported && !self.batch_supported {
+            "realtime-only"
+        } else if self.realtime_supported {
+            "realtime"
+        } else if self.sse_supported {
+            "batch+sse"
+        } else if self.batch_supported {
+            "batch-only"
+        } else {
+            "unknown"
         }
     }
 }
@@ -411,7 +589,72 @@ impl OpenAiCompatibleEngine {
         diagnostics.events_after_completed_ignored += ordering.events_after_completed_ignored;
     }
 
-    pub fn probe_capabilities(&self, options: &RecognitionOptions) -> ProviderCapabilityReport {
+    /// Discover the endpoint's model ids via `GET /v1/models`. One request that
+    /// doubles as an auth + reachability check and the model list. Returns the
+    /// raw ids; the caller intersects them with the catalog.
+    pub fn discover_models(&self) -> Result<Vec<String>, StableErrorCode> {
+        let api_key = self.config.api_key()?;
+        let url = self.config.models_url()?;
+        let response = self
+            .client
+            .get(url)
+            .headers(self.config.header_map()?)
+            .bearer_auth(api_key)
+            .timeout(self.config.timeout)
+            .send()
+            .map_err(map_reqwest_error)?;
+        let status = response.status();
+        let body = response.text().map_err(map_reqwest_error)?;
+        if !status.is_success() {
+            return Err(map_provider_status(status, &body));
+        }
+        let parsed: OpenAiModelsResponse =
+            serde_json::from_str(&body).map_err(|_| StableErrorCode::ProviderIncompatible)?;
+        Ok(parsed
+            .data
+            .into_iter()
+            .filter_map(|entry| entry.id)
+            .filter(|id| !id.trim().is_empty())
+            .collect())
+    }
+
+    /// Two-layer capability resolution: a catalog model id resolves from the
+    /// catalog with zero network probe (D2); an unknown id is resolved by the
+    /// behavioral probe (D3). The catalog fast path holds even through a custom
+    /// proxy because behaviour follows the model id, not the host.
+    pub fn resolve_capabilities(
+        &self,
+        options: &RecognitionOptions,
+    ) -> EndpointCapabilityReport {
+        let model = match self.config.model(options) {
+            Ok(model) => model,
+            Err(error) => {
+                return EndpointCapabilityReport {
+                    resolved: false,
+                    from_catalog: false,
+                    batch_supported: false,
+                    sse_supported: false,
+                    realtime_supported: false,
+                    realtime_shape: RealtimeShape::None,
+                    has_batch_fallback: false,
+                    upload_metadata: None,
+                    warnings: Vec::new(),
+                    error: Some(error),
+                };
+            }
+        };
+        if let Some(entry) = catalog_lookup(&model) {
+            return entry.to_report();
+        }
+        self.probe_capabilities(options)
+    }
+
+    /// Behavioral probe for an unknown model (D3). Detects batch (200 vs a 404
+    /// realtime-only endpoint), SSE (requiring a real `text/event-stream` with
+    /// delta events, so a silently ignored `stream=true` is no-SSE), and
+    /// realtime — accepted only when a short paused clip produces transcript
+    /// deltas during speech, recording the working session shape.
+    pub fn probe_capabilities(&self, options: &RecognitionOptions) -> EndpointCapabilityReport {
         let probe_audio = AudioSegment::new(
             nyvox_core::types::SegmentId(0),
             vec![0; (AudioSegment::CANONICAL_SAMPLE_RATE_HZ / 10) as usize],
@@ -423,7 +666,13 @@ impl OpenAiCompatibleEngine {
             Ok(response) if response.status.is_success() => Ok(response.upload_metadata),
             Ok(response) => {
                 let error = map_provider_status(response.status, &response.body);
-                warnings.push(format!("batch probe failed: {error:?}"));
+                if response.status == StatusCode::NOT_FOUND {
+                    warnings.push(
+                        "batch endpoint returned 404 (realtime-only model)".to_owned(),
+                    );
+                } else {
+                    warnings.push(format!("batch probe failed: {error:?}"));
+                }
                 Err(error)
             }
             Err(error) => {
@@ -439,13 +688,19 @@ impl OpenAiCompatibleEngine {
                     .as_deref()
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                let looks_like_sse = content_type.contains("text/event-stream")
-                    || response.body.contains("transcript.text.delta")
-                    || response.body.contains("transcript.text.done");
-                if !looks_like_sse {
-                    warnings.push("stream=true succeeded but response did not look like OpenAI transcription SSE".to_owned());
+                // Require a real text/event-stream with delta events. A 200 that
+                // returns a single JSON body (whisper-1's silent-ignore) is NOT
+                // SSE.
+                let is_sse = content_type.contains("text/event-stream")
+                    && (response.body.contains("transcript.text.delta")
+                        || response.body.contains("transcript.text.done"));
+                if !is_sse {
+                    warnings.push(
+                        "stream=true returned a non-streaming body (no SSE delta events)"
+                            .to_owned(),
+                    );
                 }
-                looks_like_sse
+                is_sse
             }
             Ok(response) => {
                 let error = map_provider_status(response.status, &response.body);
@@ -458,29 +713,28 @@ impl OpenAiCompatibleEngine {
             }
         };
 
-        // One scan detects the full ladder. Realtime is probed independently so
-        // endpoint-shape failures do not mask a model that works over realtime.
-        let realtime_supported = match self.probe_realtime(options) {
-            Ok(supported) => supported,
+        // Realtime is probed independently so endpoint-shape failures do not mask
+        // a model that works over realtime. The probe records the working shape.
+        let realtime_shape = match self.probe_realtime(options) {
+            Ok(shape) => Some(shape),
             Err(error) => {
                 warnings.push(format!("realtime probe failed: {error:?}"));
-                false
+                None
             }
         };
-        ProviderCapabilityReport::from_probe_results(
+        EndpointCapabilityReport::from_probe_results(
             batch,
             sse_supported,
-            realtime_supported,
+            realtime_shape,
             warnings,
         )
     }
 
-    /// Bounded realtime probe: open a WS session, append audio, commit, and
-    /// reject only when the realtime endpoint/model explicitly fails. The
-    /// capability scan verifies transport/protocol acceptance; the stricter
-    /// committed+completed transcript correlation lives in the realtime smoke
-    /// test because silence or tone probe audio may not produce transcript text.
-    fn probe_realtime(&self, options: &RecognitionOptions) -> Result<bool, StableErrorCode> {
+    /// Corrected realtime probe: stream a short **paused** clip, try candidate
+    /// session shapes (continuous-no-VAD and server-VAD), and accept realtime
+    /// only when transcript **deltas arrive during the clip** — recording which
+    /// profile shape streamed. Mere WebSocket session acceptance does NOT count.
+    fn probe_realtime(&self, options: &RecognitionOptions) -> Result<RealtimeShape, StableErrorCode> {
         let realtime_model = self.config.model(options)?;
         let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
             options,
@@ -494,7 +748,7 @@ impl OpenAiCompatibleEngine {
         {
             for shape in REALTIME_SESSION_SHAPES {
                 match self.probe_realtime_candidate(&realtime_options, &url, shape) {
-                    Ok(true) => return Ok(true),
+                    Ok(true) => return Ok(shape.profile_shape()),
                     Ok(false) => {}
                     Err(error) => last_error = Some(error),
                 }
@@ -510,43 +764,69 @@ impl OpenAiCompatibleEngine {
         shape: RealtimeSessionShape,
     ) -> Result<bool, StableErrorCode> {
         let mut session = self.open_realtime_session_at_url(realtime_options, url, shape)?;
-        for index in 0..3u64 {
+        // Stream a short paused clip (tone · silence · tone). Deltas arriving
+        // *before* the manual commit prove the model streams live during speech.
+        let clip = realtime_paused_probe_clip();
+        let mut streamed_during_clip = false;
+        for (index, chunk) in clip.into_iter().enumerate() {
             if let Err(error) = session.append_audio(nyvox_core::engine::RealtimeAudioFrame {
-                pcm_i16: realtime_probe_samples(2_400),
+                pcm_i16: chunk,
                 format: nyvox_core::audio::CapturedAudioFormat {
                     sample_rate_hz: 24_000,
                     channels: 1,
                 },
-                capture_time: Duration::from_millis((index + 1) * 100),
+                capture_time: Duration::from_millis((index as u64 + 1) * 100),
             }) {
                 let _ = session.close();
                 return Err(error);
+            }
+            // Drain any events that arrived while still appending the clip.
+            loop {
+                match session.poll_event(Duration::from_millis(120)) {
+                    Ok(Some(RealtimeTranscriptEvent::Delta { .. })) => {
+                        streamed_during_clip = true;
+                    }
+                    Ok(Some(RealtimeTranscriptEvent::Closed)) => {
+                        let _ = session.close();
+                        return Err(StableErrorCode::RealtimeUnavailable);
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(error) => {
+                        let _ = session.close();
+                        return Err(error);
+                    }
+                }
             }
         }
         if let Err(error) = session.commit() {
             let _ = session.close();
             return Err(error);
         }
-
-        for _ in 0..8 {
-            match session.poll_event(Duration::from_millis(750)) {
-                Ok(Some(RealtimeTranscriptEvent::Ready { .. }))
-                | Ok(Some(RealtimeTranscriptEvent::Committed { .. }))
-                | Ok(Some(RealtimeTranscriptEvent::Delta { .. }))
-                | Ok(Some(RealtimeTranscriptEvent::Completed { .. })) => {}
-                Ok(Some(RealtimeTranscriptEvent::Closed)) => {
-                    let _ = session.close();
-                    return Err(StableErrorCode::RealtimeUnavailable);
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    let _ = session.close();
-                    return Err(error);
+        // Server-VAD models only segment (and stream) at pauses, so allow deltas
+        // to arrive shortly after the trailing commit for that shape too.
+        if !streamed_during_clip {
+            for _ in 0..8 {
+                match session.poll_event(Duration::from_millis(750)) {
+                    Ok(Some(RealtimeTranscriptEvent::Delta { .. })) => {
+                        streamed_during_clip = true;
+                        break;
+                    }
+                    Ok(Some(RealtimeTranscriptEvent::Closed)) => {
+                        let _ = session.close();
+                        return Err(StableErrorCode::RealtimeUnavailable);
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(error) => {
+                        let _ = session.close();
+                        return Err(error);
+                    }
                 }
             }
         }
         let _ = session.close();
-        Ok(true)
+        Ok(streamed_during_clip)
     }
 
     fn send_raw_transcription_request(
@@ -856,6 +1136,23 @@ fn realtime_probe_samples(len: usize) -> Vec<i16> {
         .collect()
 }
 
+/// A short paused probe clip: tone · silence · tone, in 100 ms frames at 24 kHz.
+/// Continuous-streaming models emit deltas during the tones; server-VAD models
+/// segment at the silence. Used by the corrected realtime probe to require
+/// during-speech streaming rather than mere session acceptance.
+fn realtime_paused_probe_clip() -> Vec<Vec<i16>> {
+    let tone = realtime_probe_samples(2_400);
+    let silence = vec![0_i16; 2_400];
+    vec![
+        tone.clone(),
+        tone.clone(),
+        silence.clone(),
+        silence,
+        tone.clone(),
+        tone,
+    ]
+}
+
 #[derive(Debug)]
 struct RawTranscriptionHttpResponse {
     status: StatusCode,
@@ -975,12 +1272,19 @@ impl RealtimeRecognitionEngine for OpenAiCompatibleEngine {
         if options.realtime_model.trim().is_empty() {
             return Err(StableErrorCode::ConfigurationMissing);
         }
+        // When the profile pinned a shape, open the session with it directly
+        // instead of trying all shapes every session. Try-all remains as the
+        // unknown-shape (probe) fallback.
+        let shapes: &[RealtimeSessionShape] = match options.realtime_shape {
+            RealtimeShape::None => &REALTIME_SESSION_SHAPES,
+            shape => &[RealtimeSessionShape::for_profile_shape(shape)],
+        };
         let mut last_error = None;
         for url in self
             .config
             .realtime_url_candidates(&options.realtime_model)?
         {
-            for shape in REALTIME_SESSION_SHAPES {
+            for &shape in shapes {
                 match self.open_realtime_session_at_url(options, &url, shape) {
                     Ok(session) => return Ok(Box::new(session)),
                     Err(error) => last_error = Some(error),
@@ -1526,6 +1830,17 @@ impl UploadAudioEncoder for WavPcm16UploadEncoder {
 struct OpenAiTranscriptionResponse {
     text: Option<String>,
     model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiModelsResponse {
+    #[serde(default)]
+    data: Vec<OpenAiModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiModelEntry {
+    id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2408,10 +2723,14 @@ mod tests {
     #[test]
     fn capability_probe_reports_sanitized_configuration_failure_without_audio_storage() {
         let engine = OpenAiCompatibleEngine::default();
+        // An unknown model id forces the behavioral probe path, which fails on the
+        // missing credential before any audio is stored.
+        let mut options = options();
+        options.model = Some("unknown-provider-model".to_owned());
 
-        let report = engine.probe_capabilities(&options());
+        let report = engine.probe_capabilities(&options);
 
-        assert_eq!(report.classification, None);
+        assert!(!report.resolved);
         assert_eq!(report.error, Some(StableErrorCode::CredentialMissing));
         assert_eq!(report.upload_metadata, None);
         assert!(!report.batch_supported);
@@ -2420,38 +2739,140 @@ mod tests {
     }
 
     #[test]
-    fn capability_report_accepts_realtime_when_batch_model_fails() {
-        let report = ProviderCapabilityReport::from_probe_results(
-            Err(StableErrorCode::ProviderIncompatible),
-            false,
-            true,
-            vec!["batch probe failed: ProviderIncompatible".to_owned()],
-        );
+    fn known_model_resolves_from_catalog_without_probe() {
+        // The default engine has no credential, so any network probe would fail.
+        // A catalog id must resolve with zero probe instead.
+        let engine = OpenAiCompatibleEngine::default();
+        let report = engine.resolve_capabilities(&options());
 
-        assert_eq!(
-            report.classification,
-            Some(ProviderCapabilityClassification::Realtime)
-        );
+        assert!(report.resolved);
+        assert!(report.from_catalog);
+        assert!(report.batch_supported);
+        assert!(report.sse_supported);
+        assert!(report.realtime_supported);
+        assert_eq!(report.realtime_shape, RealtimeShape::ServerVad);
+        assert!(report.has_batch_fallback);
+        assert!(report.error.is_none());
+    }
+
+    #[test]
+    fn realtime_only_catalog_model_records_no_batch_fallback() {
+        let entry = catalog_lookup("gpt-realtime-whisper").expect("catalog entry");
+        let report = entry.to_report();
+
         assert!(!report.batch_supported);
         assert!(!report.sse_supported);
         assert!(report.realtime_supported);
+        assert_eq!(report.realtime_shape, RealtimeShape::Continuous);
+        assert!(!report.has_batch_fallback);
+        assert_eq!(report.capability_label(), "realtime-only");
+    }
+
+    #[test]
+    fn whisper_catalog_model_is_no_sse_with_server_vad() {
+        let entry = catalog_lookup("whisper-1").expect("catalog entry");
+        let report = entry.to_report();
+
+        assert!(report.batch_supported);
+        assert!(!report.sse_supported);
+        assert!(report.realtime_supported);
+        assert_eq!(report.realtime_shape, RealtimeShape::ServerVad);
+        assert_eq!(report.capability_label(), "realtime");
+    }
+
+    #[test]
+    fn recommended_default_catalog_model_is_mini_transcribe() {
+        let recommended: Vec<&str> = BUILTIN_CATALOG
+            .iter()
+            .filter(|entry| entry.recommended_default)
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(recommended, vec!["gpt-4o-mini-transcribe"]);
+    }
+
+    #[test]
+    fn probe_report_accepts_realtime_when_batch_model_404s() {
+        let report = EndpointCapabilityReport::from_probe_results(
+            Err(StableErrorCode::ProviderIncompatible),
+            false,
+            Some(RealtimeShape::Continuous),
+            vec!["batch endpoint returned 404 (realtime-only model)".to_owned()],
+        );
+
+        assert!(report.resolved);
+        assert!(!report.batch_supported);
+        assert!(!report.sse_supported);
+        assert!(report.realtime_supported);
+        assert_eq!(report.realtime_shape, RealtimeShape::Continuous);
+        // Realtime-only with no in-model batch path → no batch fallback.
+        assert!(!report.has_batch_fallback);
         assert_eq!(report.error, None);
         assert_eq!(report.warnings.len(), 1);
     }
 
     #[test]
-    fn capability_report_returns_batch_error_only_when_no_probe_passes() {
-        let report = ProviderCapabilityReport::from_probe_results(
+    fn probe_report_returns_batch_error_only_when_no_path_passes() {
+        let report = EndpointCapabilityReport::from_probe_results(
             Err(StableErrorCode::ProviderIncompatible),
             false,
-            false,
+            None,
             Vec::new(),
         );
 
-        assert_eq!(report.classification, None);
+        assert!(!report.resolved);
         assert_eq!(report.error, Some(StableErrorCode::ProviderIncompatible));
         assert!(!report.batch_supported);
         assert!(!report.realtime_supported);
+        assert_eq!(report.capability_label(), "unknown");
+    }
+
+    #[test]
+    fn probe_classifies_silently_ignored_stream_as_no_sse() {
+        // whisper-1 behaviour: stream=true returns HTTP 200 with a plain JSON
+        // body (not text/event-stream). The /v1/models call (first) returns the
+        // model, the batch call (second) succeeds, and the stream call (third)
+        // returns plain json → no SSE; realtime probe is left to fail (no WS).
+        let server = MockHttpServer::spawn(vec![
+            json_response(r#"{"text":"hi","model":"whisper-1"}"#),
+            json_response(r#"{"text":"hi","model":"whisper-1"}"#),
+        ]);
+        let engine = OpenAiCompatibleEngine::new(OpenAiCompatibleConfig {
+            base_url: server.base_url.clone(),
+            api_key: Some("test-key".to_owned()),
+            model: "unknown-whisper-clone".to_owned(),
+            ..OpenAiCompatibleConfig::default()
+        })
+        .unwrap();
+
+        let report = engine.probe_capabilities(&options());
+
+        assert!(report.batch_supported);
+        assert!(!report.sse_supported, "silently-ignored stream is not SSE");
+        // No realtime WS server in this mock → realtime unsupported, but the
+        // batch path keeps the report resolved.
+        assert!(report.resolved);
+        server.join();
+    }
+
+    #[test]
+    fn discover_models_intersects_with_catalog() {
+        let server = MockHttpServer::spawn(vec![json_response(
+            r#"{"object":"list","data":[{"id":"gpt-4o-mini-transcribe"},{"id":"some-other-model"},{"id":""}]}"#,
+        )]);
+        let engine = OpenAiCompatibleEngine::new(OpenAiCompatibleConfig {
+            base_url: server.base_url.clone(),
+            api_key: Some("test-key".to_owned()),
+            ..OpenAiCompatibleConfig::default()
+        })
+        .unwrap();
+
+        let ids = engine.discover_models().unwrap();
+        assert_eq!(ids, vec!["gpt-4o-mini-transcribe", "some-other-model"]);
+        assert!(catalog_lookup("gpt-4o-mini-transcribe").is_some());
+        assert!(catalog_lookup("some-other-model").is_none());
+        let request = &server.requests()[0];
+        assert!(request.starts_with("GET /v1/models HTTP/1.1"));
+        server.join();
     }
 
     #[test]

@@ -7,8 +7,15 @@ use crate::types::{LanguagePreference, StableErrorCode};
 
 const DEFAULT_ENDPOINT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
+/// Fast, cheap catalog transcription model used to recover realtime-only
+/// primaries (e.g. `gpt-realtime-whisper`) over the batch path.
+pub const DEFAULT_FALLBACK_MODEL: &str = "gpt-4o-mini-transcribe";
 const DEFAULT_HOTKEY: &str = "CmdOrCtrl+Shift+Space";
 const ENV_API_KEY: &str = "NYVOX_API_KEY";
+/// Seeded recognition prompt. `language=zh` returns Simplified across the OpenAI
+/// transcription models, so the default prompt steers Traditional output. Empty
+/// (after the user clears it) sends no prompt.
+pub const DEFAULT_TRADITIONAL_CHINESE_PROMPT: &str = "請以繁體中文輸出。";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoiceInputSettings {
@@ -16,8 +23,18 @@ pub struct VoiceInputSettings {
     pub hotkey: String,
     pub language: LanguagePreference,
     pub endpoint_base_url: String,
+    /// Primary recognition model (realtime when the profile proves it; otherwise
+    /// the batch/SSE model). Chosen from the catalog/discovery dropdown.
     pub model: String,
-    pub backend: RecognitionBackendSelection,
+    /// Separate batch-fallback model used when the primary model has no batch
+    /// path so a dropped realtime session can still recover.
+    pub fallback_model: String,
+    /// Whether the endpoint is the default OpenAI endpoint or a user-set custom
+    /// one. v1 has no provider catalog; this is a lightweight escape hatch.
+    pub custom_endpoint: bool,
+    /// Experience preference: robust batch+SSE (default) vs realtime. Only acted
+    /// on when the profile proves more than one path.
+    pub path_preference: PathPreference,
     pub partial_transcripts: bool,
     pub output_mode: OutputMode,
     pub onboarding_complete: bool,
@@ -25,62 +42,165 @@ pub struct VoiceInputSettings {
     pub remote_disclosure_acknowledged: bool,
     pub capture_limits: CaptureLimitSettings,
     /// Free-text recognition prompt sent to the provider. Language guidance is
-    /// expressed here (seeded via the UI placeholder); empty sends no prompt.
+    /// expressed here (seeded with a Traditional-Chinese hint); empty sends no
+    /// prompt.
     pub prompt: String,
     /// Reveals advanced diagnostics / implementation-detail UI when true.
     pub developer_mode: bool,
-    /// Last capability scan result and the endpoint/model it was measured against.
-    /// Used to pick the recognition path without re-probing every session.
-    pub detected_capability: DetectedCapability,
-    pub capability_endpoint: String,
-    pub capability_model: String,
+    /// Resolved endpoint profile (supported paths + realtime session shape +
+    /// batch-fallback availability) and the endpoint/model it was measured
+    /// against. Used to pick the recognition path without re-resolving every
+    /// session.
+    pub profile: EndpointProfile,
 }
 
 impl VoiceInputSettings {
-    /// The capability to act on for the *current* endpoint/model: the persisted
-    /// value if it was measured against them, otherwise `Unknown` (stale).
-    pub fn fresh_capability(&self) -> DetectedCapability {
-        if self.capability_endpoint == self.endpoint_base_url && self.capability_model == self.model
-        {
-            self.detected_capability
+    /// The profile to act on for the *current* endpoint/model: the persisted
+    /// value if it was measured against them, otherwise a stale/unknown profile.
+    pub fn fresh_profile(&self) -> EndpointProfile {
+        if self.profile_is_fresh() {
+            self.profile.clone()
         } else {
-            DetectedCapability::Unknown
+            EndpointProfile::unknown()
         }
+    }
+
+    /// True when the persisted profile was measured against the current
+    /// endpoint and model (and is therefore safe to drive a session with).
+    pub fn profile_is_fresh(&self) -> bool {
+        self.profile.is_known()
+            && self.profile.measured_endpoint == self.endpoint_base_url
+            && self.profile.measured_model == self.model
     }
 }
 
-/// Persisted recognition-capability verdict from the unified endpoint scan.
+/// The realtime session shape that actually streams transcript deltas for a
+/// model. `continuous` = manual commit / `turn_detection=null` (token-by-token);
+/// `server-vad` = `turn_detection=server_vad` (segments at pauses).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum DetectedCapability {
+pub enum RealtimeShape {
     #[default]
-    Unknown,
-    BatchOnly,
-    BatchSse,
-    Realtime,
+    None,
+    Continuous,
+    ServerVad,
 }
 
-impl DetectedCapability {
+impl RealtimeShape {
     pub fn as_str(&self) -> &'static str {
         match self {
-            DetectedCapability::Unknown => "unknown",
-            DetectedCapability::BatchOnly => "batch-only",
-            DetectedCapability::BatchSse => "batch+sse",
-            DetectedCapability::Realtime => "realtime",
+            RealtimeShape::None => "none",
+            RealtimeShape::Continuous => "continuous",
+            RealtimeShape::ServerVad => "server-vad",
         }
     }
 
     pub fn from_str_lenient(value: &str) -> Self {
         match value {
-            "batch-only" => DetectedCapability::BatchOnly,
-            "batch+sse" => DetectedCapability::BatchSse,
-            "realtime" => DetectedCapability::Realtime,
-            _ => DetectedCapability::Unknown,
+            "continuous" => RealtimeShape::Continuous,
+            "server-vad" => RealtimeShape::ServerVad,
+            _ => RealtimeShape::None,
+        }
+    }
+}
+
+/// Experience-framed recognition path preference. `Robust` → batch+SSE (default,
+/// one clean final, fast, has a fallback). `Realtime` → realtime streaming.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum PathPreference {
+    #[default]
+    Robust,
+    Realtime,
+}
+
+impl PathPreference {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PathPreference::Robust => "robust",
+            PathPreference::Realtime => "realtime",
         }
     }
 
-    /// True when the realtime streaming path should be used for dictation.
-    pub fn prefers_realtime(&self) -> bool {
-        matches!(self, DetectedCapability::Realtime)
+    pub fn from_str_lenient(value: &str) -> Self {
+        match value {
+            "realtime" => PathPreference::Realtime,
+            _ => PathPreference::Robust,
+        }
+    }
+}
+
+/// Persisted resolved endpoint profile: the supported recognition paths, the
+/// working realtime session shape, whether a batch fallback path exists, and the
+/// endpoint/model it was measured against (the staleness key). Replaces the old
+/// 4-value `DetectedCapability` enum, which could not express realtime-only
+/// (no-batch) models nor the session shape needed to open them.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct EndpointProfile {
+    /// False until a resolution (catalog lookup or behavioral probe) has set it.
+    pub resolved: bool,
+    pub batch_supported: bool,
+    pub sse_supported: bool,
+    pub realtime_supported: bool,
+    pub realtime_shape: RealtimeShape,
+    pub has_batch_fallback: bool,
+    pub measured_endpoint: String,
+    pub measured_model: String,
+}
+
+impl EndpointProfile {
+    /// An unresolved/unknown profile. The runtime treats this as "re-resolve
+    /// before driving a session".
+    pub fn unknown() -> Self {
+        Self::default()
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.resolved
+    }
+
+    /// How many usable recognition paths the profile proves. batch+SSE counts as
+    /// one robust path; realtime counts as the other. Used to decide whether to
+    /// offer the path-preference control.
+    pub fn proven_path_count(&self) -> usize {
+        let robust = self.batch_supported;
+        let realtime = self.realtime_supported;
+        usize::from(robust) + usize::from(realtime)
+    }
+
+    /// True only when both the robust (batch/SSE) and realtime paths are proven,
+    /// i.e. the user has a meaningful choice to make.
+    pub fn offers_path_choice(&self) -> bool {
+        self.batch_supported && self.realtime_supported
+    }
+
+    /// True when the realtime path should be driven for this profile under the
+    /// given preference. Realtime is used when proven and either preferred or the
+    /// only proven path; the robust batch path is the default otherwise.
+    pub fn prefers_realtime(&self, preference: PathPreference) -> bool {
+        if !self.realtime_supported {
+            return false;
+        }
+        if !self.batch_supported {
+            // Realtime-only model: realtime is the only path.
+            return true;
+        }
+        matches!(preference, PathPreference::Realtime)
+    }
+
+    /// Plain capability label for diagnostics / dev display. Not user-facing copy.
+    pub fn capability_label(&self) -> &'static str {
+        if !self.resolved {
+            "unknown"
+        } else if self.realtime_supported && !self.batch_supported {
+            "realtime-only"
+        } else if self.realtime_supported {
+            "realtime"
+        } else if self.sse_supported {
+            "batch+sse"
+        } else if self.batch_supported {
+            "batch-only"
+        } else {
+            "unknown"
+        }
     }
 }
 
@@ -103,6 +223,11 @@ impl VoiceInputSettings {
         if settings.model.trim().is_empty() {
             issues.push(SettingsValidationIssue::InvalidModel);
             settings.model = defaults.model;
+        }
+
+        if settings.fallback_model.trim().is_empty() {
+            issues.push(SettingsValidationIssue::InvalidFallbackModel);
+            settings.fallback_model = defaults.fallback_model;
         }
 
         if settings.capture_limits.min_recording > settings.capture_limits.max_recording
@@ -129,18 +254,18 @@ impl Default for VoiceInputSettings {
             language: LanguagePreference::MixedTraditionalChineseEnglish,
             endpoint_base_url: DEFAULT_ENDPOINT_BASE_URL.to_owned(),
             model: DEFAULT_MODEL.to_owned(),
-            backend: RecognitionBackendSelection::OpenAiCompatible,
+            fallback_model: DEFAULT_FALLBACK_MODEL.to_owned(),
+            custom_endpoint: false,
+            path_preference: PathPreference::Robust,
             partial_transcripts: true,
             output_mode: OutputMode::AutoInsert,
             onboarding_complete: false,
             onboarding_dismissed: false,
             remote_disclosure_acknowledged: false,
             capture_limits: CaptureLimitSettings::default(),
-            prompt: String::new(),
+            prompt: DEFAULT_TRADITIONAL_CHINESE_PROMPT.to_owned(),
             developer_mode: false,
-            detected_capability: DetectedCapability::Unknown,
-            capability_endpoint: String::new(),
-            capability_model: String::new(),
+            profile: EndpointProfile::unknown(),
         }
     }
 }
@@ -170,12 +295,6 @@ pub enum ActivationMode {
     Toggle,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RecognitionBackendSelection {
-    OpenAiCompatible,
-    LocalFuture,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsValidationResult {
     pub settings: VoiceInputSettings,
@@ -187,6 +306,7 @@ pub enum SettingsValidationIssue {
     InvalidHotkey,
     InvalidEndpointBaseUrl,
     InvalidModel,
+    InvalidFallbackModel,
     InvalidCaptureLimits,
     UnsupportedOutputMode,
 }
@@ -231,7 +351,9 @@ struct SettingsFile {
     language: String,
     endpoint_base_url: String,
     model: String,
-    backend: String,
+    fallback_model: String,
+    custom_endpoint: bool,
+    path_preference: String,
     partial_transcripts: bool,
     output_mode: String,
     onboarding_complete: bool,
@@ -243,9 +365,14 @@ struct SettingsFile {
     post_roll_ms: u64,
     prompt: String,
     developer_mode: bool,
-    detected_capability: String,
-    capability_endpoint: String,
-    capability_model: String,
+    profile_resolved: bool,
+    profile_batch_supported: bool,
+    profile_sse_supported: bool,
+    profile_realtime_supported: bool,
+    profile_realtime_shape: String,
+    profile_has_batch_fallback: bool,
+    profile_measured_endpoint: String,
+    profile_measured_model: String,
 }
 
 impl SettingsFile {
@@ -256,7 +383,9 @@ impl SettingsFile {
             language: parse_language(&self.language),
             endpoint_base_url: self.endpoint_base_url,
             model: self.model,
-            backend: parse_backend(&self.backend),
+            fallback_model: self.fallback_model,
+            custom_endpoint: self.custom_endpoint,
+            path_preference: PathPreference::from_str_lenient(&self.path_preference),
             partial_transcripts: self.partial_transcripts,
             output_mode: parse_output_mode(&self.output_mode),
             onboarding_complete: self.onboarding_complete,
@@ -270,9 +399,16 @@ impl SettingsFile {
             },
             prompt: self.prompt,
             developer_mode: self.developer_mode,
-            detected_capability: DetectedCapability::from_str_lenient(&self.detected_capability),
-            capability_endpoint: self.capability_endpoint,
-            capability_model: self.capability_model,
+            profile: EndpointProfile {
+                resolved: self.profile_resolved,
+                batch_supported: self.profile_batch_supported,
+                sse_supported: self.profile_sse_supported,
+                realtime_supported: self.profile_realtime_supported,
+                realtime_shape: RealtimeShape::from_str_lenient(&self.profile_realtime_shape),
+                has_batch_fallback: self.profile_has_batch_fallback,
+                measured_endpoint: self.profile_measured_endpoint,
+                measured_model: self.profile_measured_model,
+            },
         }
     }
 
@@ -285,7 +421,9 @@ impl SettingsFile {
                 "  \"language\": \"{}\",\n",
                 "  \"endpoint_base_url\": \"{}\",\n",
                 "  \"model\": \"{}\",\n",
-                "  \"backend\": \"{}\",\n",
+                "  \"fallback_model\": \"{}\",\n",
+                "  \"custom_endpoint\": {},\n",
+                "  \"path_preference\": \"{}\",\n",
                 "  \"partial_transcripts\": {},\n",
                 "  \"output_mode\": \"{}\",\n",
                 "  \"onboarding_complete\": {},\n",
@@ -297,9 +435,14 @@ impl SettingsFile {
                 "  \"post_roll_ms\": {},\n",
                 "  \"prompt\": \"{}\",\n",
                 "  \"developer_mode\": {},\n",
-                "  \"detected_capability\": \"{}\",\n",
-                "  \"capability_endpoint\": \"{}\",\n",
-                "  \"capability_model\": \"{}\"\n",
+                "  \"profile_resolved\": {},\n",
+                "  \"profile_batch_supported\": {},\n",
+                "  \"profile_sse_supported\": {},\n",
+                "  \"profile_realtime_supported\": {},\n",
+                "  \"profile_realtime_shape\": \"{}\",\n",
+                "  \"profile_has_batch_fallback\": {},\n",
+                "  \"profile_measured_endpoint\": \"{}\",\n",
+                "  \"profile_measured_model\": \"{}\"\n",
                 "}}\n"
             ),
             escape_json(&self.activation_mode),
@@ -307,7 +450,9 @@ impl SettingsFile {
             escape_json(&self.language),
             escape_json(&self.endpoint_base_url),
             escape_json(&self.model),
-            escape_json(&self.backend),
+            escape_json(&self.fallback_model),
+            self.custom_endpoint,
+            escape_json(&self.path_preference),
             self.partial_transcripts,
             escape_json(&self.output_mode),
             self.onboarding_complete,
@@ -319,9 +464,14 @@ impl SettingsFile {
             self.post_roll_ms,
             escape_json(&self.prompt),
             self.developer_mode,
-            escape_json(&self.detected_capability),
-            escape_json(&self.capability_endpoint),
-            escape_json(&self.capability_model),
+            self.profile_resolved,
+            self.profile_batch_supported,
+            self.profile_sse_supported,
+            self.profile_realtime_supported,
+            escape_json(&self.profile_realtime_shape),
+            self.profile_has_batch_fallback,
+            escape_json(&self.profile_measured_endpoint),
+            escape_json(&self.profile_measured_model),
         )
     }
 
@@ -332,7 +482,6 @@ impl SettingsFile {
             language: json_string(input, "language")?,
             endpoint_base_url: json_string(input, "endpoint_base_url")?,
             model: json_string(input, "model")?,
-            backend: json_string(input, "backend")?,
             partial_transcripts: json_bool(input, "partial_transcripts")?,
             output_mode: json_string(input, "output_mode")?,
             onboarding_complete: json_bool(input, "onboarding_complete")?,
@@ -343,12 +492,29 @@ impl SettingsFile {
             pre_roll_ms: json_u64(input, "pre_roll_ms")?,
             post_roll_ms: json_u64(input, "post_roll_ms")?,
             // New fields default for backward compatibility with older settings.json.
-            prompt: json_string(input, "prompt").unwrap_or_default(),
+            // An older file without a saved prompt is seeded with the TC hint.
+            fallback_model: json_string(input, "fallback_model")
+                .unwrap_or_else(|| DEFAULT_FALLBACK_MODEL.to_owned()),
+            custom_endpoint: json_bool(input, "custom_endpoint").unwrap_or(false),
+            path_preference: json_string(input, "path_preference")
+                .unwrap_or_else(|| "robust".to_owned()),
+            prompt: json_string(input, "prompt")
+                .unwrap_or_else(|| DEFAULT_TRADITIONAL_CHINESE_PROMPT.to_owned()),
             developer_mode: json_bool(input, "developer_mode").unwrap_or(false),
-            detected_capability: json_string(input, "detected_capability")
-                .unwrap_or_else(|| "unknown".to_owned()),
-            capability_endpoint: json_string(input, "capability_endpoint").unwrap_or_default(),
-            capability_model: json_string(input, "capability_model").unwrap_or_default(),
+            // Older files have no profile fields → stale/unknown, re-resolved on
+            // next connect.
+            profile_resolved: json_bool(input, "profile_resolved").unwrap_or(false),
+            profile_batch_supported: json_bool(input, "profile_batch_supported").unwrap_or(false),
+            profile_sse_supported: json_bool(input, "profile_sse_supported").unwrap_or(false),
+            profile_realtime_supported: json_bool(input, "profile_realtime_supported")
+                .unwrap_or(false),
+            profile_realtime_shape: json_string(input, "profile_realtime_shape")
+                .unwrap_or_else(|| "none".to_owned()),
+            profile_has_batch_fallback: json_bool(input, "profile_has_batch_fallback")
+                .unwrap_or(false),
+            profile_measured_endpoint: json_string(input, "profile_measured_endpoint")
+                .unwrap_or_default(),
+            profile_measured_model: json_string(input, "profile_measured_model").unwrap_or_default(),
         })
     }
 }
@@ -371,11 +537,9 @@ impl From<&VoiceInputSettings> for SettingsFile {
             .to_owned(),
             endpoint_base_url: settings.endpoint_base_url.clone(),
             model: settings.model.clone(),
-            backend: match settings.backend {
-                RecognitionBackendSelection::OpenAiCompatible => "openai-compatible",
-                RecognitionBackendSelection::LocalFuture => "local-future",
-            }
-            .to_owned(),
+            fallback_model: settings.fallback_model.clone(),
+            custom_endpoint: settings.custom_endpoint,
+            path_preference: settings.path_preference.as_str().to_owned(),
             partial_transcripts: settings.partial_transcripts,
             output_mode: match settings.output_mode {
                 OutputMode::AutoInsert => "auto-insert",
@@ -392,9 +556,14 @@ impl From<&VoiceInputSettings> for SettingsFile {
             post_roll_ms: settings.capture_limits.post_roll.as_millis() as u64,
             prompt: settings.prompt.clone(),
             developer_mode: settings.developer_mode,
-            detected_capability: settings.detected_capability.as_str().to_owned(),
-            capability_endpoint: settings.capability_endpoint.clone(),
-            capability_model: settings.capability_model.clone(),
+            profile_resolved: settings.profile.resolved,
+            profile_batch_supported: settings.profile.batch_supported,
+            profile_sse_supported: settings.profile.sse_supported,
+            profile_realtime_supported: settings.profile.realtime_supported,
+            profile_realtime_shape: settings.profile.realtime_shape.as_str().to_owned(),
+            profile_has_batch_fallback: settings.profile.has_batch_fallback,
+            profile_measured_endpoint: settings.profile.measured_endpoint.clone(),
+            profile_measured_model: settings.profile.measured_model.clone(),
         }
     }
 }
@@ -460,13 +629,6 @@ fn parse_language(value: &str) -> LanguagePreference {
         "en" => LanguagePreference::English,
         "auto" => LanguagePreference::Auto,
         _ => LanguagePreference::MixedTraditionalChineseEnglish,
-    }
-}
-
-fn parse_backend(value: &str) -> RecognitionBackendSelection {
-    match value {
-        "local-future" => RecognitionBackendSelection::LocalFuture,
-        _ => RecognitionBackendSelection::OpenAiCompatible,
     }
 }
 
@@ -552,8 +714,14 @@ mod tests {
         assert_eq!(settings.activation_mode, ActivationMode::PushToTalk);
         assert_eq!(settings.endpoint_base_url, DEFAULT_ENDPOINT_BASE_URL);
         assert_eq!(settings.model, DEFAULT_MODEL);
+        assert_eq!(settings.fallback_model, DEFAULT_FALLBACK_MODEL);
+        assert!(!settings.custom_endpoint);
+        assert_eq!(settings.path_preference, PathPreference::Robust);
         assert!(settings.partial_transcripts);
         assert_eq!(settings.output_mode, OutputMode::AutoInsert);
+        // Recognition prompt is seeded with a Traditional-Chinese hint.
+        assert_eq!(settings.prompt, DEFAULT_TRADITIONAL_CHINESE_PROMPT);
+        assert!(!settings.profile.is_known());
     }
 
     #[test]
@@ -613,36 +781,89 @@ mod tests {
     }
 
     #[test]
-    fn detected_capability_string_roundtrip() {
-        for cap in [
-            DetectedCapability::Unknown,
-            DetectedCapability::BatchOnly,
-            DetectedCapability::BatchSse,
-            DetectedCapability::Realtime,
+    fn realtime_shape_string_roundtrip() {
+        for shape in [
+            RealtimeShape::None,
+            RealtimeShape::Continuous,
+            RealtimeShape::ServerVad,
         ] {
-            assert_eq!(DetectedCapability::from_str_lenient(cap.as_str()), cap);
+            assert_eq!(RealtimeShape::from_str_lenient(shape.as_str()), shape);
         }
-        assert_eq!(
-            DetectedCapability::from_str_lenient("bogus"),
-            DetectedCapability::Unknown
-        );
-        assert!(DetectedCapability::Realtime.prefers_realtime());
-        assert!(!DetectedCapability::BatchSse.prefers_realtime());
+        assert_eq!(RealtimeShape::from_str_lenient("bogus"), RealtimeShape::None);
     }
 
     #[test]
-    fn fresh_capability_is_stale_when_config_changes() {
+    fn path_preference_string_roundtrip() {
+        for pref in [PathPreference::Robust, PathPreference::Realtime] {
+            assert_eq!(PathPreference::from_str_lenient(pref.as_str()), pref);
+        }
+        assert_eq!(
+            PathPreference::from_str_lenient("bogus"),
+            PathPreference::Robust
+        );
+    }
+
+    #[test]
+    fn profile_path_selection_and_choice_visibility() {
+        // Batch+SSE+realtime proven → both paths, choice offered, default robust.
+        let both = EndpointProfile {
+            resolved: true,
+            batch_supported: true,
+            sse_supported: true,
+            realtime_supported: true,
+            realtime_shape: RealtimeShape::ServerVad,
+            has_batch_fallback: true,
+            ..EndpointProfile::default()
+        };
+        assert_eq!(both.proven_path_count(), 2);
+        assert!(both.offers_path_choice());
+        assert!(!both.prefers_realtime(PathPreference::Robust));
+        assert!(both.prefers_realtime(PathPreference::Realtime));
+
+        // Batch-only → one path, no choice, never realtime.
+        let batch_only = EndpointProfile {
+            resolved: true,
+            batch_supported: true,
+            ..EndpointProfile::default()
+        };
+        assert_eq!(batch_only.proven_path_count(), 1);
+        assert!(!batch_only.offers_path_choice());
+        assert!(!batch_only.prefers_realtime(PathPreference::Realtime));
+
+        // Realtime-only → one path, no choice, always realtime, no batch fallback.
+        let realtime_only = EndpointProfile {
+            resolved: true,
+            realtime_supported: true,
+            realtime_shape: RealtimeShape::Continuous,
+            has_batch_fallback: false,
+            ..EndpointProfile::default()
+        };
+        assert_eq!(realtime_only.proven_path_count(), 1);
+        assert!(!realtime_only.offers_path_choice());
+        assert!(realtime_only.prefers_realtime(PathPreference::Robust));
+        assert_eq!(realtime_only.capability_label(), "realtime-only");
+    }
+
+    #[test]
+    fn fresh_profile_is_stale_when_config_changes() {
         let mut settings = VoiceInputSettings {
-            detected_capability: DetectedCapability::Realtime,
+            profile: EndpointProfile {
+                resolved: true,
+                realtime_supported: true,
+                realtime_shape: RealtimeShape::Continuous,
+                ..EndpointProfile::default()
+            },
             ..VoiceInputSettings::default()
         };
-        settings.capability_endpoint = settings.endpoint_base_url.clone();
-        settings.capability_model = settings.model.clone();
+        settings.profile.measured_endpoint = settings.endpoint_base_url.clone();
+        settings.profile.measured_model = settings.model.clone();
         // Measured against the current endpoint/model → fresh.
-        assert_eq!(settings.fresh_capability(), DetectedCapability::Realtime);
-        // Changing the model invalidates the persisted verdict.
+        assert!(settings.profile_is_fresh());
+        assert!(settings.fresh_profile().is_known());
+        // Changing the model invalidates the persisted profile.
         settings.model = "different-model".to_owned();
-        assert_eq!(settings.fresh_capability(), DetectedCapability::Unknown);
+        assert!(!settings.profile_is_fresh());
+        assert!(!settings.fresh_profile().is_known());
     }
 
     #[test]
@@ -653,9 +874,19 @@ mod tests {
         let settings = VoiceInputSettings {
             prompt: "繁體中文".to_owned(),
             developer_mode: true,
-            detected_capability: DetectedCapability::Realtime,
-            capability_endpoint: "https://api.openai.com/v1".to_owned(),
-            capability_model: "gpt-4o-mini-transcribe".to_owned(),
+            fallback_model: "gpt-4o-mini-transcribe".to_owned(),
+            custom_endpoint: true,
+            path_preference: PathPreference::Realtime,
+            profile: EndpointProfile {
+                resolved: true,
+                batch_supported: false,
+                sse_supported: false,
+                realtime_supported: true,
+                realtime_shape: RealtimeShape::Continuous,
+                has_batch_fallback: false,
+                measured_endpoint: "https://api.openai.com/v1".to_owned(),
+                measured_model: "gpt-realtime-whisper".to_owned(),
+            },
             ..VoiceInputSettings::default()
         };
 
@@ -664,15 +895,23 @@ mod tests {
 
         assert_eq!(loaded.prompt, "繁體中文");
         assert!(loaded.developer_mode);
-        assert_eq!(loaded.detected_capability, DetectedCapability::Realtime);
-        assert_eq!(loaded.capability_endpoint, "https://api.openai.com/v1");
-        assert_eq!(loaded.capability_model, "gpt-4o-mini-transcribe");
+        assert!(loaded.custom_endpoint);
+        assert_eq!(loaded.path_preference, PathPreference::Realtime);
+        assert!(loaded.profile.resolved);
+        assert!(loaded.profile.realtime_supported);
+        assert!(!loaded.profile.batch_supported);
+        assert_eq!(loaded.profile.realtime_shape, RealtimeShape::Continuous);
+        assert!(!loaded.profile.has_batch_fallback);
+        assert_eq!(loaded.profile.measured_model, "gpt-realtime-whisper");
 
         let _ = fs::remove_file(temp);
     }
 
     #[test]
-    fn older_settings_with_realtime_model_ignore_removed_field() {
+    fn older_settings_without_new_fields_parse_with_defaults_and_stale_profile() {
+        // A settings file predating this change: no fallback_model, path
+        // preference, profile fields, or prompt. It must parse with safe
+        // defaults and a stale (unresolved) profile.
         let json = r#"{
   "activation_mode": "push-to-talk",
   "hotkey": "CmdOrCtrl+Shift+Space",
@@ -689,12 +928,23 @@ mod tests {
   "min_recording_ms": 300,
   "max_recording_ms": 60000,
   "pre_roll_ms": 200,
-  "post_roll_ms": 300
+  "post_roll_ms": 300,
+  "detected_capability": "realtime",
+  "capability_endpoint": "https://api.openai.com/v1",
+  "capability_model": "gpt-4o-mini-transcribe"
 }"#;
 
         let loaded = SettingsFile::from_json(json).unwrap().into_settings();
 
         assert_eq!(loaded.model, "gpt-4o-mini-transcribe");
+        // Removed single-field roles default safely.
+        assert_eq!(loaded.fallback_model, DEFAULT_FALLBACK_MODEL);
+        assert_eq!(loaded.path_preference, PathPreference::Robust);
+        // No saved prompt → seeded TC hint.
+        assert_eq!(loaded.prompt, DEFAULT_TRADITIONAL_CHINESE_PROMPT);
+        // No profile fields → unresolved/stale, re-resolved on next connect.
+        assert!(!loaded.profile.is_known());
+        assert!(!loaded.profile_is_fresh());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ConnectionTestResult,
+  DiscoverModelsResult,
   RealtimeStreamingTestResult,
   UiDiagnostics,
   UiSettings,
@@ -47,11 +48,26 @@ export function restartApp(): Promise<void> {
 export function saveRecognitionSettings(
   endpointBaseUrl: string,
   model: string,
+  customEndpoint?: boolean,
 ): Promise<UiSettings> {
   return invoke<UiSettings>("save_recognition_settings", {
     endpointBaseUrl,
     model,
+    customEndpoint,
   });
+}
+
+// Persist the experience path preference ("robust" | "realtime"). Only acted on
+// by the runtime when the profile proves more than one path.
+export function savePathPreference(
+  preference: "robust" | "realtime",
+): Promise<UiSettings> {
+  return invoke<UiSettings>("save_path_preference", { preference });
+}
+
+// Persist the batch-fallback model used when the primary model is realtime-only.
+export function saveFallbackModel(model: string): Promise<UiSettings> {
+  return invoke<UiSettings>("save_fallback_model", { model });
 }
 
 export function saveActivationMode(mode: "push-to-talk" | "toggle"): Promise<UiSettings> {
@@ -76,11 +92,18 @@ export function deleteApiKey(): Promise<void> {
   return invoke("delete_api_key");
 }
 
-// Unified capability scan: probes the saved endpoint/model/key for batch / SSE /
-// realtime support and persists the detected capability. Reflects persisted
-// settings, so save first. (Backend command name kept for compatibility.)
-export function scanEndpointCapability(): Promise<ConnectionTestResult> {
-  return invoke<ConnectionTestResult>("test_recognition_connection");
+// One call that doubles as the API-key auth check, reachability check, and
+// model discovery via GET /v1/models. Operates on the saved settings, so persist
+// the key/endpoint first.
+export function discoverModels(): Promise<DiscoverModelsResult> {
+  return invoke<DiscoverModelsResult>("discover_models");
+}
+
+// Resolve the saved endpoint/model's capability (catalog lookup for known ids
+// with zero probe; behavioral probe for unknown ids) and persist the profile.
+// Returns a plain-language result. Reflects persisted settings, so save first.
+export function resolveRecognitionConnection(): Promise<ConnectionTestResult> {
+  return invoke<ConnectionTestResult>("resolve_recognition_connection");
 }
 
 export function testRealtimeStreaming(): Promise<RealtimeStreamingTestResult> {

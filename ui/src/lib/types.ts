@@ -1,11 +1,35 @@
 // Shapes mirror the Rust `UiSettings` / `UiDiagnostics` structs in src-tauri/src/lib.rs.
 
+// Mirror of the persisted endpoint profile: supported paths, the working
+// realtime session shape, batch-fallback availability, and freshness.
+export type UiEndpointProfile = {
+  fresh: boolean;
+  resolved: boolean;
+  batch_supported: boolean;
+  sse_supported: boolean;
+  realtime_supported: boolean;
+  realtime_shape: string; // "none" | "continuous" | "server-vad"
+  has_batch_fallback: boolean;
+  // True only when >1 path is proven (path-preference control is shown).
+  offers_path_choice: boolean;
+  // True when the primary model is realtime-only (fallback-model control shown).
+  realtime_only: boolean;
+  capability_label: string;
+};
+
 export type UiSettings = {
   activation_mode: string;
   hotkey: string;
   endpoint_base_url: string;
   endpoint_host: string;
+  // Primary recognition model.
   model: string;
+  // Batch-fallback model used when the primary model has no batch path.
+  fallback_model: string;
+  // OpenAI(default) vs custom-endpoint toggle.
+  custom_endpoint: boolean;
+  // Experience path preference ("robust" | "realtime").
+  path_preference: string;
   platform: string;
   credential_store_label: string;
   language_profile: string;
@@ -16,9 +40,8 @@ export type UiSettings = {
   raw_audio_retention: string;
   prompt: string;
   developer_mode: boolean;
-  // Capability for the current endpoint/model from the persisted scan,
-  // or "unknown" when never scanned / stale.
-  provider_capability: string;
+  // Resolved endpoint profile for the current endpoint/model.
+  profile: UiEndpointProfile;
 };
 
 export type UiDiagnostics = {
@@ -29,15 +52,45 @@ export type UiDiagnostics = {
   credential_present: boolean;
   credential_source: string;
   provider_capability: string;
+  // True when the profile is stale (config changed since it was measured).
+  profile_stale: boolean;
+  profile: UiEndpointProfile;
+  path_preference: string;
   optimized_streaming_status: string;
   realtime_endpoint_host: string;
-  realtime_model: string;
+  model: string;
+  fallback_model: string;
   selected_upload_encoder: string;
   privacy_safe: boolean;
   platform: string;
   credential_store_label: string;
   accessibility_label: string;
   input_monitoring_label: string;
+};
+
+// A model offered for selection: a discovered id annotated with catalog metadata
+// (in_catalog=false entries remain selectable plain entries).
+export type ModelChoice = {
+  id: string;
+  in_catalog: boolean;
+  recommended: boolean;
+  speed_hint: string;
+  streaming_hint: string;
+  batch_supported: boolean;
+  sse_supported: boolean;
+  realtime_supported: boolean;
+  realtime_only: boolean;
+};
+
+// Result of discover_models (auth + reachability + model list in one call).
+export type DiscoverModelsResult = {
+  ok: boolean;
+  error_code: string | null;
+  message: string;
+  // True when /v1/models was unavailable → fall back to free-text entry.
+  discovery_unavailable: boolean;
+  models: ModelChoice[];
+  default_model: string | null;
 };
 
 // HUD lifecycle states derived from core session events. `failed-with-text`
@@ -74,13 +127,16 @@ export type Loadable<T> =
   | { status: "error"; message: string }
   | { status: "ready"; value: T };
 
-// Result of probing the configured recognition endpoint (mirror Rust ConnectionTestResult).
+// Result of resolving the configured recognition endpoint (mirror Rust
+// ConnectionTestResult). `classification` is a plain capability label.
 export type ConnectionTestResult = {
   ok: boolean;
   classification: string | null;
   error_code: string | null;
   message: string;
   warnings: string[];
+  // True when resolved from the catalog with zero probe.
+  from_catalog: boolean;
 };
 
 export type RealtimeStreamingTestResult = {

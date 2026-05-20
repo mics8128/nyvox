@@ -69,8 +69,14 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Credential source">
           <code>{d.credential_source}</code>
         </Field>
-        <Field label="Capability">
+        <Field label="Capability" hint={d.profile_stale ? "profile 已過期，下次連線會重新解析" : undefined}>
           <code>{d.provider_capability}</code>
+        </Field>
+        <Field label="Realtime shape">
+          <code>{d.profile.realtime_shape}</code>
+        </Field>
+        <Field label="Path preference">
+          <code>{d.path_preference}</code>
         </Field>
         <Field label="Optimized streaming">
           <code>{d.optimized_streaming_status}</code>
@@ -78,8 +84,11 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Realtime endpoint">
           <code>{d.realtime_endpoint_host}</code>
         </Field>
-        <Field label="Model used">
-          <code>{d.realtime_model}</code>
+        <Field label="Model">
+          <code>{d.model}</code>
+        </Field>
+        <Field label="Fallback model">
+          <code>{d.fallback_model}</code>
         </Field>
         <Field label="Upload encoder">
           <code>{d.selected_upload_encoder}</code>

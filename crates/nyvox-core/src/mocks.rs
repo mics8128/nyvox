@@ -333,6 +333,7 @@ mod tests {
                 realtime_model: "mock-realtime".to_owned(),
                 prompt: None,
                 partial_transcripts: true,
+                realtime_shape: crate::settings::RealtimeShape::None,
             })
             .unwrap();
 
