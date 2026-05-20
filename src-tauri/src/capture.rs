@@ -14,6 +14,9 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use nyvox_core::audio::{normalize_to_canonical_audio, BoundedAudioBuffer, CapturedAudioFormat};
 use nyvox_core::diagnostics::sanitize_endpoint_host;
 use nyvox_core::engine::SpeechRecognitionEngine;
+use nyvox_core::insertion::{
+    output_mode_for_focus, FocusTarget, InsertionRequest, InsertionStatus, TextInsertionAdapter,
+};
 use nyvox_core::post_processing::{BasicTextPostProcessor, TextPostProcessor, TextProfile};
 use nyvox_core::session::{CaptureLimits, CoreVoiceCaptureSession, VoiceCaptureSession};
 use nyvox_core::settings::{ActivationMode, CaptureLimitSettings};
@@ -22,7 +25,8 @@ use nyvox_core::types::{
 };
 use nyvox_core::vad::{rms_dbfs, EnergyVoiceActivityDetector, VoiceActivityDetector};
 use nyvox_engine_openai::OpenAiCompatibleEngine;
-use tauri::AppHandle;
+use nyvox_platform_macos::MacosInsertionAdapter;
+use tauri::{AppHandle, Manager};
 
 use crate::{
     build_engine_config, connection_message, current_credential, dispatch_session_event,
@@ -159,7 +163,50 @@ fn run_recognition(app: AppHandle, segment: AudioSegment, gen: u64, recognition_
             if processed.is_empty {
                 emit(&app, "state-transition", "empty", None, None, None);
             } else {
-                emit(&app, "final-transcript", "success", Some(processed.text), None, None);
+                if !valid(&recognition_gen) {
+                    return;
+                }
+
+                let main_focused = app.get_webview_window("main")
+                    .and_then(|w| w.is_focused().ok())
+                    .unwrap_or(false);
+                let hud_focused = app.get_webview_window("hud")
+                    .and_then(|w| w.is_focused().ok())
+                    .unwrap_or(false);
+                let target = if main_focused || hud_focused {
+                    FocusTarget::NyvoxWindow
+                } else {
+                    FocusTarget::ExternalApplication
+                };
+
+                let mode = output_mode_for_focus(settings.output_mode, target);
+                let adapter = MacosInsertionAdapter;
+                let insert_res = adapter.insert_text(InsertionRequest {
+                    text: processed.text.clone(),
+                    output_mode: mode,
+                });
+
+                if !valid(&recognition_gen) {
+                    return;
+                }
+
+                match insert_res.status {
+                    InsertionStatus::Inserted => {
+                        emit(&app, "final-transcript", "success", Some(processed.text), None, Some("已插入".to_owned()));
+                    }
+                    InsertionStatus::CopiedToClipboard => {
+                        emit(&app, "final-transcript", "success", Some(processed.text), None, Some("已複製到剪貼簿".to_owned()));
+                    }
+                    InsertionStatus::SkippedEmpty => {
+                        emit(&app, "state-transition", "empty", None, None, None);
+                    }
+                    InsertionStatus::Failed(StableErrorCode::SecureInputBlocked) => {
+                        emit_failure(&app, StableErrorCode::SecureInputBlocked, &processed.text);
+                    }
+                    InsertionStatus::Failed(other_code) => {
+                        emit_failure(&app, other_code, &processed.text);
+                    }
+                }
             }
         }
         Err(code) => emit_failure(&app, code, &last_partial),
@@ -167,7 +214,7 @@ fn run_recognition(app: AppHandle, segment: AudioSegment, gen: u64, recognition_
     eprintln!("[recognition] diagnostics: {:?}", engine.diagnostics());
 }
 
-fn emit(
+pub(crate) fn emit(
     app: &AppHandle,
     kind: &str,
     hud_state: &str,
@@ -195,7 +242,7 @@ fn emit_partial(app: &AppHandle, text: String) {
     emit(app, "partial-transcript", "recognizing", Some(text), None, None);
 }
 
-fn emit_failure(app: &AppHandle, code: StableErrorCode, preserved: &str) {
+pub(crate) fn emit_failure(app: &AppHandle, code: StableErrorCode, preserved: &str) {
     let text = if preserved.is_empty() {
         None
     } else {

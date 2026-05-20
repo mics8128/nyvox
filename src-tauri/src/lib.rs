@@ -12,13 +12,15 @@ use nyvox_core::session::ReadinessReport;
 use nyvox_core::settings::{
     ApiKeyCredential, ApiKeyStore, CredentialSource, PersistentSettingsStore, VoiceInputSettings,
 };
+use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::types::{RecognitionOptions, StableErrorCode};
+use nyvox_platform_macos::MacosInsertionAdapter;
 use nyvox_engine_openai::{
     OpenAiCompatibleConfig, OpenAiCompatibleEngine, ProviderCapabilityClassification,
     ProviderCapabilityReport,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent, Size, LogicalSize};
 use tauri_plugin_keyring::KeyringExt;
 
 const HUD_LABEL: &str = "hud";
@@ -131,7 +133,13 @@ pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
         EncoderFailure => "音訊編碼失敗（內部錯誤）。",
         UnsupportedAudioFormat => "endpoint 不接受此音訊格式。",
         PermissionMicrophoneMissing => "沒有麥克風權限：請到系統設定開啟。",
+        PermissionAccessibilityMissing => "沒有輔助功能權限：請至系統設定開啟「輔助功能」以支援自動貼上。",
+        PermissionInputMonitoringMissing => "沒有輸入監控權限：請至系統設定開啟「輸入監控」。",
+        HotkeyPermissionMissing => "沒有熱鍵權限：請到系統設定開啟相關權限。",
+        PlatformNotSupportedYet => "此平台暫不支援該功能。",
+        CredentialStorageUnavailable => "金鑰儲存空間不可用，無法儲存 API key。",
         DeviceUnavailable => "找不到可用的麥克風裝置。",
+        SecureInputBlocked => "偵測到安全輸入欄位，文字已保留。",
         _ => "無法完成：請檢查 endpoint、model 與 API key。",
     }
 }
@@ -502,7 +510,7 @@ fn hud_visibility(hud_state: &str) -> HudVisibility {
     }
 }
 
-fn position_hud(app: &AppHandle) {
+fn position_hud(app: &AppHandle, target_height: f64) {
     let Some(window) = app.get_webview_window(HUD_LABEL) else {
         return;
     };
@@ -517,20 +525,21 @@ fn position_hud(app: &AppHandle) {
     let scale = monitor.scale_factor();
     let size = monitor.size();
     let origin = monitor.position();
-    let hud_size = window.outer_size().unwrap_or(tauri::PhysicalSize {
-        width: (400.0 * scale) as u32,
-        height: (96.0 * scale) as u32,
-    });
+    let width = (400.0 * scale) as u32;
+    let height = (target_height * scale) as u32;
     let margin = (HUD_BOTTOM_MARGIN * scale) as i32;
-    let x = origin.x + (size.width as i32 - hud_size.width as i32) / 2;
-    let y = origin.y + size.height as i32 - hud_size.height as i32 - margin;
+    let x = origin.x + (size.width as i32 - width as i32) / 2;
+    let y = origin.y + size.height as i32 - height as i32 - margin;
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
-fn show_hud_window(app: &AppHandle) {
+fn show_hud_window(app: &AppHandle, target_height: f64) {
     // Newer event: cancel any scheduled hide.
     app.state::<HudLifecycle>().hide_gen.fetch_add(1, Ordering::SeqCst);
-    position_hud(app);
+    if let Some(window) = app.get_webview_window(HUD_LABEL) {
+        let _ = window.set_size(Size::Logical(LogicalSize::new(400.0, target_height)));
+    }
+    position_hud(app, target_height);
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
         let _ = window.show();
         // Deliberately not calling set_focus: the HUD must not steal focus
@@ -562,8 +571,19 @@ fn schedule_hide(app: &AppHandle, delay_ms: u64) {
 /// Broadcast a session event to the HUD window and apply the show/hide rule.
 /// This is the seam the capture/recognition runtime calls for each event.
 pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
+    let target_height = if payload.hud_state == "failed-with-text" {
+        180.0
+    } else {
+        96.0
+    };
+
+    if let Some(window) = app.get_webview_window(HUD_LABEL) {
+        let _ = window.set_size(Size::Logical(LogicalSize::new(400.0, target_height)));
+    }
+    position_hud(app, target_height);
+
     match hud_visibility(&payload.hud_state) {
-        HudVisibility::Show => show_hud_window(app),
+        HudVisibility::Show => show_hud_window(app, target_height),
         // Success lingers longer so the recognized text is readable.
         HudVisibility::HideSoon => {
             let delay = if payload.hud_state == "success" {
@@ -581,7 +601,7 @@ pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
 
 #[tauri::command]
 fn show_hud(app: AppHandle) {
-    show_hud_window(&app);
+    show_hud_window(&app, 96.0);
 }
 
 #[tauri::command]
@@ -602,8 +622,35 @@ fn cancel_active_session(app: AppHandle) {
 }
 
 #[tauri::command]
-fn retry_insertion(_app: AppHandle) {
-    // Seam: forwarded to the insertion adapter once the capture runtime lands.
+fn retry_insertion(app: AppHandle, text: String) {
+    std::thread::spawn(move || {
+        let adapter = MacosInsertionAdapter;
+        let res = adapter.pasteboard_fallback_user_initiated(text);
+        match res.status {
+            InsertionStatus::Inserted => {
+                capture::emit(
+                    &app,
+                    "final-transcript",
+                    "success",
+                    Some(res.preserved_text),
+                    None,
+                    Some("已插入".to_owned()),
+                );
+            }
+            InsertionStatus::Failed(code) => {
+                capture::emit_failure(&app, code, &res.preserved_text);
+            }
+            _ => {}
+        }
+    });
+}
+
+#[tauri::command]
+fn adjust_hud_height(app: AppHandle, height: f64) {
+    if let Some(window) = app.get_webview_window(HUD_LABEL) {
+        let _ = window.set_size(Size::Logical(LogicalSize::new(400.0, height)));
+        position_hud(&app, height);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -693,6 +740,7 @@ pub fn run() {
             dismiss_hud,
             cancel_active_session,
             retry_insertion,
+            adjust_hud_height,
         ])
         .on_window_event(|window, event| {
             // Closing the settings window hides it instead of quitting; the

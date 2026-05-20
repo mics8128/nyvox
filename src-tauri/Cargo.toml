@@ -19,6 +19,7 @@ tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-keyring = "0.1.0"
 nyvox-core.workspace = true
 nyvox-engine-openai = { path = "../crates/nyvox-engine-openai" }
+nyvox-platform-macos = { path = "../crates/nyvox-platform-macos" }
 serde.workspace = true
 tauri-plugin-global-shortcut = "2.3.1"
 cpal = "0.17.3"

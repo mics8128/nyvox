@@ -447,6 +447,20 @@ impl TextInsertionAdapter for MacosInsertionAdapter {
 pub struct MacosInsertionAdapter;
 
 #[cfg(not(target_os = "macos"))]
+impl MacosInsertionAdapter {
+    pub fn pasteboard_fallback_user_initiated(&self, text: impl Into<String>) -> InsertionResult {
+        let text = text.into();
+        InsertionResult {
+            status: nyvox_core::insertion::InsertionStatus::Failed(
+                StableErrorCode::PlatformNotSupportedYet,
+            ),
+            preserved_text: text,
+            elapsed: std::time::Duration::ZERO,
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 impl TextInsertionAdapter for MacosInsertionAdapter {
     fn insert_text(&self, request: InsertionRequest) -> InsertionResult {
         InsertionResult {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { cancelActiveSession, dismissHud } from "../lib/api";
+import { invoke } from "@tauri-apps/api/core";
+import { cancelActiveSession, dismissHud, retryInsertion } from "../lib/api";
 import type { HudState, SessionEventPayload } from "../lib/types";
 
 const WAVE_BARS = 9;
@@ -94,6 +95,28 @@ export function HudRoot() {
     };
   }, []);
 
+  // Resize HUD window based on actual DOM height
+  useEffect(() => {
+    if (view.state === "idle") return;
+
+    const observer = new ResizeObserver(() => {
+      const element = document.querySelector(".hud-pill, .hud-recovery");
+      if (element) {
+        const height = element.getBoundingClientRect().height + 12; // 12px padding
+        invoke("adjust_hud_height", { height });
+      }
+    });
+
+    const element = document.querySelector(".hud-pill, .hud-recovery");
+    if (element) {
+      observer.observe(element);
+    }
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [view.state]);
+
   if (view.state === "idle") {
     // Nothing to show; the Rust side keeps the window hidden in this state.
     return null;
@@ -112,7 +135,9 @@ function Pill(props: { view: HudView }) {
     <div className={`hud-pill state-${view.state}`} role="status" aria-live="polite">
       <StateGlyph state={view.state} levels={view.levels} />
       <div className="hud-text">
-        <div className="hud-line">{label(view.state)}</div>
+        <div className="hud-line">
+          {view.state === "success" ? (view.message || "完成") : label(view.state)}
+        </div>
         {view.state === "recognizing" && (
           <div className="hud-partial">{view.partial || "辨識中…"}</div>
         )}
@@ -157,6 +182,11 @@ function RecoveryCard(props: { view: HudView }) {
       )}
       <div className="hud-actions">
         {view.preserved && <button onClick={copy}>{copied ? "已複製" : "Copy"}</button>}
+        {view.preserved && (
+          <button onClick={() => retryInsertion(view.preserved)}>
+            重試
+          </button>
+        )}
         <button className="hud-close" onClick={() => dismissHud()}>
           關閉
         </button>

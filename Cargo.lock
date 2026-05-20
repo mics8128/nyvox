@@ -2090,6 +2090,7 @@ dependencies = [
  "cpal",
  "nyvox-core",
  "nyvox-engine-openai",
+ "nyvox-platform-macos",
  "serde",
  "tauri",
  "tauri-build",

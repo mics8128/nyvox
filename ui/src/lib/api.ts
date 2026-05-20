@@ -46,8 +46,8 @@ export function cancelActiveSession(): Promise<void> {
   return invoke("cancel_active_session");
 }
 
-export function retryInsertion(): Promise<void> {
-  return invoke("retry_insertion");
+export function retryInsertion(text: string): Promise<void> {
+  return invoke("retry_insertion", { text });
 }
 
 export function dismissHud(): Promise<void> {
