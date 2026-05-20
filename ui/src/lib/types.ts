@@ -1,0 +1,70 @@
+// Shapes mirror the Rust `UiSettings` / `UiDiagnostics` structs in src-tauri/src/lib.rs.
+
+export type UiSettings = {
+  activation_mode: string;
+  hotkey: string;
+  endpoint_base_url: string;
+  endpoint_host: string;
+  model: string;
+  language_profile: string;
+  partial_transcripts: boolean;
+  output_mode: string;
+  onboarding_complete: boolean;
+  remote_disclosure_acknowledged: boolean;
+  raw_audio_retention: string;
+};
+
+export type UiDiagnostics = {
+  microphone_ready: boolean;
+  accessibility_ready: boolean;
+  input_monitoring_ready: boolean;
+  endpoint_host: string;
+  credential_present: boolean;
+  credential_source: string;
+  provider_capability: string;
+  selected_upload_encoder: string;
+  network_reachable: boolean;
+  last_session_status: string;
+  privacy_safe: boolean;
+};
+
+// HUD lifecycle states derived from core session events. `failed-with-text`
+// keeps the recovery surface open; `empty` is a non-error no-output outcome.
+export type HudState =
+  | "idle"
+  | "recording"
+  | "recognizing"
+  | "inserting"
+  | "success"
+  | "cancelled"
+  | "empty"
+  | "failed-with-text";
+
+// Payload broadcast to the HUD window as `session-event`. Mirrors the relevant
+// fields of core `SessionEvent` plus a derived `hud_state` the Rust dispatcher sets.
+export type SessionEventPayload = {
+  sequence: number;
+  kind: string;
+  hud_state: HudState;
+  text?: string | null;
+  normalized_level?: number | null;
+  error_code?: string | null;
+  endpoint_host?: string | null;
+  dropped_audio_level_events?: number;
+};
+
+// Loadable wraps async data so the UI can show real loading / error states
+// instead of optimistic "everything ready" placeholders.
+export type Loadable<T> =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; value: T };
+
+// Result of probing the configured recognition endpoint (mirror Rust ConnectionTestResult).
+export type ConnectionTestResult = {
+  ok: boolean;
+  classification: string | null;
+  error_code: string | null;
+  message: string;
+  warnings: string[];
+};

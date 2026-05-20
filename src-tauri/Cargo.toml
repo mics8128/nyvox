@@ -15,7 +15,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-keyring = "0.1.0"
 nyvox-core.workspace = true
+nyvox-engine-openai = { path = "../crates/nyvox-engine-openai" }
 serde.workspace = true
+tauri-plugin-global-shortcut = "2.3.1"
+cpal = "0.17.3"

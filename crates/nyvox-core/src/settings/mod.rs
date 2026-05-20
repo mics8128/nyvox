@@ -5,9 +5,9 @@ use std::time::Duration;
 use crate::insertion::OutputMode;
 use crate::types::{LanguagePreference, StableErrorCode};
 
-const DEFAULT_ENDPOINT_BASE_URL: &str = "https://api.openai.com";
+const DEFAULT_ENDPOINT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
-const DEFAULT_HOTKEY: &str = "RightOption";
+const DEFAULT_HOTKEY: &str = "CmdOrCtrl+Shift+Space";
 const ENV_API_KEY: &str = "NYVOX_API_KEY";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub struct VoiceInputSettings {
     pub partial_transcripts: bool,
     pub output_mode: OutputMode,
     pub onboarding_complete: bool,
+    pub onboarding_dismissed: bool,
     pub remote_disclosure_acknowledged: bool,
     pub capture_limits: CaptureLimitSettings,
 }
@@ -74,6 +75,7 @@ impl Default for VoiceInputSettings {
             partial_transcripts: true,
             output_mode: OutputMode::AutoInsert,
             onboarding_complete: false,
+            onboarding_dismissed: false,
             remote_disclosure_acknowledged: false,
             capture_limits: CaptureLimitSettings::default(),
         }
@@ -170,6 +172,7 @@ struct SettingsFile {
     partial_transcripts: bool,
     output_mode: String,
     onboarding_complete: bool,
+    onboarding_dismissed: bool,
     remote_disclosure_acknowledged: bool,
     min_recording_ms: u64,
     max_recording_ms: u64,
@@ -189,6 +192,7 @@ impl SettingsFile {
             partial_transcripts: self.partial_transcripts,
             output_mode: parse_output_mode(&self.output_mode),
             onboarding_complete: self.onboarding_complete,
+            onboarding_dismissed: self.onboarding_dismissed,
             remote_disclosure_acknowledged: self.remote_disclosure_acknowledged,
             capture_limits: CaptureLimitSettings {
                 min_recording: Duration::from_millis(self.min_recording_ms),
@@ -212,6 +216,7 @@ impl SettingsFile {
                 "  \"partial_transcripts\": {},\n",
                 "  \"output_mode\": \"{}\",\n",
                 "  \"onboarding_complete\": {},\n",
+                "  \"onboarding_dismissed\": {},\n",
                 "  \"remote_disclosure_acknowledged\": {},\n",
                 "  \"min_recording_ms\": {},\n",
                 "  \"max_recording_ms\": {},\n",
@@ -228,6 +233,7 @@ impl SettingsFile {
             self.partial_transcripts,
             escape_json(&self.output_mode),
             self.onboarding_complete,
+            self.onboarding_dismissed,
             self.remote_disclosure_acknowledged,
             self.min_recording_ms,
             self.max_recording_ms,
@@ -247,6 +253,7 @@ impl SettingsFile {
             partial_transcripts: json_bool(input, "partial_transcripts")?,
             output_mode: json_string(input, "output_mode")?,
             onboarding_complete: json_bool(input, "onboarding_complete")?,
+            onboarding_dismissed: json_bool(input, "onboarding_dismissed").unwrap_or(false),
             remote_disclosure_acknowledged: json_bool(input, "remote_disclosure_acknowledged")?,
             min_recording_ms: json_u64(input, "min_recording_ms")?,
             max_recording_ms: json_u64(input, "max_recording_ms")?,
@@ -287,6 +294,7 @@ impl From<&VoiceInputSettings> for SettingsFile {
             }
             .to_owned(),
             onboarding_complete: settings.onboarding_complete,
+            onboarding_dismissed: settings.onboarding_dismissed,
             remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
             min_recording_ms: settings.capture_limits.min_recording.as_millis() as u64,
             max_recording_ms: settings.capture_limits.max_recording.as_millis() as u64,
@@ -461,6 +469,7 @@ mod tests {
         let settings = VoiceInputSettings {
             activation_mode: ActivationMode::Toggle,
             onboarding_complete: true,
+            onboarding_dismissed: true,
             remote_disclosure_acknowledged: true,
             output_mode: OutputMode::ClipboardOnly,
             ..VoiceInputSettings::default()
@@ -473,6 +482,7 @@ mod tests {
         let loaded = store.load().unwrap().settings;
         assert_eq!(loaded.activation_mode, ActivationMode::Toggle);
         assert!(loaded.onboarding_complete);
+        assert!(loaded.onboarding_dismissed);
         assert!(loaded.remote_disclosure_acknowledged);
         assert_eq!(loaded.output_mode, OutputMode::ClipboardOnly);
 

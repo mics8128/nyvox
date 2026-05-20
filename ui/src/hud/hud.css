@@ -1,0 +1,186 @@
+#hud-root {
+  width: 100vw;
+  min-height: 100vh;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 6px;
+  background: transparent;
+}
+
+/* ---- Pill ---- */
+.hud-pill {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 388px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: rgba(18, 21, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.hud-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.hud-line {
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.hud-partial {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-host {
+  font-size: 0.72rem;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-cancel {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1;
+}
+
+.hud-cancel:hover {
+  color: var(--text);
+  border-color: var(--bad);
+}
+
+/* ---- Waveform ---- */
+.hud-wave {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  flex: 0 0 auto;
+}
+
+.hud-wave span {
+  display: block;
+  width: 3px;
+  height: 24px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform-origin: center;
+  transition: transform 90ms linear;
+}
+
+/* ---- Spinner / dots ---- */
+.hud-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-top-color: var(--accent);
+  animation: hud-spin 0.7s linear infinite;
+  flex: 0 0 auto;
+}
+
+@keyframes hud-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hud-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+
+.hud-dot.ok {
+  background: var(--ok);
+}
+
+.hud-dot.muted {
+  background: var(--text-faint);
+}
+
+/* ---- Recovery card ---- */
+.hud-recovery {
+  width: 100%;
+  max-width: 388px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(18, 21, 28, 0.96);
+  border: 1px solid rgba(224, 99, 90, 0.35);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.hud-recovery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hud-error {
+  font-size: 0.74rem;
+  color: var(--bad);
+  background: rgba(224, 99, 90, 0.12);
+  border-color: rgba(224, 99, 90, 0.3);
+}
+
+.hud-preserved {
+  width: 100%;
+  min-height: 56px;
+  resize: none;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 0.86rem;
+}
+
+.hud-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.hud-actions button {
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+}
+
+.hud-actions .hud-close {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}

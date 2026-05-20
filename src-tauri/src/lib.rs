@@ -1,11 +1,37 @@
+mod capture;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use nyvox_core::diagnostics::{
-    build_diagnostics_snapshot, sanitize_endpoint_host, NetworkDiagnostics, ProviderCapability,
+    build_diagnostics_snapshot, NetworkDiagnostics, ProviderCapability,
 };
 use nyvox_core::session::ReadinessReport;
 use nyvox_core::settings::{
-    load_api_key_with_env_override, CredentialSource, KeychainUnavailableStore, VoiceInputSettings,
+    ApiKeyCredential, ApiKeyStore, CredentialSource, PersistentSettingsStore, VoiceInputSettings,
+};
+use nyvox_core::types::{RecognitionOptions, StableErrorCode};
+use nyvox_engine_openai::{
+    OpenAiCompatibleConfig, OpenAiCompatibleEngine, ProviderCapabilityClassification,
+    ProviderCapabilityReport,
 };
 use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
+use tauri_plugin_keyring::KeyringExt;
+
+const HUD_LABEL: &str = "hud";
+const MAIN_LABEL: &str = "main";
+const HUD_HIDE_DELAY_MS: u64 = 600;
+const HUD_BOTTOM_MARGIN: f64 = 120.0;
+
+const KEYRING_SERVICE: &str = "dev.nyvox.app";
+const KEYRING_USER: &str = "openai-api-key";
+
+// ---------------------------------------------------------------------------
+// UI DTOs (mirror ui/src/lib/types.ts)
+// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize)]
 struct UiSettings {
@@ -38,42 +64,266 @@ struct UiDiagnostics {
 }
 
 #[derive(Clone, Debug, Serialize)]
-struct UiSessionEvent {
-    sequence: u64,
-    kind: &'static str,
-    text: Option<String>,
-    dropped_audio_level_events: u64,
+struct ConnectionTestResult {
+    ok: bool,
+    classification: Option<String>,
+    error_code: Option<String>,
+    message: String,
+    warnings: Vec<String>,
 }
 
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Nyvox Tauri v2 shell ready for {name}")
-}
+impl ConnectionTestResult {
+    fn failure(code: StableErrorCode) -> Self {
+        Self {
+            ok: false,
+            classification: None,
+            error_code: Some(format!("{code:?}")),
+            message: connection_message(code).to_owned(),
+            warnings: Vec::new(),
+        }
+    }
 
-#[tauri::command]
-fn get_voice_input_settings() -> UiSettings {
-    let settings = VoiceInputSettings::default();
-    UiSettings {
-        activation_mode: "push-to-talk",
-        hotkey: settings.hotkey,
-        endpoint_host: sanitize_endpoint_host(&settings.endpoint_base_url),
-        endpoint_base_url: settings.endpoint_base_url,
-        model: settings.model,
-        language_profile: "Traditional Chinese + English",
-        partial_transcripts: settings.partial_transcripts,
-        output_mode: "auto-insert",
-        onboarding_complete: settings.onboarding_complete,
-        remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
-        raw_audio_retention: "off",
+    fn from_report(report: ProviderCapabilityReport) -> Self {
+        if let Some(code) = report.error {
+            return Self {
+                warnings: report.warnings,
+                ..Self::failure(code)
+            };
+        }
+        let classification = report
+            .classification
+            .map(classification_label)
+            .map(str::to_owned)
+            .or_else(|| {
+                Some(if report.sse_supported { "batch+sse" } else { "batch-only" }.to_owned())
+            });
+        Self {
+            ok: true,
+            classification,
+            error_code: None,
+            message: "連線成功，設定可用。".to_owned(),
+            warnings: report.warnings,
+        }
     }
 }
 
+fn classification_label(c: ProviderCapabilityClassification) -> &'static str {
+    match c {
+        ProviderCapabilityClassification::BatchOnly => "batch-only",
+        ProviderCapabilityClassification::BatchSse => "batch+sse",
+        ProviderCapabilityClassification::Realtime => "realtime",
+    }
+}
+
+fn connection_message(code: StableErrorCode) -> &'static str {
+    use StableErrorCode::*;
+    match code {
+        ConfigurationMissing => "設定不完整：請確認 endpoint 與 model 已填寫。",
+        CredentialMissing => "找不到 API key：請先在上方填入並儲存。",
+        ProviderAuthFailed => "驗證失敗：API key 不正確或無權限。",
+        ProviderRateLimited => "被限流（rate limited）：請稍後再試。",
+        ProviderQuotaExhausted => "額度用盡：請檢查帳戶用量。",
+        ProviderIncompatible => "無法驗證：endpoint 回應與預期不符，請確認 endpoint 與 model。",
+        RecognitionTimeout => "連線逾時：請檢查網路或 endpoint。",
+        NetworkUnreachable => "無法連線：請檢查網路或 endpoint URL。",
+        EncoderFailure => "音訊編碼失敗（內部錯誤）。",
+        UnsupportedAudioFormat => "endpoint 不接受測試音訊格式。",
+        _ => "連線測試失敗：請檢查 endpoint、model 與 API key。",
+    }
+}
+
+/// Payload broadcast to the HUD window as the `session-event` Tauri event.
+/// The future capture pipeline produces these via [`dispatch_session_event`];
+/// today they are also produced by the DEV HUD fixture and the command seams.
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionEventPayload {
+    pub sequence: u64,
+    pub kind: String,
+    pub hud_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normalized_level: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_host: Option<String>,
+    pub dropped_audio_level_events: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Settings persistence
+// ---------------------------------------------------------------------------
+
+fn config_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_config_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+}
+
+fn settings_store(app: &AppHandle) -> PersistentSettingsStore {
+    PersistentSettingsStore::new(config_dir(app).join("settings.json"))
+}
+
+pub(crate) fn load_settings(app: &AppHandle) -> VoiceInputSettings {
+    settings_store(app)
+        .load()
+        .map(|result| result.settings)
+        .unwrap_or_default()
+}
+
+/// Channel to the capture worker thread, shared with the hotkey handler and the
+/// cancel command via managed state.
+struct CaptureChannel(Mutex<std::sync::mpsc::Sender<capture::CaptureCommand>>);
+
+impl CaptureChannel {
+    fn send(&self, command: capture::CaptureCommand) {
+        if let Ok(tx) = self.0.lock() {
+            let _ = tx.send(command);
+        }
+    }
+}
+
+/// macOS Keychain (via tauri-plugin-keyring) implementation of the core
+/// `ApiKeyStore`. Used for **release** builds.
+struct KeyringApiKeyStore<'a> {
+    app: &'a AppHandle,
+}
+
+impl ApiKeyStore for KeyringApiKeyStore<'_> {
+    fn save_api_key(&self, api_key: &str) -> Result<(), StableErrorCode> {
+        self.app
+            .keyring()
+            .set_password(KEYRING_SERVICE, KEYRING_USER, api_key)
+            .map_err(|_| StableErrorCode::CredentialStorageUnavailable)
+    }
+
+    fn load_api_key(&self) -> Result<Option<String>, StableErrorCode> {
+        self.app
+            .keyring()
+            .get_password(KEYRING_SERVICE, KEYRING_USER)
+            .map_err(|_| StableErrorCode::CredentialStorageUnavailable)
+    }
+}
+
+/// Plaintext file `ApiKeyStore` used only in **debug** builds, to avoid the
+/// macOS Keychain re-prompting on every `tauri dev` rebuild (unstable signature).
+/// Release builds never use this; the env var still takes precedence in both.
+struct FileApiKeyStore<'a> {
+    app: &'a AppHandle,
+}
+
+impl FileApiKeyStore<'_> {
+    fn path(&self) -> PathBuf {
+        config_dir(self.app).join("dev-api-key")
+    }
+}
+
+impl ApiKeyStore for FileApiKeyStore<'_> {
+    fn save_api_key(&self, api_key: &str) -> Result<(), StableErrorCode> {
+        let path = self.path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| StableErrorCode::Internal)?;
+        }
+        std::fs::write(path, api_key).map_err(|_| StableErrorCode::Internal)
+    }
+
+    fn load_api_key(&self) -> Result<Option<String>, StableErrorCode> {
+        match std::fs::read_to_string(self.path()) {
+            Ok(value) => Ok(Some(value).filter(|v| !v.trim().is_empty())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(StableErrorCode::Internal),
+        }
+    }
+}
+
+/// Current credential from the build-appropriate store (debug → plaintext file,
+/// release → Keychain). No environment-variable channel: the product credential
+/// comes from the Keychain / UI only.
+fn current_credential(app: &AppHandle) -> Option<ApiKeyCredential> {
+    let loaded = if cfg!(debug_assertions) {
+        FileApiKeyStore { app }.load_api_key()
+    } else {
+        KeyringApiKeyStore { app }.load_api_key()
+    };
+    loaded.ok().flatten().map(|value| ApiKeyCredential {
+        value,
+        source: CredentialSource::Keychain,
+    })
+}
+
+fn store_api_key(app: &AppHandle, api_key: &str) -> Result<(), StableErrorCode> {
+    if cfg!(debug_assertions) {
+        FileApiKeyStore { app }.save_api_key(api_key)
+    } else {
+        KeyringApiKeyStore { app }.save_api_key(api_key)
+    }
+}
+
+fn clear_api_key(app: &AppHandle) {
+    if cfg!(debug_assertions) {
+        let _ = std::fs::remove_file(FileApiKeyStore { app }.path());
+    } else {
+        let _ = app.keyring().delete_password(KEYRING_SERVICE, KEYRING_USER);
+    }
+}
+
+fn language_profile(settings: &VoiceInputSettings) -> &'static str {
+    use nyvox_core::types::LanguagePreference::*;
+    match settings.language {
+        TraditionalChinese => "Traditional Chinese",
+        English => "English",
+        MixedTraditionalChineseEnglish => "Traditional Chinese + English",
+        Auto => "Auto",
+    }
+}
+
+fn activation_label(settings: &VoiceInputSettings) -> &'static str {
+    use nyvox_core::settings::ActivationMode::*;
+    match settings.activation_mode {
+        PushToTalk => "push-to-talk",
+        Toggle => "toggle",
+    }
+}
+
+fn output_mode_label(settings: &VoiceInputSettings) -> &'static str {
+    use nyvox_core::insertion::OutputMode::*;
+    match settings.output_mode {
+        AutoInsert => "auto-insert",
+        ClipboardOnly => "clipboard-only",
+        PreviewFirst => "preview-first",
+    }
+}
+
+fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
+    UiSettings {
+        activation_mode: activation_label(&settings),
+        hotkey: settings.hotkey.clone(),
+        endpoint_host: nyvox_core::diagnostics::sanitize_endpoint_host(&settings.endpoint_base_url),
+        language_profile: language_profile(&settings),
+        partial_transcripts: settings.partial_transcripts,
+        output_mode: output_mode_label(&settings),
+        onboarding_complete: settings.onboarding_complete,
+        remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
+        raw_audio_retention: "off",
+        endpoint_base_url: settings.endpoint_base_url,
+        model: settings.model,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings-window commands
+// ---------------------------------------------------------------------------
+
 #[tauri::command]
-fn get_voice_input_diagnostics() -> UiDiagnostics {
-    let settings = VoiceInputSettings::default();
-    let credential = load_api_key_with_env_override(&KeychainUnavailableStore)
-        .ok()
-        .flatten();
+fn get_voice_input_settings(app: AppHandle) -> UiSettings {
+    to_ui_settings(load_settings(&app))
+}
+
+#[tauri::command]
+fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
+    let settings = load_settings(&app);
+    let credential = current_credential(&app);
     let network = NetworkDiagnostics::reachable(
         &settings.endpoint_base_url,
         std::time::SystemTime::UNIX_EPOCH,
@@ -108,51 +358,448 @@ fn get_voice_input_diagnostics() -> UiDiagnostics {
 }
 
 #[tauri::command]
-fn get_mock_session_events() -> Vec<UiSessionEvent> {
-    vec![
-        UiSessionEvent {
-            sequence: 1,
-            kind: "recording",
-            text: None,
-            dropped_audio_level_events: 0,
-        },
-        UiSessionEvent {
-            sequence: 2,
-            kind: "audio-level",
-            text: None,
-            dropped_audio_level_events: 0,
-        },
-        UiSessionEvent {
-            sequence: 3,
-            kind: "recognizing",
-            text: None,
-            dropped_audio_level_events: 0,
-        },
-        UiSessionEvent {
-            sequence: 4,
-            kind: "partial-transcript",
-            text: Some("正在辨識 partial transcript".to_owned()),
-            dropped_audio_level_events: 0,
-        },
-        UiSessionEvent {
-            sequence: 5,
-            kind: "success",
-            text: Some("完成並準備插入".to_owned()),
-            dropped_audio_level_events: 0,
-        },
-    ]
+fn mark_onboarding_complete(app: AppHandle) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.onboarding_complete = true;
+    settings.onboarding_dismissed = false;
+    settings.remote_disclosure_acknowledged = true;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+#[tauri::command]
+fn mark_onboarding_dismissed(app: AppHandle) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.onboarding_complete = true;
+    settings.onboarding_dismissed = true;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+#[tauri::command]
+fn save_recognition_settings(
+    app: AppHandle,
+    endpoint_base_url: String,
+    model: String,
+) -> Result<UiSettings, String> {
+    let endpoint = endpoint_base_url.trim();
+    let model = model.trim();
+    if endpoint.is_empty() {
+        return Err("Endpoint base URL 不可為空".to_owned());
+    }
+    if model.is_empty() {
+        return Err("Model 不可為空".to_owned());
+    }
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.endpoint_base_url = endpoint.to_owned();
+    settings.model = model.to_owned();
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+/// Save (or clear, when empty) the API key in the Keychain. Returns whether a
+/// credential is present afterwards. The plaintext key never round-trips to JS.
+#[tauri::command]
+fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        clear_api_key(&app);
+        return Ok(current_credential(&app).is_some());
+    }
+    store_api_key(&app, trimmed).map_err(|_| "無法寫入憑證儲存".to_owned())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn delete_api_key(app: AppHandle) -> Result<(), String> {
+    clear_api_key(&app);
+    Ok(())
+}
+
+/// Probe the configured endpoint with the saved settings + credential and
+/// report a stable result. Uses the real engine probe (one short HTTP request)
+/// on a blocking task so the UI stays responsive.
+#[tauri::command]
+async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
+    let settings = load_settings(&app);
+    let endpoint = settings.endpoint_base_url.trim().to_owned();
+    let model = settings.model.trim().to_owned();
+    if endpoint.is_empty() || model.is_empty() {
+        return ConnectionTestResult::failure(StableErrorCode::ConfigurationMissing);
+    }
+    let Some(credential) = current_credential(&app) else {
+        return ConnectionTestResult::failure(StableErrorCode::CredentialMissing);
+    };
+    let language = settings.language;
+
+    let probe = tauri::async_runtime::spawn_blocking(move || {
+        let config = OpenAiCompatibleConfig {
+            base_url: endpoint,
+            api_key: Some(credential.value),
+            model,
+            language,
+            ..OpenAiCompatibleConfig::default()
+        };
+        let options = RecognitionOptions {
+            language_preference: language,
+            model: None,
+            prompt: None,
+            partial_transcripts: false,
+        };
+        OpenAiCompatibleEngine::new(config).map(|engine| engine.probe_capabilities(&options))
+    })
+    .await;
+
+    match probe {
+        Ok(Ok(report)) => ConnectionTestResult::from_report(report),
+        Ok(Err(code)) => ConnectionTestResult::failure(code),
+        Err(_) => ConnectionTestResult::failure(StableErrorCode::Internal),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HUD-window commands + lifecycle
+// ---------------------------------------------------------------------------
+
+/// Shared HUD show/hide arbitration. `hide_gen` invalidates any pending
+/// delayed-hide when a newer event arrives, so back-to-back sessions keep the
+/// HUD on screen instead of flickering.
+#[derive(Default)]
+struct HudLifecycle {
+    hide_gen: Arc<AtomicU64>,
+}
+
+enum HudVisibility {
+    Show,
+    HideSoon,
+    HideNow,
+    Keep,
+}
+
+/// Pure mapping from a HUD state string to a window visibility action.
+fn hud_visibility(hud_state: &str) -> HudVisibility {
+    match hud_state {
+        "recording" | "recognizing" | "inserting" | "failed-with-text" => HudVisibility::Show,
+        "success" | "cancelled" | "empty" => HudVisibility::HideSoon,
+        "idle" => HudVisibility::HideNow,
+        _ => HudVisibility::Keep,
+    }
+}
+
+fn position_hud(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(HUD_LABEL) else {
+        return;
+    };
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let size = monitor.size();
+    let origin = monitor.position();
+    let hud_size = window.outer_size().unwrap_or(tauri::PhysicalSize {
+        width: (400.0 * scale) as u32,
+        height: (96.0 * scale) as u32,
+    });
+    let margin = (HUD_BOTTOM_MARGIN * scale) as i32;
+    let x = origin.x + (size.width as i32 - hud_size.width as i32) / 2;
+    let y = origin.y + size.height as i32 - hud_size.height as i32 - margin;
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+fn show_hud_window(app: &AppHandle) {
+    // Newer event: cancel any scheduled hide.
+    app.state::<HudLifecycle>().hide_gen.fetch_add(1, Ordering::SeqCst);
+    position_hud(app);
+    if let Some(window) = app.get_webview_window(HUD_LABEL) {
+        let _ = window.show();
+        // Deliberately not calling set_focus: the HUD must not steal focus
+        // from the user's active application.
+    }
+}
+
+fn hide_hud_window(app: &AppHandle) {
+    app.state::<HudLifecycle>().hide_gen.fetch_add(1, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window(HUD_LABEL) {
+        let _ = window.hide();
+    }
+}
+
+fn schedule_hide(app: &AppHandle) {
+    let holder = app.state::<HudLifecycle>().hide_gen.clone();
+    let token = holder.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(HUD_HIDE_DELAY_MS));
+        if holder.load(Ordering::SeqCst) == token {
+            if let Some(window) = app.get_webview_window(HUD_LABEL) {
+                let _ = window.hide();
+            }
+        }
+    });
+}
+
+/// Broadcast a session event to the HUD window and apply the show/hide rule.
+/// This is the seam the future capture pipeline calls for each core event.
+pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
+    match hud_visibility(&payload.hud_state) {
+        HudVisibility::Show => show_hud_window(app),
+        HudVisibility::HideSoon => schedule_hide(app),
+        HudVisibility::HideNow => hide_hud_window(app),
+        HudVisibility::Keep => {}
+    }
+    let _ = app.emit_to(HUD_LABEL, "session-event", payload);
+}
+
+#[tauri::command]
+fn show_hud(app: AppHandle) {
+    show_hud_window(&app);
+}
+
+#[tauri::command]
+fn hide_hud(app: AppHandle) {
+    hide_hud_window(&app);
+}
+
+#[tauri::command]
+fn dismiss_hud(app: AppHandle) {
+    hide_hud_window(&app);
+}
+
+#[tauri::command]
+fn cancel_active_session(app: AppHandle) {
+    if let Some(channel) = app.try_state::<CaptureChannel>() {
+        channel.send(capture::CaptureCommand::Cancel);
+    }
+}
+
+#[tauri::command]
+fn retry_insertion(_app: AppHandle) {
+    // Seam: forwarded to the insertion adapter once the capture runtime lands.
+}
+
+// ---------------------------------------------------------------------------
+// Self-window focus targeting
+// ---------------------------------------------------------------------------
+
+/// Every Tauri window Nyvox owns. Used so the insertion path never targets the
+/// settings or HUD windows (which would type Nyvox's output back into itself).
+const NYVOX_WINDOW_LABELS: [&str; 2] = [MAIN_LABEL, HUD_LABEL];
+
+/// Map the currently focused window label to an insertion [`FocusTarget`].
+/// The future capture runtime calls this with the OS-focused window so that
+/// `output_mode_for_focus` forces clipboard-only (never auto-insert) whenever
+/// any Nyvox window — settings or HUD — holds focus.
+pub fn focus_target_for_label(focused_label: Option<&str>) -> nyvox_core::insertion::FocusTarget {
+    use nyvox_core::insertion::FocusTarget;
+    match focused_label {
+        Some(label) if NYVOX_WINDOW_LABELS.contains(&label) => FocusTarget::NyvoxWindow,
+        Some(_) => FocusTarget::ExternalApplication,
+        None => FocusTarget::NoActiveTarget,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App entry
+// ---------------------------------------------------------------------------
+
+fn register_hotkey(app: &AppHandle) {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+
+    let settings = load_settings(app);
+    let shortcuts = app.global_shortcut();
+    let registered = settings
+        .hotkey
+        .parse::<Shortcut>()
+        .ok()
+        .map(|shortcut| shortcuts.register(shortcut).is_ok())
+        .unwrap_or(false);
+
+    if !registered {
+        eprintln!(
+            "[hotkey] '{}' could not be registered; falling back to default chord",
+            settings.hotkey
+        );
+        if let Ok(default) = "CmdOrCtrl+Shift+Space".parse::<Shortcut>() {
+            let _ = shortcuts.register(default);
+        }
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    use tauri_plugin_global_shortcut::ShortcutState;
+
     tauri::Builder::default()
         .plugin(tauri_plugin_keyring::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if let Some(channel) = app.try_state::<CaptureChannel>() {
+                        match event.state {
+                            ShortcutState::Pressed => {
+                                channel.send(capture::CaptureCommand::Pressed)
+                            }
+                            ShortcutState::Released => {
+                                channel.send(capture::CaptureCommand::Released)
+                            }
+                        }
+                    }
+                })
+                .build(),
+        )
+        .manage(HudLifecycle::default())
         .invoke_handler(tauri::generate_handler![
-            greet,
+            // settings window
             get_voice_input_settings,
             get_voice_input_diagnostics,
-            get_mock_session_events
+            mark_onboarding_complete,
+            mark_onboarding_dismissed,
+            save_recognition_settings,
+            save_api_key,
+            delete_api_key,
+            test_recognition_connection,
+            // HUD window
+            show_hud,
+            hide_hud,
+            dismiss_hud,
+            cancel_active_session,
+            retry_insertion,
         ])
+        .on_window_event(|window, event| {
+            // Closing the settings window hides it instead of quitting; the
+            // background listener and HUD stay alive. Quit is the app menu's job.
+            if window.label() == MAIN_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let sender = capture::start_capture_worker(&handle);
+            app.manage(CaptureChannel(Mutex::new(sender)));
+            register_hotkey(&handle);
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_states_show_the_hud() {
+        assert!(matches!(hud_visibility("recording"), HudVisibility::Show));
+        assert!(matches!(hud_visibility("recognizing"), HudVisibility::Show));
+        assert!(matches!(hud_visibility("inserting"), HudVisibility::Show));
+    }
+
+    #[test]
+    fn failure_with_text_keeps_hud_open() {
+        assert!(matches!(
+            hud_visibility("failed-with-text"),
+            HudVisibility::Show
+        ));
+    }
+
+    #[test]
+    fn terminal_states_hide_soon() {
+        assert!(matches!(hud_visibility("success"), HudVisibility::HideSoon));
+        assert!(matches!(hud_visibility("cancelled"), HudVisibility::HideSoon));
+        assert!(matches!(hud_visibility("empty"), HudVisibility::HideSoon));
+    }
+
+    #[test]
+    fn idle_hides_now_and_unknown_keeps() {
+        assert!(matches!(hud_visibility("idle"), HudVisibility::HideNow));
+        assert!(matches!(hud_visibility("whatever"), HudVisibility::Keep));
+    }
+
+    #[test]
+    fn nyvox_windows_are_self_targets() {
+        use nyvox_core::insertion::FocusTarget;
+        assert_eq!(
+            focus_target_for_label(Some(MAIN_LABEL)),
+            FocusTarget::NyvoxWindow
+        );
+        assert_eq!(
+            focus_target_for_label(Some(HUD_LABEL)),
+            FocusTarget::NyvoxWindow
+        );
+    }
+
+    #[test]
+    fn external_and_none_focus_are_not_self_targets() {
+        use nyvox_core::insertion::FocusTarget;
+        assert_eq!(
+            focus_target_for_label(Some("com.apple.TextEdit")),
+            FocusTarget::ExternalApplication
+        );
+        assert_eq!(focus_target_for_label(None), FocusTarget::NoActiveTarget);
+    }
+
+    #[test]
+    fn focus_on_nyvox_window_forces_clipboard_only() {
+        use nyvox_core::insertion::{output_mode_for_focus, OutputMode};
+        // A hotkey fired while the settings or HUD window is focused must never
+        // auto-insert back into Nyvox.
+        for label in [MAIN_LABEL, HUD_LABEL] {
+            let target = focus_target_for_label(Some(label));
+            assert_eq!(
+                output_mode_for_focus(OutputMode::AutoInsert, target),
+                OutputMode::ClipboardOnly
+            );
+        }
+    }
+
+    #[test]
+    fn connection_messages_are_non_empty_for_known_codes() {
+        for code in [
+            StableErrorCode::ConfigurationMissing,
+            StableErrorCode::CredentialMissing,
+            StableErrorCode::ProviderAuthFailed,
+            StableErrorCode::NetworkUnreachable,
+            StableErrorCode::RecognitionTimeout,
+            StableErrorCode::ProviderIncompatible,
+            StableErrorCode::Internal,
+        ] {
+            assert!(!connection_message(code).is_empty());
+        }
+    }
+
+    #[test]
+    fn classification_labels_are_stable() {
+        assert_eq!(
+            classification_label(ProviderCapabilityClassification::BatchOnly),
+            "batch-only"
+        );
+        assert_eq!(
+            classification_label(ProviderCapabilityClassification::BatchSse),
+            "batch+sse"
+        );
+        assert_eq!(
+            classification_label(ProviderCapabilityClassification::Realtime),
+            "realtime"
+        );
+    }
+
+    #[test]
+    fn failure_result_carries_code_and_message() {
+        let r = ConnectionTestResult::failure(StableErrorCode::ProviderAuthFailed);
+        assert!(!r.ok);
+        assert_eq!(r.error_code.as_deref(), Some("ProviderAuthFailed"));
+        assert!(!r.message.is_empty());
+        assert!(r.classification.is_none());
+    }
 }

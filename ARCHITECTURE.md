@@ -40,8 +40,17 @@ Tauri v2 shell + React/Vite UI
 | `crates/nyvox-core` | Platform-neutral session, shared types, engine/post-processing/insertion/settings/diagnostics contracts. |
 | `crates/nyvox-platform-macos` | macOS adapter boundary for future permissions, hotkey, insertion, keychain work. |
 | `crates/nyvox-engine-openai` | OpenAI-compatible backend boundary; HTTP/SSE implementation lands in later tasks. |
-| `src-tauri` | Tauri v2 Rust shell. |
-| `ui` | React + Vite frontend for settings/HUD/onboarding surfaces. |
+| `src-tauri` | Tauri v2 Rust shell. Owns two windows (`main` settings, `hud` overlay), HUD show/hide arbitration, and the session-event broadcast seam. |
+| `ui` | React + Vite frontend with two entries: `index.html` (settings shell + onboarding wizard) and `hud.html` (floating HUD). |
+
+## UI surface model
+
+Nyvox runs **two windows**, not one combined GUI:
+
+- **Settings window (`main`)** — a sidebar app (General / Recognition / Input / Output / Privacy / Diagnostics / About). Until first-run onboarding completes, a wizard takes over the window. Closing this window hides it; the background listener and HUD stay alive (Quit is the only way to terminate, via the app menu).
+- **HUD window (`hud`)** — a borderless, transparent, always-on-top overlay that does not appear in the Dock/Alt-Tab and does not steal focus. It is hidden by default and shown only while a voice session needs feedback. Visibility is arbitrated in Rust (`dispatch_session_event` → show / hide-soon / hide-now), and content is driven by `session-event` Tauri events — there is no mock/preview surface and no demo session-event command.
+
+The capture runtime that emits real session events is a later milestone; `dispatch_session_event` and the `cancel_active_session` / `retry_insertion` commands are the seams it will drive. A DEV-only fixture (`hud.html?debug=1`) exercises HUD visuals without that runtime.
 
 ## Design principles
 

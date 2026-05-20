@@ -1,0 +1,80 @@
+## ADDED Requirements
+
+### Requirement: Global hotkey starts and stops capture
+The system SHALL register a global hotkey and use it to drive the voice capture session according to the configured activation mode.
+
+#### Scenario: Push-to-talk hold
+- **WHEN** activation mode is push-to-talk and the user presses and holds the registered hotkey
+- **THEN** a voice session starts and recording continues until the hotkey is released, at which point recording stops
+
+#### Scenario: Toggle press
+- **WHEN** activation mode is toggle and the user presses the registered hotkey
+- **THEN** a voice session starts recording, and a subsequent press of the hotkey stops recording
+
+#### Scenario: Hotkey while a session is active
+- **WHEN** the hotkey fires while a session is already in a non-idle state in a way the activation mode does not expect
+- **THEN** the runtime follows the core session rules (e.g., rejects an overlapping start) and does not create a second concurrent capture
+
+#### Scenario: Hotkey cannot be registered
+- **WHEN** the configured hotkey cannot be registered (e.g., it is a bare modifier the platform shortcut API does not support, or it conflicts)
+- **THEN** the runtime records a diagnostic, falls back to the default registrable hotkey, and the application still launches
+
+### Requirement: Microphone capture feeds canonical audio
+The system SHALL capture microphone audio and convert it to the core canonical format before buffering.
+
+#### Scenario: Recording produces canonical audio
+- **WHEN** a session is recording
+- **THEN** captured device audio is converted to 16 kHz mono signed-16-bit PCM and appended to the bounded capture buffer regardless of the device's native sample rate or channel count
+
+#### Scenario: Live audio level feedback
+- **WHEN** audio is being captured during recording
+- **THEN** the runtime emits throttled, drop-tolerant audio-level values derived from the captured signal so the HUD can render a live waveform
+
+#### Scenario: Maximum duration reached
+- **WHEN** recording reaches the configured maximum duration
+- **THEN** the runtime stops recording as if the user ended the session
+
+### Requirement: Capture runtime drives the HUD via session events
+The system SHALL surface the live session through the existing HUD event channel rather than any mock data.
+
+#### Scenario: Recording begins
+- **WHEN** a session transitions to recording
+- **THEN** the HUD window becomes visible and shows the recording state with live audio level
+
+#### Scenario: Recording stops and segment is prepared
+- **WHEN** recording stops and an audio segment is assembled
+- **THEN** the session transitions to a recognizing/processing state surfaced on the HUD
+
+#### Scenario: Cancellation from the HUD
+- **WHEN** the user cancels the active session from the HUD
+- **THEN** the runtime cancels the underlying core session, stops capture, and the HUD shows the cancelled state and hides
+
+#### Scenario: No mock events
+- **WHEN** the capture runtime is active
+- **THEN** all HUD session events originate from the real session and captured audio, never from synthesized fixtures
+
+### Requirement: Captured segment handoff seam
+The system SHALL hand a completed capture to a recognition seam without performing recognition or text insertion in this capability.
+
+#### Scenario: Segment ready
+- **WHEN** recording stops with speech captured above the minimum duration
+- **THEN** the runtime assembles an audio segment with pre/post-roll context and invokes the segment-captured handoff, recording the segment duration in diagnostics
+
+#### Scenario: Silence only
+- **WHEN** recording stops without speech above the configured thresholds
+- **THEN** the runtime completes the session with an empty-input outcome and does not invoke the recognition handoff
+
+#### Scenario: Recognition not yet wired
+- **WHEN** a segment is handed off in this capability
+- **THEN** the session completes with a non-error outcome indicating capture succeeded, and the HUD returns to idle without claiming that text was produced or inserted
+
+### Requirement: Microphone permission and device failures are surfaced
+The system SHALL handle missing microphone permission or unavailable input devices with stable errors rather than crashing or silently failing.
+
+#### Scenario: Microphone permission missing
+- **WHEN** a session starts but microphone access is not granted
+- **THEN** the runtime fails the session with the stable microphone-permission error and the HUD/diagnostics make the cause visible
+
+#### Scenario: No input device
+- **WHEN** no usable input device is available when a session starts
+- **THEN** the runtime fails the session with a stable device-unavailable error and does not leave a stuck recording state
