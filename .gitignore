@@ -2,6 +2,8 @@
 .codex
 .gemini
 .pi
+.antigravitycli
+.agent
 
 /target
 /node_modules
