@@ -71,6 +71,13 @@ pub enum CaptureCommand {
     TailElapsed {
         session_id: u64,
     },
+    /// The realtime recognition worker hit a recoverable transport failure and
+    /// is deferring to the capture worker so the buffered audio can be recognized
+    /// over the batch path. Carries the stable code for diagnostics only — no
+    /// terminal HUD failure has been emitted.
+    RealtimeFailed {
+        code: StableErrorCode,
+    },
 }
 
 struct CaptureFrame {
@@ -105,6 +112,77 @@ fn terminal_hud_state(captured: bool) -> &'static str {
         "success"
     } else {
         "empty"
+    }
+}
+
+/// Whether a realtime recognition failure is worth retrying over the batch path.
+///
+/// Terminal failures share the batch path's preconditions (configuration,
+/// credential) or its provider verdict (auth/quota/rate/compatibility), so a
+/// batch retry would only delay the same error and rob the user of the accurate
+/// message. Everything else — disconnects, protocol errors, timeouts,
+/// backpressure, transport unavailability — is a transport-layer fault the batch
+/// path can recover from using the already-buffered audio.
+fn realtime_failure_is_recoverable(code: StableErrorCode) -> bool {
+    !matches!(
+        code,
+        StableErrorCode::ConfigurationMissing
+            | StableErrorCode::CredentialMissing
+            | StableErrorCode::CredentialStorageUnavailable
+            | StableErrorCode::ProviderAuthFailed
+            | StableErrorCode::ProviderQuotaExhausted
+            | StableErrorCode::ProviderRateLimited
+            | StableErrorCode::ProviderIncompatible
+    )
+}
+
+/// What to do with a realtime worker failure. Kept pure (no side effects) so the
+/// routing contract is unit-testable without a Tauri `AppHandle`.
+#[derive(Debug, PartialEq, Eq)]
+enum RealtimeFailureAction {
+    /// Session superseded/cancelled (`recognition_gen` moved on): drop silently so
+    /// a stale failure never reaches the HUD and no second terminal outcome runs.
+    Drop,
+    /// Recoverable: defer to the capture worker for batch recognition. No terminal
+    /// HUD state is written here.
+    Defer(StableErrorCode),
+    /// Non-recoverable: surface the recovery card directly.
+    Fail(StableErrorCode),
+}
+
+fn decide_realtime_failure(
+    code: StableErrorCode,
+    gen: u64,
+    current_gen: u64,
+) -> RealtimeFailureAction {
+    if current_gen != gen {
+        RealtimeFailureAction::Drop
+    } else if realtime_failure_is_recoverable(code) {
+        RealtimeFailureAction::Defer(code)
+    } else {
+        RealtimeFailureAction::Fail(code)
+    }
+}
+
+/// Terminal-or-defer decision for a realtime worker failure. A recoverable
+/// failure is handed back to the capture [`Worker`] (which recognizes the
+/// buffered audio over the batch path) *without* writing a terminal HUD state; a
+/// non-recoverable failure surfaces the recovery card directly. Either way, a
+/// session that has been superseded/cancelled (`recognition_gen` moved on) is
+/// dropped silently so a stale failure never reaches the HUD.
+fn fail_or_defer(
+    app: &AppHandle,
+    control_tx: &Sender<CaptureCommand>,
+    code: StableErrorCode,
+    recognition_gen: &Arc<AtomicU64>,
+    gen: u64,
+) {
+    match decide_realtime_failure(code, gen, recognition_gen.load(Ordering::SeqCst)) {
+        RealtimeFailureAction::Drop => {}
+        RealtimeFailureAction::Defer(code) => {
+            let _ = control_tx.send(CaptureCommand::RealtimeFailed { code });
+        }
+        RealtimeFailureAction::Fail(code) => emit_failure(app, code, ""),
     }
 }
 
@@ -209,19 +287,21 @@ fn run_recognition(
 
 fn spawn_realtime_recognition(
     app: AppHandle,
+    control_tx: Sender<CaptureCommand>,
     gen: u64,
     recognition_gen: Arc<AtomicU64>,
     warm_session: Option<Box<dyn RealtimeTranscriptionSession + Send>>,
 ) -> SyncSender<RealtimeCaptureCommand> {
     let (tx, rx) = std::sync::mpsc::sync_channel(REALTIME_QUEUE_CAPACITY);
     std::thread::spawn(move || {
-        run_realtime_recognition(app, rx, gen, recognition_gen, warm_session)
+        run_realtime_recognition(app, control_tx, rx, gen, recognition_gen, warm_session)
     });
     tx
 }
 
 fn run_realtime_recognition(
     app: AppHandle,
+    control_tx: Sender<CaptureCommand>,
     rx: Receiver<RealtimeCaptureCommand>,
     gen: u64,
     recognition_gen: Arc<AtomicU64>,
@@ -230,15 +310,23 @@ fn run_realtime_recognition(
     let valid = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == gen;
     let settings = load_settings(&app);
     if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
-        if valid(&recognition_gen) {
-            emit_failure(&app, StableErrorCode::ConfigurationMissing, "");
-        }
+        fail_or_defer(
+            &app,
+            &control_tx,
+            StableErrorCode::ConfigurationMissing,
+            &recognition_gen,
+            gen,
+        );
         return;
     }
     let Some(credential) = current_credential(&app) else {
-        if valid(&recognition_gen) {
-            emit_failure(&app, StableErrorCode::CredentialMissing, "");
-        }
+        fail_or_defer(
+            &app,
+            &control_tx,
+            StableErrorCode::CredentialMissing,
+            &recognition_gen,
+            gen,
+        );
         return;
     };
     let config = build_engine_config(&settings, &credential);
@@ -251,9 +339,7 @@ fn run_realtime_recognition(
     let realtime_model = match config.realtime_model(&recognition_options) {
         Ok(model) => model,
         Err(code) => {
-            if valid(&recognition_gen) {
-                emit_failure(&app, code, "");
-            }
+            fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
             return;
         }
     };
@@ -268,18 +354,14 @@ fn run_realtime_recognition(
         let engine = match OpenAiCompatibleEngine::new(config) {
             Ok(engine) => engine,
             Err(code) => {
-                if valid(&recognition_gen) {
-                    emit_failure(&app, code, "");
-                }
+                fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
                 return;
             }
         };
         match engine.open_realtime_session(&realtime_options) {
             Ok(session) => session,
             Err(code) => {
-                if valid(&recognition_gen) {
-                    emit_failure(&app, code, "");
-                }
+                fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
                 return;
             }
         }
@@ -321,9 +403,7 @@ fn run_realtime_recognition(
                     capture_time,
                 }) {
                     let _ = session.close();
-                    if valid(&recognition_gen) {
-                        emit_failure(&app, code, "");
-                    }
+                    fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
                     return;
                 }
                 loop {
@@ -338,17 +418,20 @@ fn run_realtime_recognition(
                             gen,
                         ) {
                             RealtimeEventOutcome::Continue => {}
-                            RealtimeEventOutcome::Finished | RealtimeEventOutcome::Failed => {
+                            RealtimeEventOutcome::Finished => {
                                 let _ = session.close();
+                                return;
+                            }
+                            RealtimeEventOutcome::Failed(code) => {
+                                let _ = session.close();
+                                fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
                                 return;
                             }
                         },
                         Ok(None) => break,
                         Err(code) => {
                             let _ = session.close();
-                            if valid(&recognition_gen) {
-                                emit_failure(&app, code, "");
-                            }
+                            fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
                             return;
                         }
                     }
@@ -357,9 +440,7 @@ fn run_realtime_recognition(
             RealtimeCaptureCommand::Commit => {
                 if let Err(code) = session.commit() {
                     let _ = session.close();
-                    if valid(&recognition_gen) {
-                        emit_failure(&app, code, "");
-                    }
+                    fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
                     return;
                 }
                 loop {
@@ -374,21 +455,30 @@ fn run_realtime_recognition(
                             gen,
                         ) {
                             RealtimeEventOutcome::Continue => {}
-                            RealtimeEventOutcome::Finished | RealtimeEventOutcome::Failed => {
+                            RealtimeEventOutcome::Finished => {
                                 let _ = session.close();
+                                return;
+                            }
+                            RealtimeEventOutcome::Failed(code) => {
+                                let _ = session.close();
+                                fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
                                 return;
                             }
                         },
                         Ok(None) => {
                             let _ = session.close();
-                            emit_failure(&app, StableErrorCode::RealtimeProtocolError, "");
+                            fail_or_defer(
+                                &app,
+                                &control_tx,
+                                StableErrorCode::RealtimeProtocolError,
+                                &recognition_gen,
+                                gen,
+                            );
                             return;
                         }
                         Err(code) => {
                             let _ = session.close();
-                            if valid(&recognition_gen) {
-                                emit_failure(&app, code, "");
-                            }
+                            fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
                             return;
                         }
                     }
@@ -406,7 +496,10 @@ fn run_realtime_recognition(
 enum RealtimeEventOutcome {
     Continue,
     Finished,
-    Failed,
+    /// A recoverable transport/protocol fault. The caller decides whether to
+    /// defer to the batch path or surface a terminal failure via [`fail_or_defer`];
+    /// this handler never writes a terminal HUD state itself.
+    Failed(StableErrorCode),
 }
 
 fn handle_realtime_event(
@@ -436,18 +529,17 @@ fn handle_realtime_event(
         } => {
             partials.flush(app);
             if item_id.is_some() && item_id != *committed_item {
-                emit_failure(app, StableErrorCode::RealtimeProtocolError, "");
-                RealtimeEventOutcome::Failed
+                RealtimeEventOutcome::Failed(StableErrorCode::RealtimeProtocolError)
             } else if recognition_gen.load(Ordering::SeqCst) == gen {
                 handle_final_text(app, settings, &transcript, recognition_gen, gen);
                 RealtimeEventOutcome::Finished
             } else {
-                RealtimeEventOutcome::Failed
+                // Session superseded/cancelled; stop without a terminal write.
+                RealtimeEventOutcome::Failed(StableErrorCode::RealtimeProtocolError)
             }
         }
         RealtimeTranscriptEvent::Closed => {
-            emit_failure(app, StableErrorCode::RealtimeProtocolError, "");
-            RealtimeEventOutcome::Failed
+            RealtimeEventOutcome::Failed(StableErrorCode::RealtimeProtocolError)
         }
     }
 }
@@ -668,6 +760,11 @@ struct Worker {
     recognition_gen: Arc<AtomicU64>,
     realtime_tx: Option<SyncSender<RealtimeCaptureCommand>>,
     realtime_degraded: Option<StableErrorCode>,
+    /// True once finalization has been handed off to the realtime worker and we
+    /// are awaiting its final transcript. If the realtime worker then reports a
+    /// recoverable failure, the batch fallback runs against the still-buffered
+    /// audio instead of failing the session.
+    awaiting_realtime_final: bool,
     ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
     callback_enqueue_samples: VecDeque<Duration>,
     callback_enqueue_p95: Option<Duration>,
@@ -700,6 +797,7 @@ impl Worker {
             recognition_gen: Arc::new(AtomicU64::new(0)),
             realtime_tx: None,
             realtime_degraded: None,
+            awaiting_realtime_final: false,
             ingress_diagnostics,
             callback_enqueue_samples: VecDeque::with_capacity(128),
             callback_enqueue_p95: None,
@@ -713,6 +811,7 @@ impl Worker {
             CaptureCommand::Released => self.on_released(),
             CaptureCommand::Cancel => self.on_cancel(),
             CaptureCommand::TailElapsed { session_id } => self.on_tail_elapsed(session_id),
+            CaptureCommand::RealtimeFailed { code } => self.on_realtime_failed(code),
         }
     }
 
@@ -735,6 +834,7 @@ impl Worker {
     fn on_cancel(&mut self) {
         // Invalidate any in-flight recognition so its result is discarded.
         self.recognition_gen.fetch_add(1, Ordering::SeqCst);
+        self.awaiting_realtime_final = false;
         if !self.recording {
             return;
         }
@@ -744,6 +844,24 @@ impl Worker {
         let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
         let _ = self.session.cancel();
         self.dispatch(self.payload("state-transition", "cancelled"));
+    }
+
+    /// The realtime worker hit a recoverable transport failure and deferred to
+    /// us. Mark the session degraded and recover via the batch path. Mid-recording
+    /// we just keep buffering and `finish_recording` takes the batch branch; if we
+    /// had already handed off finalization we run the batch fallback now against
+    /// the still-buffered audio. A superseded/cancelled session (not recording and
+    /// not awaiting a final) is ignored.
+    fn on_realtime_failed(&mut self, code: StableErrorCode) {
+        self.realtime_tx = None;
+        if self.realtime_degraded.is_none() {
+            self.realtime_degraded = Some(code);
+        }
+        if self.awaiting_realtime_final {
+            self.awaiting_realtime_final = false;
+            let segment = self.current_segment();
+            self.run_batch_fallback(segment);
+        }
     }
 
     fn on_frame(
@@ -810,6 +928,7 @@ impl Worker {
         self.session.set_activation_mode(self.mode);
         self.buffer = BoundedAudioBuffer::new(to_capture_limits(&settings.capture_limits));
         self.realtime_degraded = None;
+        self.awaiting_realtime_final = false;
         self.callback_enqueue_samples.clear();
         self.callback_enqueue_p95 = None;
         self.dropped_capture_frames = 0;
@@ -821,6 +940,7 @@ impl Worker {
             .and_then(|credential| take_warmed_realtime_session(&self.app, &settings, &credential));
         self.realtime_tx = Some(spawn_realtime_recognition(
             self.app.clone(),
+            self.control_tx.clone(),
             gen,
             Arc::clone(&self.recognition_gen),
             warm_session,
@@ -878,13 +998,7 @@ impl Worker {
         self.tail_finalizing = false;
         self.stream = None;
 
-        let total = self.buffer.total_recorded_duration();
-        let segment = self.buffer.segment_with_context(
-            SegmentId(self.next_segment_id),
-            Duration::ZERO,
-            total,
-        );
-        self.next_segment_id += 1;
+        let segment = self.current_segment();
 
         let activity = self.vad.detect(&segment);
         if activity.is_speech {
@@ -894,24 +1008,44 @@ impl Worker {
                 && self.realtime_degraded.is_none()
                 && self.send_realtime_control(RealtimeCaptureCommand::Commit)
             {
-                // The realtime worker owns final handling from here.
+                // The realtime worker owns final handling from here. Watch for a
+                // recoverable failure so we can fall back to the buffered audio.
+                self.awaiting_realtime_final = true;
             } else {
-                if let Some(code) = self.realtime_degraded {
-                    self.dispatch_downgraded(code);
-                }
-                let gen = self.recognition_gen.load(Ordering::SeqCst);
-                spawn_recognition(
-                    self.app.clone(),
-                    segment,
-                    gen,
-                    Arc::clone(&self.recognition_gen),
-                );
+                self.run_batch_fallback(segment);
             }
         } else {
             let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
             let _ = self.session.complete_silence_only();
             self.dispatch(self.payload("state-transition", terminal_hud_state(false)));
         }
+    }
+
+    /// Snapshot the full buffered recording as an `AudioSegment`.
+    fn current_segment(&mut self) -> AudioSegment {
+        let total = self.buffer.total_recorded_duration();
+        let segment =
+            self.buffer
+                .segment_with_context(SegmentId(self.next_segment_id), Duration::ZERO, total);
+        self.next_segment_id += 1;
+        segment
+    }
+
+    /// Recognize the buffered audio over the batch path. Used both when the
+    /// realtime path was already degraded at finalize and when a recoverable
+    /// realtime failure surfaces after finalization was handed off. The HUD stays
+    /// in `recognizing`; the recovery card is reserved for a batch failure.
+    fn run_batch_fallback(&mut self, segment: AudioSegment) {
+        if let Some(code) = self.realtime_degraded {
+            self.dispatch_downgraded(code);
+        }
+        let gen = self.recognition_gen.load(Ordering::SeqCst);
+        spawn_recognition(
+            self.app.clone(),
+            segment,
+            gen,
+            Arc::clone(&self.recognition_gen),
+        );
     }
 
     fn send_realtime_control(&mut self, command: RealtimeCaptureCommand) -> bool {
@@ -940,13 +1074,12 @@ impl Worker {
         self.dispatch(payload);
     }
 
+    /// Recoverable degradation is presented quietly: stay in `recognizing` with
+    /// at most a faint hint. The stable code is retained for diagnostics only.
     fn dispatch_downgraded(&mut self, code: StableErrorCode) {
         let mut payload = self.payload("diagnostics", "recognizing");
         payload.error_code = Some(format!("{code:?}"));
-        payload.message = Some(format!(
-            "{} 已改用非 optimized 辨識路徑。",
-            connection_message(code)
-        ));
+        payload.message = Some("重新辨識中…".to_owned());
         self.dispatch(payload);
     }
 
@@ -1059,6 +1192,64 @@ mod tests {
     fn terminal_state_maps_capture_vs_silence() {
         assert_eq!(terminal_hud_state(true), "success");
         assert_eq!(terminal_hud_state(false), "empty");
+    }
+
+    #[test]
+    fn recoverable_realtime_failures_defer_to_batch() {
+        // Transport-layer faults: the batch path can still recognize the buffered
+        // audio, so the realtime worker defers instead of failing the session.
+        for code in [
+            StableErrorCode::RealtimeProtocolError,
+            StableErrorCode::RealtimeUnavailable,
+            StableErrorCode::RealtimeBackpressure,
+            StableErrorCode::RecognitionTimeout,
+            StableErrorCode::NetworkUnreachable,
+        ] {
+            assert!(
+                realtime_failure_is_recoverable(code),
+                "{code:?} should be recoverable"
+            );
+            assert_eq!(
+                decide_realtime_failure(code, 7, 7),
+                RealtimeFailureAction::Defer(code),
+                "{code:?} should defer to batch"
+            );
+        }
+    }
+
+    #[test]
+    fn non_recoverable_realtime_failures_fail_directly() {
+        // Shared preconditions / provider verdicts: a batch retry would fail the
+        // same way, so surface the accurate error directly without a batch attempt.
+        for code in [
+            StableErrorCode::ConfigurationMissing,
+            StableErrorCode::CredentialMissing,
+            StableErrorCode::CredentialStorageUnavailable,
+            StableErrorCode::ProviderAuthFailed,
+            StableErrorCode::ProviderQuotaExhausted,
+            StableErrorCode::ProviderRateLimited,
+            StableErrorCode::ProviderIncompatible,
+        ] {
+            assert!(
+                !realtime_failure_is_recoverable(code),
+                "{code:?} should not be recoverable"
+            );
+            assert_eq!(
+                decide_realtime_failure(code, 7, 7),
+                RealtimeFailureAction::Fail(code),
+                "{code:?} should fail directly"
+            );
+        }
+    }
+
+    #[test]
+    fn superseded_session_drops_realtime_failure() {
+        // A recoverable code on a stale generation must neither emit a terminal
+        // failure nor trigger a second (batch) terminal outcome.
+        assert_eq!(
+            decide_realtime_failure(StableErrorCode::RealtimeProtocolError, 3, 4),
+            RealtimeFailureAction::Drop,
+        );
     }
 
     #[test]
