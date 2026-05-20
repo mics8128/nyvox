@@ -58,9 +58,9 @@ export function RecognitionForm(props: {
   const runCascade = useCallback(
     async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
       const ep = nextEndpoint.trim();
-      const md = nextModel.trim();
+      let md = nextModel.trim();
       if (ep === "" || md === "") {
-        setPill({ kind: "idle", text: "請輸入 endpoint 與 model" });
+        setPill({ kind: "idle", text: "請先填入端點與模型" });
         return;
       }
       setPill({ kind: "checking", text: "連線中…" });
@@ -82,6 +82,14 @@ export function RecognitionForm(props: {
           setDiscoveryUnavailable(discovery.discovery_unavailable);
           if (discovery.ok) {
             setModels(discovery.models);
+            // Don't resolve/persist a profile for a model the account can't use:
+            // if the saved model isn't in the discovered list, switch to the
+            // recommended available one before resolving.
+            if (discovery.default_model && !discovery.models.some((m) => m.id === md)) {
+              md = discovery.default_model;
+              setModel(md);
+              onSaved(await saveRecognitionSettings(ep, md, nextCustom));
+            }
           } else if (!discovery.discovery_unavailable) {
             setPill({ kind: "error", text: discovery.message });
             return;
@@ -156,7 +164,7 @@ export function RecognitionForm(props: {
   return (
     <div className="rec-form">
       <div className="form-row">
-        <span>供應商</span>
+        <span>Provider</span>
         <div className="seg">
           <button
             className={!custom ? "seg-item active" : "seg-item"}
@@ -203,7 +211,7 @@ export function RecognitionForm(props: {
       </label>
 
       <div className="form-row">
-        <span>連線狀態</span>
+        <span>Connection</span>
         <span className={`status-pill pill-${pill.kind}`}>
           {pill.kind === "checking" ? "● " : ""}
           {pill.text}
@@ -238,13 +246,13 @@ export function RecognitionForm(props: {
       {custom ? (
         <p className="form-hint">自訂端點請手動輸入模型名稱（已知名稱直接套用能力，否則以行為偵測判斷）。</p>
       ) : discoveryUnavailable ? (
-        <p className="form-hint">此端點未提供 /v1/models 清單，請手動輸入 model（將以行為偵測判斷能力）。</p>
+        <p className="form-hint">此端點未提供 /v1/models 清單，請手動輸入模型（將以行為偵測判斷能力）。</p>
       ) : null}
 
       {/* Path preference: shown only when more than one path is proven. */}
       {profile.offers_path_choice && (
         <div className="form-row">
-          <span>體驗偏好</span>
+          <span>Experience</span>
           <div className="seg">
             <button
               className={settings.path_preference === "robust" ? "seg-item active" : "seg-item"}
@@ -266,7 +274,7 @@ export function RecognitionForm(props: {
       {profile.realtime_only && (
         <>
           <label className="form-row">
-            <span>備援模型</span>
+            <span>Fallback model</span>
             <input
               type="text"
               value={settings.fallback_model}

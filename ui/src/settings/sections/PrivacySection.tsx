@@ -13,7 +13,7 @@ export function PrivacySection(props: {
   return (
     <Section
       title="Privacy"
-      description="了解您的語音資料與 API 金鑰的安全防護機制。"
+      description="檢視語音資料與 API 金鑰的安全防護機制。"
     >
       <Card title="Remote recognition disclosure">
         <Field label="Acknowledged">

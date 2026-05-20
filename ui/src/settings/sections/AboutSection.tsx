@@ -38,7 +38,7 @@ export function AboutSection(props: {
           <code>{version}</code>
         </Field>
         <Field label="Platform">macOS（Windows 後續迭代）</Field>
-        <Field label="Recognition">OpenAI-compatible cloud STT（MVP）</Field>
+        <Field label="Provider">OpenAI-compatible cloud STT（MVP）</Field>
       </Card>
 
       <Card title="Advanced">

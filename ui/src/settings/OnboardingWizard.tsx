@@ -15,7 +15,7 @@ type StepId = "disclosure" | "recognition" | "permissions" | "hotkey" | "test";
 
 const STEPS: { id: StepId; label: string }[] = [
   { id: "disclosure", label: "Disclosure" },
-  { id: "recognition", label: "Recognition" },
+  { id: "recognition", label: "Provider" },
   { id: "permissions", label: "Permissions" },
   { id: "hotkey", label: "Hotkey" },
   { id: "test", label: "Test dictation" },

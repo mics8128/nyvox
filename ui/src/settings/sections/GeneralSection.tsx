@@ -41,7 +41,7 @@ export function GeneralSection(props: {
             <StatusBadge state={ready ? "ok" : "warn"}>{ready ? "ready" : "needs setup"}</StatusBadge>
           )}
         </Field>
-        <Field label="設定精靈" hint="重新執行設定流程以設定權限與服務。">
+        <Field label="Setup wizard" hint="重新執行設定流程以設定權限與服務。">
           <button className="ghost" onClick={reonboard} disabled={busy}>
             {busy ? "開啟中…" : "重新執行設定精靈"}
           </button>

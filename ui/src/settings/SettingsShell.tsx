@@ -29,7 +29,7 @@ export function SettingsShell(props: {
   // Diagnostics is an advanced surface — only listed under developer mode.
   const nav: { id: SectionId; label: string }[] = [
     { id: "general", label: "General" },
-    { id: "recognition", label: "Recognition" },
+    { id: "recognition", label: "Provider" },
     { id: "input", label: "Input" },
     { id: "output", label: "Output" },
     { id: "privacy", label: "Privacy" },

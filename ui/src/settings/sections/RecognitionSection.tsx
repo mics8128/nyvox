@@ -21,7 +21,7 @@ export function RecognitionSection(props: {
   const present = diagnostics.status === "ready" ? diagnostics.value.credential_present : false;
 
   return (
-    <Section title="Recognition" description="設定相容於 OpenAI 格式的語音辨識服務。">
+    <Section title="Provider" description="設定語音辨識的供應商（相容 OpenAI 格式）。">
       <Card title="Setup">
         <RecognitionForm settings={settings} credentialPresent={present} onSaved={onSaved} />
       </Card>

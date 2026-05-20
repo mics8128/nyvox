@@ -52,6 +52,12 @@ const REALTIME_QUEUE_CAPACITY: usize = 64;
 const CAPTURE_FRAME_QUEUE_CAPACITY: usize = 128;
 /// HUD partial transcript cadence cap for provider delta bursts.
 const PARTIAL_CADENCE: Duration = Duration::from_millis(100);
+/// Overall budget for the realtime commit→final transcript wait. If no terminal
+/// transcript arrives within this window, finalize falls back to the batch path
+/// instead of blocking on the per-read socket timeout (which is the long HTTP
+/// timeout). Polled at [`REALTIME_FINAL_POLL`] so the deadline is enforced.
+const REALTIME_FINAL_DEADLINE: Duration = Duration::from_secs(5);
+const REALTIME_FINAL_POLL: Duration = Duration::from_millis(200);
 
 /// Commands the capture worker thread consumes. Sent by the hotkey handler, the
 /// cancel command, and the cpal callback (audio frames).
@@ -533,8 +539,25 @@ fn run_realtime_recognition(
                     );
                     return;
                 }
+                // Bounded commit→final wait: poll on a short interval and give up
+                // after REALTIME_FINAL_DEADLINE, deferring to the batch path rather
+                // than blocking on the long per-read socket timeout if the provider
+                // never sends a terminal transcript.
+                let final_deadline = Instant::now() + REALTIME_FINAL_DEADLINE;
                 loop {
-                    match session.next_event() {
+                    if Instant::now() >= final_deadline {
+                        let _ = session.close();
+                        fail_or_defer_with_text(
+                            &app,
+                            &control_tx,
+                            StableErrorCode::RecognitionTimeout,
+                            &transcript_state.preserved_text(),
+                            &recognition_gen,
+                            gen,
+                        );
+                        return;
+                    }
+                    match session.poll_event(REALTIME_FINAL_POLL) {
                         Ok(Some(event)) => match handle_realtime_event(
                             &app,
                             &settings,
@@ -562,18 +585,9 @@ fn run_realtime_recognition(
                                 return;
                             }
                         },
-                        Ok(None) => {
-                            let _ = session.close();
-                            fail_or_defer_with_text(
-                                &app,
-                                &control_tx,
-                                StableErrorCode::RealtimeProtocolError,
-                                &transcript_state.preserved_text(),
-                                &recognition_gen,
-                                gen,
-                            );
-                            return;
-                        }
+                        // No event yet within the poll window — keep waiting until
+                        // the overall deadline above fires.
+                        Ok(None) => {}
                         Err(code) => {
                             let _ = session.close();
                             fail_or_defer_with_text(
@@ -669,8 +683,13 @@ impl RealtimeTranscriptState {
 
                 let matches_final_commit = match (&self.final_commit_item, item_id.as_deref()) {
                     (Some(expected), Some(actual)) => expected == actual,
-                    (None, None) => self.finalizing,
-                    _ => false,
+                    // No commit item pinned yet: while finalizing, accept the first
+                    // completed transcript as final. Covers providers that send the
+                    // trailing Completed (with or without an item id) before — or
+                    // instead of — the buffer-committed acknowledgement, which would
+                    // otherwise leave the finalize loop waiting until timeout.
+                    (None, _) => self.finalizing,
+                    (Some(_), None) => false,
                 };
                 if self.finalizing && matches_final_commit {
                     self.finalized = true;
@@ -1166,16 +1185,13 @@ impl Worker {
             .store(0, Ordering::Relaxed);
         let gen = self.recognition_gen.load(Ordering::SeqCst);
         // Pick the path from the persisted profile + the user's path preference
-        // (D6). Realtime is used when the profile proves it AND it is preferred
-        // (or it is the only proven path). When the profile is stale/unknown we
-        // attempt realtime and rely on the WS→batch fallback. The default robust
-        // batch+SSE path skips the realtime worker entirely.
+        // (D6). Realtime is used only when a fresh profile proves it AND it is
+        // preferred (or is the only proven path). When the profile is stale/unknown
+        // we fall back to the robust batch path rather than forcing the fragile
+        // realtime worker — capability is re-resolved on the next connect. The
+        // default robust batch+SSE path skips the realtime worker entirely.
         let profile = settings.fresh_profile();
-        let use_realtime = if profile.is_known() {
-            profile.prefers_realtime(settings.path_preference)
-        } else {
-            true
-        };
+        let use_realtime = profile.is_known() && profile.prefers_realtime(settings.path_preference);
         self.realtime_tx = if use_realtime {
             let warm_session = current_credential(&self.app).and_then(|credential| {
                 take_warmed_realtime_session(&self.app, &settings, &credential)
@@ -1647,6 +1663,28 @@ mod tests {
                 transcript: "done".to_owned(),
             }),
             RealtimeTranscriptUpdate::Final("first done".to_owned())
+        );
+        assert!(state.finalized);
+    }
+
+    #[test]
+    fn realtime_state_finalizes_when_completed_precedes_commit() {
+        // server-vad providers can flush the trailing segment's Completed before
+        // (or instead of) the buffer-committed acknowledgement. Finalize must still
+        // terminate rather than wait for a Committed that may never arrive.
+        let mut state = RealtimeTranscriptState::default();
+        let _ = state.apply(RealtimeTranscriptEvent::Delta {
+            item_id: Some("seg".to_owned()),
+            text: "hello".to_owned(),
+            sequence: 1,
+        });
+        state.begin_finalizing();
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Completed {
+                item_id: Some("seg".to_owned()),
+                transcript: "hello world".to_owned(),
+            }),
+            RealtimeTranscriptUpdate::Final("hello world".to_owned())
         );
         assert!(state.finalized);
     }
