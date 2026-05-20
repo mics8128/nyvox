@@ -31,7 +31,7 @@
 - [x] 5.1 Verify ordinary shortcut behavior still works through the standard shortcut backend.
 - [ ] 5.2 Verify Windows low-level bindings for supported F13-F24, media keys, AppsKey, and right-side modifiers; verify rejected reserved/unsupported candidates.
 - [x] 5.3 Verify push-to-talk and toggle activation modes behave identically across the standard and low-level backends.
-- [ ] 5.4 Verify macOS builds are not linked to Windows hook code and existing macOS hotkey behavior is unchanged.
+- [x] 5.4 Verify macOS builds are not linked to Windows hook code and existing macOS hotkey behavior is unchanged.
 - [x] 5.5 Run `cargo test --workspace`, `pnpm --dir ui build`, and `openspec validate add-low-level-hotkey-capture --strict`.
 
 ## 6. Documentation And Archive Readiness
