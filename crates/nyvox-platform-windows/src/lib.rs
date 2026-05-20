@@ -20,6 +20,14 @@ pub struct ClipboardIsolationDiagnostics {
     pub restore_failures: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowsNativeInsertionDiagnostics {
+    pub available: bool,
+    pub backend: &'static str,
+    pub clipboard_free_auto_insert: bool,
+    pub remediation: &'static str,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowsReadinessProbe;
 
@@ -39,6 +47,10 @@ impl WindowsInsertionAdapter {
 
     pub fn reset_clipboard_diagnostics(&self) {
         platform::reset_clipboard_diagnostics();
+    }
+
+    pub fn native_insertion_diagnostics(&self) -> WindowsNativeInsertionDiagnostics {
+        platform::native_insertion_diagnostics()
     }
 
     pub fn clipboard_fallback_user_initiated(&self, text: impl Into<String>) -> InsertionResult {
@@ -81,7 +93,7 @@ impl TextInsertionAdapter for WindowsInsertionAdapter {
                 Ok(()) => InsertionStatus::CopiedToClipboard,
                 Err(error) => InsertionStatus::Failed(error),
             },
-            OutputMode::AutoInsert => match platform::clipboard_paste_insert(&request.text) {
+            OutputMode::AutoInsert => match platform::text_input_insert(&request.text) {
                 Ok(()) => InsertionStatus::Inserted,
                 Err(error) => InsertionStatus::Failed(error),
             },
@@ -127,8 +139,8 @@ mod platform {
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-        VK_CONTROL, VK_V,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+        VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_RETURN, VK_TAB, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -136,7 +148,6 @@ mod platform {
 
     const CLIPBOARD_RESTORE_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
     const CF_UNICODETEXT: u32 = 13;
-
     static CLIPBOARD_DIAGNOSTICS: OnceLock<Mutex<ClipboardIsolationDiagnostics>> = OnceLock::new();
 
     pub(super) fn check_readiness() -> ReadinessReport {
@@ -180,6 +191,20 @@ mod platform {
         }
 
         Ok(())
+    }
+
+    pub(super) fn text_input_insert(text: &str) -> Result<(), StableErrorCode> {
+        check_foreground_insertion_target()?;
+        send_text_like_autohotkey(text)
+    }
+
+    pub(super) fn native_insertion_diagnostics() -> super::WindowsNativeInsertionDiagnostics {
+        super::WindowsNativeInsertionDiagnostics {
+            available: check_foreground_insertion_target().is_ok(),
+            backend: "sendinput-unicode",
+            clipboard_free_auto_insert: true,
+            remediation: "focus-writable-text-target",
+        }
     }
 
     pub(super) fn copy_to_clipboard(text: &str) -> Result<(), StableErrorCode> {
@@ -268,6 +293,60 @@ mod platform {
         }
     }
 
+    fn send_text_like_autohotkey(text: &str) -> Result<(), StableErrorCode> {
+        const MAX_INPUTS_PER_SEND: usize = 4000;
+        let mut inputs = Vec::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        let _ = chars.next();
+                    }
+                    push_key_inputs(&mut inputs, VK_RETURN);
+                }
+                '\n' => push_key_inputs(&mut inputs, VK_RETURN),
+                '\t' => push_key_inputs(&mut inputs, VK_TAB),
+                '\u{8}' => push_key_inputs(&mut inputs, VK_BACK),
+                _ => {
+                    let mut utf16 = [0u16; 2];
+                    for unit in ch.encode_utf16(&mut utf16) {
+                        push_unicode_inputs(&mut inputs, *unit);
+                    }
+                }
+            }
+
+            if inputs.len() >= MAX_INPUTS_PER_SEND {
+                send_input_batch(&mut inputs)?;
+            }
+        }
+        send_input_batch(&mut inputs)
+    }
+
+    fn push_unicode_inputs(inputs: &mut Vec<INPUT>, unit: u16) {
+        inputs.push(unicode_input(unit, false));
+        inputs.push(unicode_input(unit, true));
+    }
+
+    fn push_key_inputs(inputs: &mut Vec<INPUT>, key: VIRTUAL_KEY) {
+        inputs.push(key_input(key, false));
+        inputs.push(key_input(key, true));
+    }
+
+    fn send_input_batch(inputs: &mut Vec<INPUT>) -> Result<(), StableErrorCode> {
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+        let expected = inputs.len() as u32;
+        inputs.clear();
+        if sent == expected {
+            Ok(())
+        } else {
+            Err(StableErrorCode::InsertionTargetLost)
+        }
+    }
+
     fn key_input(key: VIRTUAL_KEY, key_up: bool) -> INPUT {
         INPUT {
             r#type: INPUT_KEYBOARD,
@@ -279,6 +358,25 @@ mod platform {
                         KEYEVENTF_KEYUP
                     } else {
                         Default::default()
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn unicode_input(unit: u16, key_up: bool) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: unit,
+                    dwFlags: if key_up {
+                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                    } else {
+                        KEYEVENTF_UNICODE
                     },
                     time: 0,
                     dwExtraInfo: 0,
@@ -363,6 +461,18 @@ mod platform {
         Err(StableErrorCode::PlatformNotSupportedYet)
     }
 
+    pub(super) fn text_input_insert(_text: &str) -> Result<(), StableErrorCode> {
+        Err(StableErrorCode::PlatformNotSupportedYet)
+    }
+
+    pub(super) fn native_insertion_diagnostics() -> super::WindowsNativeInsertionDiagnostics {
+        super::WindowsNativeInsertionDiagnostics {
+            backend: "unsupported-platform",
+            remediation: "unsupported-platform",
+            ..super::WindowsNativeInsertionDiagnostics::default()
+        }
+    }
+
     pub(super) fn copy_to_clipboard(_text: &str) -> Result<(), StableErrorCode> {
         Err(StableErrorCode::PlatformNotSupportedYet)
     }
@@ -426,6 +536,37 @@ mod tests {
         assert_eq!(
             adapter.clipboard_diagnostics(),
             ClipboardIsolationDiagnostics::default()
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn non_windows_auto_insert_does_not_touch_clipboard_diagnostics() {
+        let adapter = WindowsInsertionAdapter;
+        adapter.reset_clipboard_diagnostics();
+
+        let result = adapter.insert_text(InsertionRequest {
+            text: "final text".to_owned(),
+            output_mode: OutputMode::AutoInsert,
+        });
+
+        assert_eq!(
+            result.status,
+            InsertionStatus::Failed(StableErrorCode::PlatformNotSupportedYet)
+        );
+        assert_eq!(
+            adapter.clipboard_diagnostics(),
+            ClipboardIsolationDiagnostics::default()
+        );
+    }
+
+    #[test]
+    fn native_insertion_diagnostics_declares_auto_insert_clipboard_free() {
+        let adapter = WindowsInsertionAdapter;
+        assert!(
+            adapter
+                .native_insertion_diagnostics()
+                .clipboard_free_auto_insert
         );
     }
 }

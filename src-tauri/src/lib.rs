@@ -82,6 +82,10 @@ struct UiDiagnostics {
     credential_store_label: &'static str,
     accessibility_label: &'static str,
     input_monitoring_label: &'static str,
+    windows_native_insertion_available: bool,
+    windows_native_insertion_backend: &'static str,
+    windows_native_insertion_remediation: &'static str,
+    windows_native_insertion_clipboard_free_auto_insert: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -194,6 +198,8 @@ pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
         PlatformNotSupportedYet => "此平台暫不支援該功能。",
         CredentialStorageUnavailable => "金鑰儲存空間不可用，無法儲存 API key。",
         DeviceUnavailable => "找不到可用的麥克風裝置。",
+        InsertionTargetMissing => "找不到可寫入的文字目標；請把游標放在文字欄位後再試。",
+        InsertionTargetLost => "Windows 文字輸入目標暫時不可用或已失焦；文字已保留，可重試。",
         SecureInputBlocked => "偵測到安全輸入欄位，文字已保留。",
         _ => "無法完成：請檢查 endpoint、model 與 API key。",
     }
@@ -557,6 +563,7 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         None,
         network,
     );
+    let native_insertion = platform::windows_native_insertion_diagnostics();
 
     UiDiagnostics {
         microphone_ready: snapshot.permissions.microphone_ready,
@@ -596,6 +603,11 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         credential_store_label: platform::credential_store_label(),
         accessibility_label: platform::diagnostics_labels().0,
         input_monitoring_label: platform::diagnostics_labels().1,
+        windows_native_insertion_available: native_insertion.available,
+        windows_native_insertion_backend: native_insertion.backend,
+        windows_native_insertion_remediation: native_insertion.remediation,
+        windows_native_insertion_clipboard_free_auto_insert: native_insertion
+            .clipboard_free_auto_insert,
     }
 }
 

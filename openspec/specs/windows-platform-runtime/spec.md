@@ -2,7 +2,6 @@
 
 ## Purpose
 TBD - created by archiving change add-windows-platform-layer. Update Purpose after archive.
-
 ## Requirements
 ### Requirement: Windows platform adapter is selected at runtime build
 The system SHALL compile and launch on Windows using a Windows platform adapter instead of macOS-only platform symbols.
@@ -52,3 +51,19 @@ The system SHALL report Windows readiness using stable diagnostic fields and Win
 #### Scenario: Windows insertion blocked by target privilege
 - **WHEN** the active target cannot receive injected input because of foreground-target, desktop, or integrity-level restrictions
 - **THEN** diagnostics report insertion as blocked with a stable error and preserve any final transcript for recovery
+
+### Requirement: Windows native insertion diagnostics
+The system SHALL report native Windows text insertion readiness separately from microphone, hotkey, credential, and generic insertion readiness.
+
+#### Scenario: Native insertion ready
+- **WHEN** Nyvox runs on Windows and a foreground text target is available for injected Unicode input
+- **THEN** diagnostics report Windows AutoInsert readiness as healthy and identify the backend as `sendinput-unicode`
+
+#### Scenario: Native insertion target missing
+- **WHEN** Nyvox runs on Windows and no foreground insertion target is available
+- **THEN** diagnostics report Windows AutoInsert readiness as unavailable with guidance to focus a writable text target
+
+#### Scenario: Native insertion clipboard-free
+- **WHEN** Nyvox reports Windows native insertion diagnostics
+- **THEN** diagnostics state that automatic insertion is clipboard-free
+

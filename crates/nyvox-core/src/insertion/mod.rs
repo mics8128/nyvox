@@ -12,7 +12,7 @@ pub enum InsertionBackendKind {
     MacosPasteboardFallback,
     WindowsStub,
     MacosImkFuture,
-    WindowsTsfFuture,
+    WindowsNativeUnicode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,14 +78,14 @@ mod tests {
     }
 
     #[test]
-    fn imk_and_tsf_are_reserved_future_adapter_kinds() {
+    fn native_backend_kinds_are_distinct() {
         assert_ne!(
             InsertionBackendKind::MacosCgEventUnicode,
             InsertionBackendKind::MacosImkFuture
         );
         assert_ne!(
             InsertionBackendKind::WindowsStub,
-            InsertionBackendKind::WindowsTsfFuture
+            InsertionBackendKind::WindowsNativeUnicode
         );
     }
 }

@@ -35,6 +35,10 @@ export type UiDiagnostics = {
   credential_store_label: string;
   accessibility_label: string;
   input_monitoring_label: string;
+  windows_native_insertion_available: boolean;
+  windows_native_insertion_backend: string;
+  windows_native_insertion_remediation: string;
+  windows_native_insertion_clipboard_free_auto_insert: boolean;
 };
 
 // HUD lifecycle states derived from core session events. `failed-with-text`
