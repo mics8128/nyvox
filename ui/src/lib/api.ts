@@ -54,6 +54,18 @@ export function saveRecognitionSettings(
   });
 }
 
+export function saveActivationMode(mode: "push-to-talk" | "toggle"): Promise<UiSettings> {
+  return invoke<UiSettings>("save_activation_mode", { mode });
+}
+
+export function saveRecognitionPrompt(prompt: string): Promise<UiSettings> {
+  return invoke<UiSettings>("save_recognition_prompt", { prompt });
+}
+
+export function setDeveloperMode(enabled: boolean): Promise<UiSettings> {
+  return invoke<UiSettings>("set_developer_mode", { enabled });
+}
+
 // Returns whether a credential is present afterwards. The key is stored in the
 // Keychain by the backend and never read back into JS.
 export function saveApiKey(apiKey: string): Promise<boolean> {
@@ -64,8 +76,10 @@ export function deleteApiKey(): Promise<void> {
   return invoke("delete_api_key");
 }
 
-// Probes the saved endpoint/model/key. Reflects persisted settings, so save first.
-export function testRecognitionConnection(): Promise<ConnectionTestResult> {
+// Unified capability scan: probes the saved endpoint/model/key for batch / SSE /
+// realtime support and persists the detected capability. Reflects persisted
+// settings, so save first. (Backend command name kept for compatibility.)
+export function scanEndpointCapability(): Promise<ConnectionTestResult> {
   return invoke<ConnectionTestResult>("test_recognition_connection");
 }
 

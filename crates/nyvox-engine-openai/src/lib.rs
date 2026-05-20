@@ -390,19 +390,93 @@ impl OpenAiCompatibleEngine {
             }
         };
 
+        // One scan detects the full ladder: after batch/SSE, attempt a bounded
+        // realtime WS append+commit so the highest supported mode is recorded.
+        let realtime_supported = self.probe_realtime(options);
+        let classification = if realtime_supported {
+            ProviderCapabilityClassification::Realtime
+        } else if sse_supported {
+            ProviderCapabilityClassification::BatchSse
+        } else {
+            ProviderCapabilityClassification::BatchOnly
+        };
+
         ProviderCapabilityReport {
-            classification: Some(if sse_supported {
-                ProviderCapabilityClassification::BatchSse
-            } else {
-                ProviderCapabilityClassification::BatchOnly
-            }),
+            classification: Some(classification),
             batch_supported: true,
             sse_supported,
-            realtime_supported: false,
+            realtime_supported,
             upload_metadata: Some(batch.upload_metadata),
             warnings,
             error: None,
         }
+    }
+
+    /// Bounded realtime probe: open a WS session, append a few silent frames,
+    /// commit, and confirm a committed item plus a correlated completed event.
+    /// Returns whether realtime transcription is actually usable for this config.
+    fn probe_realtime(&self, options: &RecognitionOptions) -> bool {
+        let Ok(realtime_model) = self.config.realtime_model(options) else {
+            return false;
+        };
+        let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
+            options,
+            self.config.model.clone(),
+            realtime_model,
+        );
+        let Ok(mut session) = self.open_realtime_session(&realtime_options) else {
+            return false;
+        };
+        for index in 0..3u64 {
+            if session
+                .append_audio(nyvox_core::engine::RealtimeAudioFrame {
+                    pcm_i16: vec![0; 2_400],
+                    format: nyvox_core::audio::CapturedAudioFormat {
+                        sample_rate_hz: 24_000,
+                        channels: 1,
+                    },
+                    capture_time: Duration::from_millis((index + 1) * 100),
+                })
+                .is_err()
+            {
+                let _ = session.close();
+                return false;
+            }
+        }
+        if session.commit().is_err() {
+            let _ = session.close();
+            return false;
+        }
+        let mut committed_item: Option<String> = None;
+        let (mut committed, mut completed, mut correlation) = (false, false, false);
+        for _ in 0..16 {
+            match session.next_event() {
+                Ok(Some(RealtimeTranscriptEvent::Committed { item_id })) => {
+                    committed = true;
+                    committed_item = Some(item_id);
+                }
+                Ok(Some(RealtimeTranscriptEvent::Delta { item_id, .. })) => {
+                    if item_id.is_some() && item_id == committed_item {
+                        correlation = true;
+                    }
+                }
+                Ok(Some(RealtimeTranscriptEvent::Completed { item_id, .. })) => {
+                    completed = true;
+                    if item_id.is_some() && item_id == committed_item {
+                        correlation = true;
+                    }
+                    break;
+                }
+                Ok(Some(RealtimeTranscriptEvent::Closed)) | Ok(None) => break,
+                Ok(Some(_)) => {}
+                Err(_) => {
+                    let _ = session.close();
+                    return false;
+                }
+            }
+        }
+        let _ = session.close();
+        committed && completed && correlation
     }
 
     fn send_raw_transcription_request(

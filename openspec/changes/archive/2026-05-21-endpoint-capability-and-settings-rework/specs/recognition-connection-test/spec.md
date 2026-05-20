@@ -1,0 +1,53 @@
+## MODIFIED Requirements
+
+### Requirement: Test connection against the configured endpoint
+The system SHALL provide a single capability-scan action that probes the configured OpenAI-compatible recognition endpoint using the currently saved endpoint base URL, model, and API key, and reports a stable result without running a full dictation session. The scan SHALL detect the supported recognition ladder — batch, batch+SSE, and realtime (WebSocket audio append/commit) — in one action and report the highest supported mode.
+
+#### Scenario: Successful probe
+- **WHEN** the user triggers the capability-scan action and the endpoint accepts the probe requests
+- **THEN** the system reports success including the detected provider capability classification (`batch-only`, `batch+sse`, or `realtime`)
+
+#### Scenario: Realtime detected
+- **WHEN** the endpoint accepts the realtime WebSocket probe (audio append + commit with a committed item and matching transcript events)
+- **THEN** the scan classifies the endpoint as `realtime`
+
+#### Scenario: Realtime unavailable but SSE works
+- **WHEN** the endpoint passes the batch/SSE probe but the realtime WebSocket probe does not complete append/commit with correlated events
+- **THEN** the scan classifies the endpoint as `batch+sse` (or `batch-only` if SSE also fails) rather than `realtime`
+
+#### Scenario: Authentication failure
+- **WHEN** the capability-scan probe is rejected because the API key is invalid or unauthorized
+- **THEN** the system reports a failure with a stable authentication error and a human-readable message, and does not report success
+
+#### Scenario: Endpoint or network failure
+- **WHEN** the capability-scan probe cannot reach the endpoint or times out
+- **THEN** the system reports a failure distinguishing network-unreachable / timeout from authentication failure
+
+#### Scenario: Missing configuration
+- **WHEN** the capability-scan action runs while the endpoint base URL or model is empty, or no API key is available from the Keychain or environment
+- **THEN** the system reports a configuration/credential-missing failure and does not attempt a network request that cannot succeed
+
+## ADDED Requirements
+
+### Requirement: Detected capability is persisted and reused
+The system SHALL persist the result of the capability scan together with the configuration it was measured against, and SHALL reuse the persisted result instead of re-probing on every session. The scan SHALL run during onboarding and be available on demand; the persisted result SHALL be invalidated when the configuration it was measured against changes.
+
+#### Scenario: Scan result persisted
+- **WHEN** a capability scan completes successfully
+- **THEN** the system persists the detected capability and the endpoint and model it was measured against
+
+#### Scenario: Onboarding records capability
+- **WHEN** the user completes the recognition step of onboarding with a valid endpoint, model, and credential
+- **THEN** the system runs the capability scan and persists the detected capability so later sessions do not need to re-probe
+
+#### Scenario: Persisted result reused without re-probing
+- **WHEN** a voice session starts and a persisted capability exists for the current endpoint and model
+- **THEN** the system uses the persisted capability to select the recognition path without performing a new scan
+
+#### Scenario: Configuration change invalidates the persisted result
+- **WHEN** the endpoint base URL, model, or credential changes
+- **THEN** the persisted capability is invalidated (or marked stale) so it is not used until a new scan is run
+
+#### Scenario: Manual re-scan
+- **WHEN** the user triggers the capability scan again
+- **THEN** the system re-probes and replaces the persisted capability with the new result

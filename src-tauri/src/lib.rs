@@ -17,7 +17,8 @@ use nyvox_core::engine::{
 };
 use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::settings::{
-    ApiKeyCredential, ApiKeyStore, CredentialSource, PersistentSettingsStore, VoiceInputSettings,
+    ApiKeyCredential, ApiKeyStore, CredentialSource, DetectedCapability, PersistentSettingsStore,
+    VoiceInputSettings,
 };
 use nyvox_core::types::{RecognitionOptions, StableErrorCode};
 use nyvox_engine_openai::{
@@ -60,6 +61,13 @@ struct UiSettings {
     onboarding_complete: bool,
     remote_disclosure_acknowledged: bool,
     raw_audio_retention: &'static str,
+    /// Free-text recognition prompt (language guidance lives here).
+    prompt: String,
+    /// Reveals advanced diagnostics / implementation-detail UI when true.
+    developer_mode: bool,
+    /// Capability for the current endpoint/model from the persisted scan, or
+    /// `"unknown"` when never scanned or stale.
+    provider_capability: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -75,8 +83,6 @@ struct UiDiagnostics {
     realtime_endpoint_host: String,
     realtime_model: String,
     selected_upload_encoder: &'static str,
-    network_reachable: bool,
-    last_session_status: &'static str,
     privacy_safe: bool,
     platform: &'static str,
     credential_store_label: &'static str,
@@ -516,6 +522,9 @@ fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
         onboarding_complete: settings.onboarding_complete,
         remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
         raw_audio_retention: "off",
+        developer_mode: settings.developer_mode,
+        provider_capability: settings.fresh_capability().as_str(),
+        prompt: settings.prompt.clone(),
         endpoint_base_url: settings.endpoint_base_url,
         model: settings.model,
         platform: platform::platform_label(),
@@ -530,6 +539,28 @@ fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
 #[tauri::command]
 fn get_voice_input_settings(app: AppHandle) -> UiSettings {
     to_ui_settings(load_settings(&app))
+}
+
+#[tauri::command]
+/// Honest optimized-streaming status derived from the persisted capability scan
+/// rather than a static placeholder.
+fn optimized_streaming_status(
+    settings: &VoiceInputSettings,
+    credential_present: bool,
+    capability: DetectedCapability,
+) -> &'static str {
+    if !credential_present
+        || settings.endpoint_base_url.trim().is_empty()
+        || settings.model.trim().is_empty()
+    {
+        return "blocked";
+    }
+    match capability {
+        DetectedCapability::Realtime => "verified_realtime",
+        DetectedCapability::BatchSse => "batch+sse",
+        DetectedCapability::BatchOnly => "batch-only",
+        DetectedCapability::Unknown => "not_scanned",
+    }
 }
 
 #[tauri::command]
@@ -548,11 +579,17 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
     {
         readiness.input_monitoring_permission = Err(StableErrorCode::HotkeyPermissionMissing);
     }
+    let capability = settings.fresh_capability();
     let snapshot = build_diagnostics_snapshot(
         &readiness,
         &settings,
         credential.as_ref(),
-        ProviderCapability::BatchSse,
+        match capability {
+            DetectedCapability::Realtime => ProviderCapability::Realtime,
+            DetectedCapability::BatchSse => ProviderCapability::BatchSse,
+            DetectedCapability::BatchOnly => ProviderCapability::BatchOnly,
+            DetectedCapability::Unknown => ProviderCapability::Unknown,
+        },
         None,
         None,
         network,
@@ -571,15 +608,12 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
             }
             None => "missing",
         },
-        provider_capability: "batch+sse",
-        optimized_streaming_status: if !snapshot.provider.credential_present
-            || settings.endpoint_base_url.trim().is_empty()
-            || settings.model.trim().is_empty()
-        {
-            "blocked"
-        } else {
-            "not_tested"
-        },
+        provider_capability: capability.as_str(),
+        optimized_streaming_status: optimized_streaming_status(
+            &settings,
+            snapshot.provider.credential_present,
+            capability,
+        ),
         realtime_endpoint_host: OpenAiCompatibleConfig {
             base_url: settings.endpoint_base_url.clone(),
             ..OpenAiCompatibleConfig::default()
@@ -589,8 +623,6 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         .unwrap_or_default(),
         realtime_model: settings.model.clone(),
         selected_upload_encoder: "wav-pcm16",
-        network_reachable: snapshot.network.reachable,
-        last_session_status: "none",
         privacy_safe: snapshot.assert_privacy_safe().is_ok(),
         platform: platform::platform_label(),
         credential_store_label: platform::credential_store_label(),
@@ -684,10 +716,12 @@ fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
     if trimmed.is_empty() {
         clear_api_key(&app);
         clear_realtime_warm(&app);
+        invalidate_detected_capability(&app);
         return Ok(current_credential(&app).is_some());
     }
     clear_realtime_warm(&app);
     store_api_key(&app, trimmed).map_err(|_| "無法寫入憑證儲存".to_owned())?;
+    invalidate_detected_capability(&app);
     Ok(true)
 }
 
@@ -695,7 +729,43 @@ fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
 fn delete_api_key(app: AppHandle) -> Result<(), String> {
     clear_api_key(&app);
     clear_realtime_warm(&app);
+    invalidate_detected_capability(&app);
     Ok(())
+}
+
+/// Persist the activation mode (push-to-talk / toggle).
+#[tauri::command]
+fn save_activation_mode(app: AppHandle, mode: String) -> Result<UiSettings, String> {
+    use nyvox_core::settings::ActivationMode;
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.activation_mode = match mode.as_str() {
+        "toggle" => ActivationMode::Toggle,
+        "push-to-talk" => ActivationMode::PushToTalk,
+        other => return Err(format!("未知的啟動模式：{other}")),
+    };
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+/// Persist the free-text recognition prompt.
+#[tauri::command]
+fn save_recognition_prompt(app: AppHandle, prompt: String) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.prompt = prompt;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+/// Toggle developer mode (reveals advanced diagnostics / debug UI).
+#[tauri::command]
+fn set_developer_mode(app: AppHandle, enabled: bool) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.developer_mode = enabled;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
 }
 
 /// Assemble the engine config from settings + credential. Shared by the
@@ -728,23 +798,77 @@ async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
         return ConnectionTestResult::failure(StableErrorCode::CredentialMissing);
     };
 
+    let measured_endpoint = settings.endpoint_base_url.clone();
+    let measured_model = settings.model.clone();
+    let settings_for_probe = settings.clone();
     let probe = tauri::async_runtime::spawn_blocking(move || {
-        let config = build_engine_config(&settings, &credential);
+        let config = build_engine_config(&settings_for_probe, &credential);
         let options = RecognitionOptions {
-            language_preference: settings.language,
+            language_preference: settings_for_probe.language,
             model: None,
-            prompt: None,
-            partial_transcripts: false,
+            prompt: prompt_option(&settings_for_probe),
+            partial_transcripts: true,
         };
         OpenAiCompatibleEngine::new(config).map(|engine| engine.probe_capabilities(&options))
     })
     .await;
 
-    match probe {
-        Ok(Ok(report)) => ConnectionTestResult::from_report(report),
-        Ok(Err(code)) => ConnectionTestResult::failure(code),
-        Err(_) => ConnectionTestResult::failure(StableErrorCode::Internal),
+    let report = match probe {
+        Ok(Ok(report)) => report,
+        Ok(Err(code)) => return ConnectionTestResult::failure(code),
+        Err(_) => return ConnectionTestResult::failure(StableErrorCode::Internal),
+    };
+
+    // The scan is authoritative: persist the detected capability against the
+    // endpoint/model it was measured against so the runtime reuses it.
+    if let Some(classification) = report.classification {
+        persist_detected_capability(&app, classification, measured_endpoint, measured_model);
     }
+    ConnectionTestResult::from_report(report)
+}
+
+/// Non-empty trimmed prompt, or None so the provider receives no prompt.
+fn prompt_option(settings: &VoiceInputSettings) -> Option<String> {
+    let trimmed = settings.prompt.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn classification_to_capability(c: ProviderCapabilityClassification) -> DetectedCapability {
+    match c {
+        ProviderCapabilityClassification::BatchOnly => DetectedCapability::BatchOnly,
+        ProviderCapabilityClassification::BatchSse => DetectedCapability::BatchSse,
+        ProviderCapabilityClassification::Realtime => DetectedCapability::Realtime,
+    }
+}
+
+/// Persist a scan verdict together with the endpoint/model it was measured against.
+fn persist_detected_capability(
+    app: &AppHandle,
+    classification: ProviderCapabilityClassification,
+    endpoint: String,
+    model: String,
+) {
+    let store = settings_store(app);
+    let Ok(mut settings) = store.load().map(|r| r.settings) else {
+        return;
+    };
+    settings.detected_capability = classification_to_capability(classification);
+    settings.capability_endpoint = endpoint;
+    settings.capability_model = model;
+    let _ = store.save(&settings);
+}
+
+/// Invalidate the persisted capability (e.g. on credential change) so the next
+/// session does not act on a verdict measured under a different credential.
+fn invalidate_detected_capability(app: &AppHandle) {
+    let store = settings_store(app);
+    let Ok(mut settings) = store.load().map(|r| r.settings) else {
+        return;
+    };
+    settings.detected_capability = DetectedCapability::Unknown;
+    settings.capability_endpoint = String::new();
+    settings.capability_model = String::new();
+    let _ = store.save(&settings);
 }
 
 #[tauri::command]
@@ -1231,6 +1355,9 @@ pub fn run() {
             accessibility_needs_relaunch,
             restart_app,
             save_recognition_settings,
+            save_activation_mode,
+            save_recognition_prompt,
+            set_developer_mode,
             save_api_key,
             delete_api_key,
             test_recognition_connection,

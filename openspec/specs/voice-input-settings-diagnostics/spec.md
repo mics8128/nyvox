@@ -4,7 +4,7 @@
 TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
 ## Requirements
 ### Requirement: Voice input settings
-The system SHALL provide persistent settings for hotkey behavior, language profile, OpenAI-compatible endpoint, recognition model, capture limits, partial-transcript display preference, output mode, onboarding completion, and remote-disclosure acknowledgement.
+The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint, recognition model, recognition prompt, capture limits, output mode, developer mode, the persisted endpoint capability, onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a user-facing partial-transcript toggle or a language-profile selector; live preview follows the detected capability and language guidance is expressed through the recognition prompt.
 
 #### Scenario: Settings saved
 - **WHEN** the user changes voice input settings
@@ -14,9 +14,13 @@ The system SHALL provide persistent settings for hotkey behavior, language profi
 - **WHEN** a persisted setting is missing, invalid, or unsupported on the current platform
 - **THEN** the system falls back to a safe default and reports the setting issue
 
-#### Scenario: Partial transcript toggle
-- **WHEN** the user enables or disables partial transcript display
-- **THEN** subsequent sessions use the streaming recognition path when enabled and the batch path when disabled, regardless of provider streaming capability
+#### Scenario: Activation mode configured
+- **WHEN** the user selects push-to-talk or toggle activation mode
+- **THEN** the system persists the choice and subsequent sessions use that activation behavior
+
+#### Scenario: Recognition prompt configured
+- **WHEN** the user edits the recognition prompt
+- **THEN** the system persists the prompt and passes exactly its content to the provider as the recognition prompt for subsequent sessions; an empty prompt sends no prompt (and therefore no language hint)
 
 #### Scenario: Output mode configured
 - **WHEN** the user selects auto-insert or clipboard-only output mode
@@ -161,3 +165,18 @@ The settings diagnostics UI SHALL expose an explicit test action that validates 
 #### Scenario: Default diagnostics refresh
 - **WHEN** the diagnostics panel refreshes automatically or the app starts normally
 - **THEN** it MUST NOT run the live streaming API test unless the user explicitly starts it
+
+### Requirement: Developer mode gates advanced diagnostics
+The system SHALL provide a developer-mode setting, off by default, that gates advanced diagnostics and implementation-detail fields. With developer mode off, the user-facing UI SHALL show only the essential surfaces; with it on, the Diagnostics section and advanced fields SHALL be revealed. Any diagnostic field that is shown SHALL reflect a real persisted or measured value, never a hardcoded placeholder.
+
+#### Scenario: Developer mode off (default)
+- **WHEN** developer mode is off
+- **THEN** the Diagnostics section is hidden and advanced fields (credential source, upload encoder, realtime endpoint and model, network internals, capability-scan detail, realtime smoke test, last-session detail) are not shown
+
+#### Scenario: Developer mode on
+- **WHEN** the user enables developer mode
+- **THEN** the Diagnostics section and the advanced fields become visible
+
+#### Scenario: Advanced diagnostics are real, not placeholders
+- **WHEN** advanced diagnostics are shown
+- **THEN** the provider capability reflects the persisted scan result, and any value that cannot be measured or persisted is omitted rather than displayed as a fixed placeholder

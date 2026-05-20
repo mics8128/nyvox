@@ -34,16 +34,6 @@ export function GeneralSection(props: {
       description="檢視目前狀態，並使用快捷鍵啟動語音輸入。"
     >
       <Card title="Status">
-        <Field label="Onboarding">
-          <StatusBadge state={settings.onboarding_complete ? "ok" : "warn"}>
-            {settings.onboarding_complete ? "complete" : "pending"}
-          </StatusBadge>
-        </Field>
-        <Field label="Remote disclosure">
-          <StatusBadge state={settings.remote_disclosure_acknowledged ? "ok" : "warn"}>
-            {settings.remote_disclosure_acknowledged ? "acknowledged" : "required"}
-          </StatusBadge>
-        </Field>
         <Field label="Ready to dictate" hint="確認麥克風、權限與辨識憑證已就緒。">
           {ready === null ? (
             <StatusBadge state="unknown" />

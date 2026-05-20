@@ -17,16 +17,6 @@ type SectionId =
   | "diagnostics"
   | "about";
 
-const NAV: { id: SectionId; label: string }[] = [
-  { id: "general", label: "General" },
-  { id: "recognition", label: "Recognition" },
-  { id: "input", label: "Input" },
-  { id: "output", label: "Output" },
-  { id: "privacy", label: "Privacy" },
-  { id: "diagnostics", label: "Diagnostics" },
-  { id: "about", label: "About" },
-];
-
 export function SettingsShell(props: {
   settings: UiSettings;
   diagnostics: Loadable<UiDiagnostics>;
@@ -36,16 +26,32 @@ export function SettingsShell(props: {
   const { settings, diagnostics, onReloadDiagnostics, onSettingsChanged } = props;
   const [selected, setSelected] = useState<SectionId>("general");
 
+  // Diagnostics is an advanced surface — only listed under developer mode.
+  const nav: { id: SectionId; label: string }[] = [
+    { id: "general", label: "General" },
+    { id: "recognition", label: "Recognition" },
+    { id: "input", label: "Input" },
+    { id: "output", label: "Output" },
+    { id: "privacy", label: "Privacy" },
+    ...(settings.developer_mode
+      ? [{ id: "diagnostics" as const, label: "Diagnostics" }]
+      : []),
+    { id: "about", label: "About" },
+  ];
+
+  // If developer mode was just turned off while Diagnostics was open, fall back.
+  const active = selected === "diagnostics" && !settings.developer_mode ? "general" : selected;
+
   return (
     <div className="shell">
       <nav className="sidebar" aria-label="Settings sections">
         <div className="brand">Nyvox</div>
         <ul>
-          {NAV.map((item) => (
+          {nav.map((item) => (
             <li key={item.id}>
               <button
-                className={selected === item.id ? "nav-item active" : "nav-item"}
-                aria-current={selected === item.id ? "page" : undefined}
+                className={active === item.id ? "nav-item active" : "nav-item"}
+                aria-current={active === item.id ? "page" : undefined}
                 onClick={() => setSelected(item.id)}
               >
                 {item.label}
@@ -56,14 +62,14 @@ export function SettingsShell(props: {
       </nav>
 
       <main className="content">
-        {selected === "general" && (
+        {active === "general" && (
           <GeneralSection
             settings={settings}
             diagnostics={diagnostics}
             onSettingsChanged={onSettingsChanged}
           />
         )}
-        {selected === "recognition" && (
+        {active === "recognition" && (
           <RecognitionSection
             settings={settings}
             diagnostics={diagnostics}
@@ -73,15 +79,19 @@ export function SettingsShell(props: {
             }}
           />
         )}
-        {selected === "input" && <InputSection settings={settings} />}
-        {selected === "output" && <OutputSection settings={settings} />}
-        {selected === "privacy" && (
+        {active === "input" && (
+          <InputSection settings={settings} onSettingsChanged={onSettingsChanged} />
+        )}
+        {active === "output" && <OutputSection settings={settings} />}
+        {active === "privacy" && (
           <PrivacySection settings={settings} diagnostics={diagnostics} />
         )}
-        {selected === "diagnostics" && (
+        {active === "diagnostics" && settings.developer_mode && (
           <DiagnosticsSection diagnostics={diagnostics} onReload={onReloadDiagnostics} />
         )}
-        {selected === "about" && <AboutSection />}
+        {active === "about" && (
+          <AboutSection settings={settings} onSettingsChanged={onSettingsChanged} />
+        )}
       </main>
     </div>
   );

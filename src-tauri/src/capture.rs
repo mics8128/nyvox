@@ -27,7 +27,7 @@ use nyvox_core::post_processing::{BasicTextPostProcessor, TextPostProcessor, Tex
 use nyvox_core::session::{
     CaptureLimits, CoreVoiceCaptureSession, VoiceCaptureSession, DEFAULT_FINAL_CAPTURE_TAIL,
 };
-use nyvox_core::settings::{ActivationMode, CaptureLimitSettings};
+use nyvox_core::settings::{ActivationMode, CaptureLimitSettings, DetectedCapability};
 use nyvox_core::types::{
     AudioSegment, RecognitionOptions, SegmentId, SessionId, StableErrorCode, TranscriptResult,
 };
@@ -113,6 +113,12 @@ fn terminal_hud_state(captured: bool) -> &'static str {
     } else {
         "empty"
     }
+}
+
+/// Non-empty trimmed recognition prompt, or None so the provider receives none.
+fn prompt_option(settings: &nyvox_core::settings::VoiceInputSettings) -> Option<String> {
+    let trimmed = settings.prompt.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// Whether a realtime recognition failure is worth retrying over the batch path.
@@ -253,7 +259,7 @@ fn run_recognition(
     let options = RecognitionOptions {
         language_preference: settings.language,
         model: None,
-        prompt: None,
+        prompt: prompt_option(&settings),
         partial_transcripts: settings.partial_transcripts,
     };
 
@@ -333,7 +339,7 @@ fn run_realtime_recognition(
     let recognition_options = RecognitionOptions {
         language_preference: settings.language,
         model: None,
-        prompt: None,
+        prompt: prompt_option(&settings),
         partial_transcripts: settings.partial_transcripts,
     };
     let realtime_model = match config.realtime_model(&recognition_options) {
@@ -936,15 +942,29 @@ impl Worker {
             .dropped_frames
             .store(0, Ordering::Relaxed);
         let gen = self.recognition_gen.load(Ordering::SeqCst);
-        let warm_session = current_credential(&self.app)
-            .and_then(|credential| take_warmed_realtime_session(&self.app, &settings, &credential));
-        self.realtime_tx = Some(spawn_realtime_recognition(
-            self.app.clone(),
-            self.control_tx.clone(),
-            gen,
-            Arc::clone(&self.recognition_gen),
-            warm_session,
-        ));
+        // Pick the path from the persisted capability scan: realtime when the
+        // endpoint is verified realtime (or never scanned / stale → attempt it and
+        // rely on the WS→batch fallback). For known batch+sse / batch-only, skip
+        // the realtime worker entirely and recognize over the batch path directly.
+        let capability = settings.fresh_capability();
+        let use_realtime = matches!(
+            capability,
+            DetectedCapability::Realtime | DetectedCapability::Unknown
+        );
+        self.realtime_tx = if use_realtime {
+            let warm_session = current_credential(&self.app).and_then(|credential| {
+                take_warmed_realtime_session(&self.app, &settings, &credential)
+            });
+            Some(spawn_realtime_recognition(
+                self.app.clone(),
+                self.control_tx.clone(),
+                gen,
+                Arc::clone(&self.recognition_gen),
+                warm_session,
+            ))
+        } else {
+            None
+        };
 
         match open_input_stream(self.frame_tx.clone(), Arc::clone(&self.ingress_diagnostics)) {
             Ok(stream) => {

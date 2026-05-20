@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { testRealtimeStreaming } from "../../lib/api";
 import type { Loadable, UiDiagnostics } from "../../lib/types";
-import { Card, Field, Section, StatusBadge, boolBadge } from "../components";
+import { Card, Field, Section, boolBadge } from "../components";
 
 export function DiagnosticsSection(props: {
   diagnostics: Loadable<UiDiagnostics>;
@@ -30,7 +30,6 @@ export function DiagnosticsSection(props: {
 
 function DiagnosticsBody(props: { value: UiDiagnostics }) {
   const d = props.value;
-  const noSession = d.last_session_status === "none";
   const [smoke, setSmoke] = useState<{
     status: "idle" | "running" | "done" | "error";
     message?: string;
@@ -85,7 +84,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Upload encoder">
           <code>{d.selected_upload_encoder}</code>
         </Field>
-        <Field label="Network reachable">{boolBadge(d.network_reachable)}</Field>
+        <Field label="Privacy-safe">{boolBadge(d.privacy_safe)}</Field>
         <div className="section-toolbar">
           <button onClick={runRealtimeSmoke} disabled={smoke.status === "running"}>
             {smoke.status === "running" ? "測試中…" : "測試 realtime 串流"}
@@ -99,19 +98,6 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
             </span>
           </Field>
         )}
-      </Card>
-
-      <Card title="Last session">
-        {noSession ? (
-          <Field label="Status">
-            <StatusBadge state="unknown">no session yet</StatusBadge>
-          </Field>
-        ) : (
-          <Field label="Status">
-            <code>{d.last_session_status}</code>
-          </Field>
-        )}
-        <Field label="Privacy-safe">{boolBadge(d.privacy_safe)}</Field>
       </Card>
     </>
   );

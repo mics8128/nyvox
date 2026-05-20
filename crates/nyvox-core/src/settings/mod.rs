@@ -24,6 +24,65 @@ pub struct VoiceInputSettings {
     pub onboarding_dismissed: bool,
     pub remote_disclosure_acknowledged: bool,
     pub capture_limits: CaptureLimitSettings,
+    /// Free-text recognition prompt sent to the provider. Language guidance is
+    /// expressed here (seeded via the UI placeholder); empty sends no prompt.
+    pub prompt: String,
+    /// Reveals advanced diagnostics / implementation-detail UI when true.
+    pub developer_mode: bool,
+    /// Last capability scan result and the endpoint/model it was measured against.
+    /// Used to pick the recognition path without re-probing every session.
+    pub detected_capability: DetectedCapability,
+    pub capability_endpoint: String,
+    pub capability_model: String,
+}
+
+impl VoiceInputSettings {
+    /// The capability to act on for the *current* endpoint/model: the persisted
+    /// value if it was measured against them, otherwise `Unknown` (stale).
+    pub fn fresh_capability(&self) -> DetectedCapability {
+        if self.capability_endpoint == self.endpoint_base_url
+            && self.capability_model == self.model
+        {
+            self.detected_capability
+        } else {
+            DetectedCapability::Unknown
+        }
+    }
+}
+
+/// Persisted recognition-capability verdict from the unified endpoint scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum DetectedCapability {
+    #[default]
+    Unknown,
+    BatchOnly,
+    BatchSse,
+    Realtime,
+}
+
+impl DetectedCapability {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DetectedCapability::Unknown => "unknown",
+            DetectedCapability::BatchOnly => "batch-only",
+            DetectedCapability::BatchSse => "batch+sse",
+            DetectedCapability::Realtime => "realtime",
+        }
+    }
+
+    pub fn from_str_lenient(value: &str) -> Self {
+        match value {
+            "batch-only" => DetectedCapability::BatchOnly,
+            "batch+sse" => DetectedCapability::BatchSse,
+            "realtime" => DetectedCapability::Realtime,
+            _ => DetectedCapability::Unknown,
+        }
+    }
+
+    /// True when the realtime streaming path should be used for dictation.
+    pub fn prefers_realtime(&self) -> bool {
+        matches!(self, DetectedCapability::Realtime)
+    }
 }
 
 impl VoiceInputSettings {
@@ -78,6 +137,11 @@ impl Default for VoiceInputSettings {
             onboarding_dismissed: false,
             remote_disclosure_acknowledged: false,
             capture_limits: CaptureLimitSettings::default(),
+            prompt: String::new(),
+            developer_mode: false,
+            detected_capability: DetectedCapability::Unknown,
+            capability_endpoint: String::new(),
+            capability_model: String::new(),
         }
     }
 }
@@ -178,6 +242,11 @@ struct SettingsFile {
     max_recording_ms: u64,
     pre_roll_ms: u64,
     post_roll_ms: u64,
+    prompt: String,
+    developer_mode: bool,
+    detected_capability: String,
+    capability_endpoint: String,
+    capability_model: String,
 }
 
 impl SettingsFile {
@@ -200,6 +269,11 @@ impl SettingsFile {
                 pre_roll: Duration::from_millis(self.pre_roll_ms),
                 post_roll: Duration::from_millis(self.post_roll_ms),
             },
+            prompt: self.prompt,
+            developer_mode: self.developer_mode,
+            detected_capability: DetectedCapability::from_str_lenient(&self.detected_capability),
+            capability_endpoint: self.capability_endpoint,
+            capability_model: self.capability_model,
         }
     }
 
@@ -221,7 +295,12 @@ impl SettingsFile {
                 "  \"min_recording_ms\": {},\n",
                 "  \"max_recording_ms\": {},\n",
                 "  \"pre_roll_ms\": {},\n",
-                "  \"post_roll_ms\": {}\n",
+                "  \"post_roll_ms\": {},\n",
+                "  \"prompt\": \"{}\",\n",
+                "  \"developer_mode\": {},\n",
+                "  \"detected_capability\": \"{}\",\n",
+                "  \"capability_endpoint\": \"{}\",\n",
+                "  \"capability_model\": \"{}\"\n",
                 "}}\n"
             ),
             escape_json(&self.activation_mode),
@@ -239,6 +318,11 @@ impl SettingsFile {
             self.max_recording_ms,
             self.pre_roll_ms,
             self.post_roll_ms,
+            escape_json(&self.prompt),
+            self.developer_mode,
+            escape_json(&self.detected_capability),
+            escape_json(&self.capability_endpoint),
+            escape_json(&self.capability_model),
         )
     }
 
@@ -259,6 +343,13 @@ impl SettingsFile {
             max_recording_ms: json_u64(input, "max_recording_ms")?,
             pre_roll_ms: json_u64(input, "pre_roll_ms")?,
             post_roll_ms: json_u64(input, "post_roll_ms")?,
+            // New fields default for backward compatibility with older settings.json.
+            prompt: json_string(input, "prompt").unwrap_or_default(),
+            developer_mode: json_bool(input, "developer_mode").unwrap_or(false),
+            detected_capability: json_string(input, "detected_capability")
+                .unwrap_or_else(|| "unknown".to_owned()),
+            capability_endpoint: json_string(input, "capability_endpoint").unwrap_or_default(),
+            capability_model: json_string(input, "capability_model").unwrap_or_default(),
         })
     }
 }
@@ -300,6 +391,11 @@ impl From<&VoiceInputSettings> for SettingsFile {
             max_recording_ms: settings.capture_limits.max_recording.as_millis() as u64,
             pre_roll_ms: settings.capture_limits.pre_roll.as_millis() as u64,
             post_roll_ms: settings.capture_limits.post_roll.as_millis() as u64,
+            prompt: settings.prompt.clone(),
+            developer_mode: settings.developer_mode,
+            detected_capability: settings.detected_capability.as_str().to_owned(),
+            capability_endpoint: settings.capability_endpoint.clone(),
+            capability_model: settings.capability_model.clone(),
         }
     }
 }
@@ -515,6 +611,65 @@ mod tests {
         assert!(result
             .issues
             .contains(&SettingsValidationIssue::InvalidCaptureLimits));
+    }
+
+    #[test]
+    fn detected_capability_string_roundtrip() {
+        for cap in [
+            DetectedCapability::Unknown,
+            DetectedCapability::BatchOnly,
+            DetectedCapability::BatchSse,
+            DetectedCapability::Realtime,
+        ] {
+            assert_eq!(DetectedCapability::from_str_lenient(cap.as_str()), cap);
+        }
+        assert_eq!(
+            DetectedCapability::from_str_lenient("bogus"),
+            DetectedCapability::Unknown
+        );
+        assert!(DetectedCapability::Realtime.prefers_realtime());
+        assert!(!DetectedCapability::BatchSse.prefers_realtime());
+    }
+
+    #[test]
+    fn fresh_capability_is_stale_when_config_changes() {
+        let mut settings = VoiceInputSettings {
+            detected_capability: DetectedCapability::Realtime,
+            ..VoiceInputSettings::default()
+        };
+        settings.capability_endpoint = settings.endpoint_base_url.clone();
+        settings.capability_model = settings.model.clone();
+        // Measured against the current endpoint/model → fresh.
+        assert_eq!(settings.fresh_capability(), DetectedCapability::Realtime);
+        // Changing the model invalidates the persisted verdict.
+        settings.model = "different-model".to_owned();
+        assert_eq!(settings.fresh_capability(), DetectedCapability::Unknown);
+    }
+
+    #[test]
+    fn new_fields_persist_and_reload() {
+        let temp = std::env::temp_dir()
+            .join(format!("nyvox-settings-caps-{}.json", std::process::id()));
+        let store = PersistentSettingsStore::new(&temp);
+        let settings = VoiceInputSettings {
+            prompt: "繁體中文".to_owned(),
+            developer_mode: true,
+            detected_capability: DetectedCapability::Realtime,
+            capability_endpoint: "https://api.openai.com/v1".to_owned(),
+            capability_model: "gpt-4o-mini-transcribe".to_owned(),
+            ..VoiceInputSettings::default()
+        };
+
+        store.save(&settings).unwrap();
+        let loaded = store.load().unwrap().settings;
+
+        assert_eq!(loaded.prompt, "繁體中文");
+        assert!(loaded.developer_mode);
+        assert_eq!(loaded.detected_capability, DetectedCapability::Realtime);
+        assert_eq!(loaded.capability_endpoint, "https://api.openai.com/v1");
+        assert_eq!(loaded.capability_model, "gpt-4o-mini-transcribe");
+
+        let _ = fs::remove_file(temp);
     }
 
     #[test]

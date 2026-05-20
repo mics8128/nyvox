@@ -14,6 +14,11 @@ export type UiSettings = {
   onboarding_complete: boolean;
   remote_disclosure_acknowledged: boolean;
   raw_audio_retention: string;
+  prompt: string;
+  developer_mode: boolean;
+  // Capability for the current endpoint/model from the persisted scan,
+  // or "unknown" when never scanned / stale.
+  provider_capability: string;
 };
 
 export type UiDiagnostics = {
@@ -28,8 +33,6 @@ export type UiDiagnostics = {
   realtime_endpoint_host: string;
   realtime_model: string;
   selected_upload_encoder: string;
-  network_reachable: boolean;
-  last_session_status: string;
   privacy_safe: boolean;
   platform: string;
   credential_store_label: string;
