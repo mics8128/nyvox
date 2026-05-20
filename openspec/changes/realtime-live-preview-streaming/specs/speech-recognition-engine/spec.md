@@ -8,7 +8,7 @@ The system SHALL provide streaming recognition paths that emit partial transcrip
 - **THEN** the engine emits partial transcript events to the session as deltas arrive, plus a final completed event when the stream ends
 
 #### Scenario: Realtime transcription supported by provider
-- **WHEN** the configured backend and realtime model support realtime transcription and optimized streaming is enabled
+- **WHEN** the configured backend and model support realtime transcription and optimized streaming is enabled
 - **THEN** the engine accepts appended audio frames during capture, configures provider turn detection so transcript deltas stream while audio is still being captured (one or more provider-detected segments per session), and emits a completed event for each segment
 
 #### Scenario: Streaming not supported by provider
@@ -28,15 +28,15 @@ The system SHALL define a realtime transcription engine contract that supports o
 
 #### Scenario: Realtime session opened
 - **WHEN** an optimized voice input session starts recording with a realtime-capable provider
-- **THEN** the engine opens a realtime transcription session using the saved endpoint, realtime model, language, and credential and reports connection readiness or a stable failure
+- **THEN** the engine opens a realtime transcription session using the saved endpoint, model, language, and credential and reports connection readiness or a stable failure
 
 #### Scenario: Realtime endpoint derived
 - **WHEN** the engine opens a realtime transcription session
 - **THEN** it derives the realtime endpoint separately from the multipart transcription URL and records sanitized endpoint metadata for diagnostics
 
-#### Scenario: Realtime model resolved independently of the batch model
+#### Scenario: Realtime uses the configured model
 - **WHEN** the engine opens a realtime transcription session
-- **THEN** it resolves the realtime model from an explicit realtime model setting (falling back to the batch model only when none is set), uses that model for the realtime endpoint even if it is not valid on the multipart `/audio/transcriptions` endpoint, and surfaces the resolved realtime model in diagnostics rather than silently changing models
+- **THEN** it uses the single configured recognition model for the realtime endpoint and surfaces that model in diagnostics rather than silently changing models
 
 #### Scenario: Audio frame appended
 - **WHEN** normalized microphone frames are available during recording
@@ -44,7 +44,7 @@ The system SHALL define a realtime transcription engine contract that supports o
 
 #### Scenario: Turn detection configured for streaming
 - **WHEN** an optimized realtime session is opened
-- **THEN** the engine configures provider turn detection appropriate to the realtime model so transcript deltas stream during capture — server-side voice activity detection for transcribe models that only transcribe on commit (segmenting speech at pauses), or manual-commit continuous streaming for realtime models that stream without segmentation — while the caller still controls the final commit after the required 1.2-second tail
+- **THEN** the engine tries app-supported realtime session shapes in priority order, including server-side voice activity detection and manual/null turn-detection variants, without inferring behavior from the configured model name, while the caller still controls the final commit after the required 1.2-second tail
 
 #### Scenario: Trailing buffer committed on release
 - **WHEN** the capture runtime finishes the required 1.2-second final tail

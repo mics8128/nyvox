@@ -133,38 +133,6 @@
   font-size: 0.95rem;
 }
 
-.inline-edit {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
-}
-
-.inline-edit input {
-  min-width: 0;
-  width: 100%;
-  background: var(--bg-input);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font: inherit;
-  font-size: 0.9rem;
-}
-
-.inline-edit button {
-  background: var(--bg-input);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 8px 14px;
-}
-
-.inline-edit button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .field-hint {
   grid-column: 1 / -1;
   color: var(--text-faint);

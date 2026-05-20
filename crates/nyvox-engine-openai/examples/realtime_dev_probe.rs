@@ -28,7 +28,7 @@ fn main() {
         .unwrap_or("gpt-4o-mini-transcribe");
     let model = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "gpt-realtime-whisper".to_owned());
+        .unwrap_or_else(|| "gpt-4o-mini-transcribe".to_owned());
     let url = realtime_url(endpoint);
 
     eprintln!("endpoint_host={}", host_only(endpoint));
@@ -47,13 +47,10 @@ fn main() {
     let (mut socket, _) = connect(request).expect("connect realtime websocket");
     set_deadline(&mut socket, Duration::from_secs(8));
 
-    let mut transcription = json!({
+    let transcription = json!({
         "model": model,
         "language": "zh",
     });
-    if transcription.get("model").and_then(Value::as_str) == Some("gpt-realtime-whisper") {
-        transcription["delay"] = Value::String("minimal".to_owned());
-    }
     let update = json!({
         "type": "session.update",
         "session": {

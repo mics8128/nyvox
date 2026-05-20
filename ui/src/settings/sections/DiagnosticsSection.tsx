@@ -78,7 +78,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Realtime endpoint">
           <code>{d.realtime_endpoint_host}</code>
         </Field>
-        <Field label="Realtime model">
+        <Field label="Model used">
           <code>{d.realtime_model}</code>
         </Field>
         <Field label="Upload encoder">

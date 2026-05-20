@@ -18,7 +18,7 @@ use nyvox_core::audio::{
 use nyvox_core::diagnostics::sanitize_endpoint_host;
 use nyvox_core::engine::{
     RealtimeAudioFrame, RealtimeRecognitionEngine, RealtimeRecognitionOptions,
-    RealtimeTranscriptEvent, RealtimeTranscriptionSession,
+    RealtimeTranscriptEvent, RealtimeTranscriptionSession, SpeechRecognitionEngine,
 };
 use nyvox_core::insertion::{
     output_mode_for_focus, FocusTarget, InsertionRequest, InsertionStatus, TextInsertionAdapter,
@@ -281,7 +281,9 @@ fn run_recognition(
     };
 
     let mut last_partial = preserved_text;
-    let streamed = {
+    let capability = settings.fresh_capability();
+    let should_stream = !matches!(capability, DetectedCapability::BatchOnly);
+    let result = if should_stream {
         let app_cb = app.clone();
         let rg_cb = recognition_gen.clone();
         let last = &mut last_partial;
@@ -291,9 +293,9 @@ fn run_recognition(
                 emit_partial(&app_cb, tr.text);
             }
         })
+    } else {
+        engine.transcribe_batch(&segment, &options)
     };
-
-    let result = streamed;
 
     if !valid(&recognition_gen) {
         return;

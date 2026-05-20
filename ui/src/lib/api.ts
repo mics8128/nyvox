@@ -54,10 +54,6 @@ export function saveRecognitionSettings(
   });
 }
 
-export function saveRealtimeModel(realtimeModel: string): Promise<UiSettings> {
-  return invoke<UiSettings>("save_realtime_model", { realtimeModel });
-}
-
 export function saveActivationMode(mode: "push-to-talk" | "toggle"): Promise<UiSettings> {
   return invoke<UiSettings>("save_activation_mode", { mode });
 }

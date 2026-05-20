@@ -179,17 +179,17 @@ The system SHALL define a realtime transcription engine contract that supports o
 - **WHEN** the engine opens a realtime transcription session
 - **THEN** it derives the realtime endpoint separately from the multipart transcription URL and records sanitized endpoint metadata for diagnostics
 
-#### Scenario: Realtime model compatibility resolved
-- **WHEN** the saved transcription model is not directly accepted by the realtime provider
-- **THEN** the engine uses only an explicit realtime model setting or compatibility mapping and surfaces that mapping in diagnostics rather than silently changing models
+#### Scenario: Realtime model used without compatibility mapping
+- **WHEN** the engine opens a realtime transcription session
+- **THEN** it uses the single configured recognition model and tries app-supported realtime session shapes in priority order rather than relying on a separate realtime model setting or model-name compatibility mapping
 
 #### Scenario: Audio frame appended
 - **WHEN** normalized microphone frames are available during recording
 - **THEN** the engine converts them to the realtime provider audio format and appends them to the active realtime input buffer in order without requiring the microphone callback to perform provider I/O
 
-#### Scenario: Manual turn boundary configured
+#### Scenario: Realtime session shape negotiated
 - **WHEN** an optimized realtime session is opened
-- **THEN** the engine disables provider automatic turn commits or uses provider-equivalent manual boundary configuration so the caller controls commit after the required 1.2-second tail
+- **THEN** the engine tries app-supported realtime session shapes, including server-side voice activity detection and manual/null turn-detection variants, and still lets the caller issue the final commit after the required 1.2-second tail
 
 #### Scenario: Input buffer committed
 - **WHEN** the capture runtime finishes the required 1.2-second final tail
@@ -202,4 +202,3 @@ The system SHALL define a realtime transcription engine contract that supports o
 #### Scenario: Realtime event ordering
 - **WHEN** realtime delta and completed events arrive from the provider
 - **THEN** the engine associates them with the active committed item/session and drops stale or out-of-order events without retracting a newer final transcript
-

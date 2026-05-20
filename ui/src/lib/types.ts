@@ -6,7 +6,6 @@ export type UiSettings = {
   endpoint_base_url: string;
   endpoint_host: string;
   model: string;
-  realtime_model: string;
   platform: string;
   credential_store_label: string;
   language_profile: string;

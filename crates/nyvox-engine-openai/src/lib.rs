@@ -4,6 +4,8 @@
 //! batch endpoint and keeps SSE / Realtime behind the shared engine boundary for
 //! later tasks.
 
+use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
@@ -35,12 +37,24 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com";
 const DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RealtimeSessionShape {
+    ServerVad,
+    ManualCommit,
+    ManualCommitLowDelay,
+}
+
+const REALTIME_SESSION_SHAPES: [RealtimeSessionShape; 3] = [
+    RealtimeSessionShape::ManualCommitLowDelay,
+    RealtimeSessionShape::ServerVad,
+    RealtimeSessionShape::ManualCommit,
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenAiCompatibleConfig {
     pub base_url: String,
     pub api_key: Option<String>,
     pub model: String,
-    pub realtime_model: Option<String>,
     pub timeout: Duration,
     pub language: LanguagePreference,
     pub prompt: Option<String>,
@@ -74,6 +88,25 @@ impl OpenAiCompatibleConfig {
     }
 
     pub fn realtime_url(&self) -> Result<String, StableErrorCode> {
+        self.realtime_url_with_query("intent=transcription")
+    }
+
+    fn realtime_model_url(&self, model: &str) -> Result<String, StableErrorCode> {
+        let model = model.trim().to_owned().pipe_non_empty()?;
+        self.realtime_url_with_query(&format!("model={}", encode_query_component(&model)))
+    }
+
+    fn realtime_url_candidates(&self, model: &str) -> Result<Vec<String>, StableErrorCode> {
+        let mut urls = vec![self.realtime_url()?];
+        if let Ok(model_url) = self.realtime_model_url(model) {
+            if !urls.contains(&model_url) {
+                urls.push(model_url);
+            }
+        }
+        Ok(urls)
+    }
+
+    fn realtime_url_with_query(&self, query: &str) -> Result<String, StableErrorCode> {
         let base = self.base_url.trim();
         if base.is_empty() {
             return Err(StableErrorCode::ConfigurationMissing);
@@ -87,20 +120,19 @@ impl OpenAiCompatibleConfig {
             base.push_str("/v1");
         }
         let realtime = if let Some(rest) = base.strip_prefix("https://") {
-            format!("wss://{rest}/realtime?intent=transcription")
+            format!("wss://{rest}/realtime?{query}")
         } else if let Some(rest) = base.strip_prefix("http://") {
-            format!("ws://{rest}/realtime?intent=transcription")
+            format!("ws://{rest}/realtime?{query}")
         } else {
-            format!("wss://{base}/realtime?intent=transcription")
+            format!("wss://{base}/realtime?{query}")
         };
         Ok(realtime)
     }
 
     pub fn realtime_model(&self, options: &RecognitionOptions) -> Result<String, StableErrorCode> {
-        self.realtime_model
+        options
+            .model
             .as_ref()
-            .filter(|model| !model.trim().is_empty())
-            .or(options.model.as_ref())
             .unwrap_or(&self.model)
             .trim()
             .to_owned()
@@ -165,7 +197,6 @@ impl Default for OpenAiCompatibleConfig {
             base_url: DEFAULT_BASE_URL.to_owned(),
             api_key: None,
             model: DEFAULT_MODEL.to_owned(),
-            realtime_model: None,
             timeout: DEFAULT_TIMEOUT,
             language: LanguagePreference::MixedTraditionalChineseEnglish,
             prompt: None,
@@ -188,6 +219,18 @@ impl NonEmptyString for String {
             Ok(self)
         }
     }
+}
+
+fn encode_query_component(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            let _ = write!(&mut encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,15 +298,39 @@ pub struct ProviderCapabilityReport {
 }
 
 impl ProviderCapabilityReport {
-    fn incompatible(error: StableErrorCode) -> Self {
+    fn from_probe_results(
+        batch: Result<UploadPayloadMetadata, StableErrorCode>,
+        sse_supported: bool,
+        realtime_supported: bool,
+        warnings: Vec<String>,
+    ) -> Self {
+        let (batch_supported, upload_metadata, batch_error) = match batch {
+            Ok(metadata) => (true, Some(metadata), None),
+            Err(error) => (false, None, Some(error)),
+        };
+        let classification = if realtime_supported {
+            Some(ProviderCapabilityClassification::Realtime)
+        } else if sse_supported {
+            Some(ProviderCapabilityClassification::BatchSse)
+        } else if batch_supported {
+            Some(ProviderCapabilityClassification::BatchOnly)
+        } else {
+            None
+        };
+        let error = if classification.is_some() {
+            None
+        } else {
+            batch_error.or(Some(StableErrorCode::RealtimeUnavailable))
+        };
+
         Self {
-            classification: None,
-            batch_supported: false,
-            sse_supported: false,
-            realtime_supported: false,
-            upload_metadata: None,
-            warnings: Vec::new(),
-            error: Some(error),
+            classification,
+            batch_supported,
+            sse_supported,
+            realtime_supported,
+            upload_metadata,
+            warnings,
+            error,
         }
     }
 }
@@ -351,18 +418,20 @@ impl OpenAiCompatibleEngine {
             Duration::from_millis(100),
         );
 
+        let mut warnings = Vec::new();
         let batch = match self.send_transcription_request(&probe_audio, options, false) {
-            Ok(response) if response.status.is_success() => response,
+            Ok(response) if response.status.is_success() => Ok(response.upload_metadata),
             Ok(response) => {
-                return ProviderCapabilityReport::incompatible(map_provider_status(
-                    response.status,
-                    &response.body,
-                ))
+                let error = map_provider_status(response.status, &response.body);
+                warnings.push(format!("batch probe failed: {error:?}"));
+                Err(error)
             }
-            Err(error) => return ProviderCapabilityReport::incompatible(error),
+            Err(error) => {
+                warnings.push(format!("batch probe failed: {error:?}"));
+                Err(error)
+            }
         };
 
-        let mut warnings = Vec::new();
         let sse_supported = match self.send_transcription_request(&probe_audio, options, true) {
             Ok(response) if response.status.is_success() => {
                 let content_type = response
@@ -379,10 +448,8 @@ impl OpenAiCompatibleEngine {
                 looks_like_sse
             }
             Ok(response) => {
-                warnings.push(format!(
-                    "stream=true probe downgraded provider to batch-only: HTTP {}",
-                    response.status.as_u16()
-                ));
+                let error = map_provider_status(response.status, &response.body);
+                warnings.push(format!("stream=true probe failed: {error:?}"));
                 false
             }
             Err(error) => {
@@ -391,93 +458,95 @@ impl OpenAiCompatibleEngine {
             }
         };
 
-        // One scan detects the full ladder: after batch/SSE, attempt a bounded
-        // realtime WS append+commit so the highest supported mode is recorded.
-        let realtime_supported = self.probe_realtime(options);
-        let classification = if realtime_supported {
-            ProviderCapabilityClassification::Realtime
-        } else if sse_supported {
-            ProviderCapabilityClassification::BatchSse
-        } else {
-            ProviderCapabilityClassification::BatchOnly
+        // One scan detects the full ladder. Realtime is probed independently so
+        // endpoint-shape failures do not mask a model that works over realtime.
+        let realtime_supported = match self.probe_realtime(options) {
+            Ok(supported) => supported,
+            Err(error) => {
+                warnings.push(format!("realtime probe failed: {error:?}"));
+                false
+            }
         };
-
-        ProviderCapabilityReport {
-            classification: Some(classification),
-            batch_supported: true,
+        ProviderCapabilityReport::from_probe_results(
+            batch,
             sse_supported,
             realtime_supported,
-            upload_metadata: Some(batch.upload_metadata),
             warnings,
-            error: None,
-        }
+        )
     }
 
-    /// Bounded realtime probe: open a WS session, append a few silent frames,
-    /// commit, and confirm a committed item plus a correlated completed event.
-    /// Returns whether realtime transcription is actually usable for this config.
-    fn probe_realtime(&self, options: &RecognitionOptions) -> bool {
-        let Ok(realtime_model) = self.config.realtime_model(options) else {
-            return false;
-        };
+    /// Bounded realtime probe: open a WS session, append audio, commit, and
+    /// reject only when the realtime endpoint/model explicitly fails. The
+    /// capability scan verifies transport/protocol acceptance; the stricter
+    /// committed+completed transcript correlation lives in the realtime smoke
+    /// test because silence or tone probe audio may not produce transcript text.
+    fn probe_realtime(&self, options: &RecognitionOptions) -> Result<bool, StableErrorCode> {
+        let realtime_model = self.config.model(options)?;
         let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
             options,
-            self.config.model.clone(),
+            realtime_model.clone(),
             realtime_model,
         );
-        let Ok(mut session) = self.open_realtime_session(&realtime_options) else {
-            return false;
-        };
-        for index in 0..3u64 {
-            if session
-                .append_audio(nyvox_core::engine::RealtimeAudioFrame {
-                    pcm_i16: vec![0; 2_400],
-                    format: nyvox_core::audio::CapturedAudioFormat {
-                        sample_rate_hz: 24_000,
-                        channels: 1,
-                    },
-                    capture_time: Duration::from_millis((index + 1) * 100),
-                })
-                .is_err()
-            {
-                let _ = session.close();
-                return false;
+        let mut last_error = None;
+        for url in self
+            .config
+            .realtime_url_candidates(&realtime_options.realtime_model)?
+        {
+            for shape in REALTIME_SESSION_SHAPES {
+                match self.probe_realtime_candidate(&realtime_options, &url, shape) {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => {}
+                    Err(error) => last_error = Some(error),
+                }
             }
         }
-        if session.commit().is_err() {
-            let _ = session.close();
-            return false;
+        Err(last_error.unwrap_or(StableErrorCode::RealtimeUnavailable))
+    }
+
+    fn probe_realtime_candidate(
+        &self,
+        realtime_options: &RealtimeRecognitionOptions,
+        url: &str,
+        shape: RealtimeSessionShape,
+    ) -> Result<bool, StableErrorCode> {
+        let mut session = self.open_realtime_session_at_url(realtime_options, url, shape)?;
+        for index in 0..3u64 {
+            if let Err(error) = session.append_audio(nyvox_core::engine::RealtimeAudioFrame {
+                pcm_i16: realtime_probe_samples(2_400),
+                format: nyvox_core::audio::CapturedAudioFormat {
+                    sample_rate_hz: 24_000,
+                    channels: 1,
+                },
+                capture_time: Duration::from_millis((index + 1) * 100),
+            }) {
+                let _ = session.close();
+                return Err(error);
+            }
         }
-        let mut committed_item: Option<String> = None;
-        let (mut committed, mut completed, mut correlation) = (false, false, false);
-        for _ in 0..16 {
-            match session.next_event() {
-                Ok(Some(RealtimeTranscriptEvent::Committed { item_id })) => {
-                    committed = true;
-                    committed_item = Some(item_id);
-                }
-                Ok(Some(RealtimeTranscriptEvent::Delta { item_id, .. })) => {
-                    if item_id.is_some() && item_id == committed_item {
-                        correlation = true;
-                    }
-                }
-                Ok(Some(RealtimeTranscriptEvent::Completed { item_id, .. })) => {
-                    completed = true;
-                    if item_id.is_some() && item_id == committed_item {
-                        correlation = true;
-                    }
-                    break;
-                }
-                Ok(Some(RealtimeTranscriptEvent::Closed)) | Ok(None) => break,
-                Ok(Some(_)) => {}
-                Err(_) => {
+        if let Err(error) = session.commit() {
+            let _ = session.close();
+            return Err(error);
+        }
+
+        for _ in 0..8 {
+            match session.poll_event(Duration::from_millis(750)) {
+                Ok(Some(RealtimeTranscriptEvent::Ready { .. }))
+                | Ok(Some(RealtimeTranscriptEvent::Committed { .. }))
+                | Ok(Some(RealtimeTranscriptEvent::Delta { .. }))
+                | Ok(Some(RealtimeTranscriptEvent::Completed { .. })) => {}
+                Ok(Some(RealtimeTranscriptEvent::Closed)) => {
                     let _ = session.close();
-                    return false;
+                    return Err(StableErrorCode::RealtimeUnavailable);
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    let _ = session.close();
+                    return Err(error);
                 }
             }
         }
         let _ = session.close();
-        committed && completed && correlation
+        Ok(true)
     }
 
     fn send_raw_transcription_request(
@@ -776,6 +845,17 @@ impl Default for OpenAiCompatibleEngine {
     }
 }
 
+fn realtime_probe_samples(len: usize) -> Vec<i16> {
+    let sample_rate = 24_000_f32;
+    let frequency = 440_f32;
+    (0..len)
+        .map(|index| {
+            let t = index as f32 / sample_rate;
+            ((t * frequency * std::f32::consts::TAU).sin() * 8_000.0) as i16
+        })
+        .collect()
+}
+
 #[derive(Debug)]
 struct RawTranscriptionHttpResponse {
     status: StatusCode,
@@ -892,20 +972,43 @@ impl RealtimeRecognitionEngine for OpenAiCompatibleEngine {
         options: &RealtimeRecognitionOptions,
     ) -> Result<Box<dyn RealtimeTranscriptionSession + Send>, StableErrorCode> {
         let _ = self.config.api_key()?;
-        let _ = self.config.realtime_url()?;
         if options.realtime_model.trim().is_empty() {
             return Err(StableErrorCode::ConfigurationMissing);
         }
-        let request = realtime_request(&self.config)?;
+        let mut last_error = None;
+        for url in self
+            .config
+            .realtime_url_candidates(&options.realtime_model)?
+        {
+            for shape in REALTIME_SESSION_SHAPES {
+                match self.open_realtime_session_at_url(options, &url, shape) {
+                    Ok(session) => return Ok(Box::new(session)),
+                    Err(error) => last_error = Some(error),
+                }
+            }
+        }
+        Err(last_error.unwrap_or(StableErrorCode::RealtimeUnavailable))
+    }
+}
 
+impl OpenAiCompatibleEngine {
+    fn open_realtime_session_at_url(
+        &self,
+        options: &RealtimeRecognitionOptions,
+        url: &str,
+        shape: RealtimeSessionShape,
+    ) -> Result<OpenAiRealtimeSession, StableErrorCode> {
+        let request = realtime_request_for_url(&self.config, url)?;
         let started = Instant::now();
         let (mut socket, _) = connect(request).map_err(map_tungstenite_error)?;
         configure_socket_deadlines(&mut socket, self.config.timeout);
-        socket
-            .send(Message::Text(realtime_session_update_json(options)))
-            .map_err(map_tungstenite_error)?;
+        if let Err(error) = socket.send(Message::Text(realtime_session_update_json(options, shape)))
+        {
+            let _ = socket.close(None);
+            return Err(map_tungstenite_error(error));
+        }
 
-        Ok(Box::new(OpenAiRealtimeSession {
+        let mut session = OpenAiRealtimeSession {
             socket,
             diagnostics: RealtimeSessionDiagnostics {
                 connection_ready: Some(started.elapsed()),
@@ -917,15 +1020,41 @@ impl RealtimeRecognitionEngine for OpenAiCompatibleEngine {
             committed_item: None,
             next_sequence: 1,
             read_timeout: self.config.timeout,
-        }))
+            pending_events: VecDeque::new(),
+        };
+
+        match session.poll_event(Duration::from_secs(2)) {
+            Ok(Some(RealtimeTranscriptEvent::Closed)) => {
+                let _ = session.close();
+                return Err(StableErrorCode::RealtimeUnavailable);
+            }
+            Ok(Some(event)) => {
+                session.pending_events.push_back(event);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = session.close();
+                return Err(error);
+            }
+        }
+
+        Ok(session)
     }
 }
 
+#[cfg(test)]
 fn realtime_request(
     config: &OpenAiCompatibleConfig,
 ) -> Result<tungstenite::handshake::client::Request, StableErrorCode> {
-    let mut request = config
-        .realtime_url()?
+    let url = config.realtime_url()?;
+    realtime_request_for_url(config, &url)
+}
+
+fn realtime_request_for_url(
+    config: &OpenAiCompatibleConfig,
+    url: &str,
+) -> Result<tungstenite::handshake::client::Request, StableErrorCode> {
+    let mut request = url
         .into_client_request()
         .map_err(|_| StableErrorCode::ConfigurationMissing)?;
     let api_key = config.api_key()?;
@@ -957,6 +1086,7 @@ struct OpenAiRealtimeSession {
     committed_item: Option<String>,
     next_sequence: u64,
     read_timeout: Duration,
+    pending_events: VecDeque<RealtimeTranscriptEvent>,
 }
 
 impl RealtimeTranscriptionSession for OpenAiRealtimeSession {
@@ -1025,6 +1155,9 @@ impl OpenAiRealtimeSession {
         timeout: Duration,
         timeout_is_empty: bool,
     ) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
+        if let Some(event) = self.pending_events.pop_front() {
+            return Ok(Some(event));
+        }
         if timeout_is_empty && timeout.is_zero() {
             set_socket_nonblocking(&mut self.socket, true)?;
             let result = self.read_one_event_from_socket(true);
@@ -1126,7 +1259,26 @@ fn configure_socket_write_timeout(
     }
 }
 
-fn realtime_session_update_json(options: &RealtimeRecognitionOptions) -> String {
+fn realtime_session_update_json(
+    options: &RealtimeRecognitionOptions,
+    shape: RealtimeSessionShape,
+) -> String {
+    let mut transcription = json!({
+        "model": options.realtime_model,
+        "language": language_preference_code(options.language_preference),
+    });
+    match shape {
+        RealtimeSessionShape::ServerVad => {
+            if let Some(prompt) = &options.prompt {
+                transcription["prompt"] = json!(prompt);
+            }
+        }
+        RealtimeSessionShape::ManualCommit => {}
+        RealtimeSessionShape::ManualCommitLowDelay => {
+            transcription["delay"] = json!("low");
+        }
+    }
+
     json!({
         "type": "session.update",
         "session": {
@@ -1137,12 +1289,8 @@ fn realtime_session_update_json(options: &RealtimeRecognitionOptions) -> String 
                         "type": "audio/pcm",
                         "rate": 24000
                     },
-                    "transcription": {
-                        "model": options.realtime_model,
-                        "language": language_preference_code(options.language_preference),
-                        "prompt": options.prompt.clone().unwrap_or_default()
-                    },
-                    "turn_detection": realtime_turn_detection_json(&options.realtime_model)
+                    "transcription": transcription,
+                    "turn_detection": realtime_turn_detection_json(shape)
                 }
             }
         }
@@ -1150,17 +1298,17 @@ fn realtime_session_update_json(options: &RealtimeRecognitionOptions) -> String 
     .to_string()
 }
 
-fn realtime_turn_detection_json(model: &str) -> serde_json::Value {
-    let model = model.trim().to_ascii_lowercase();
-    if model.contains("gpt-realtime-whisper") || model.contains("realtime-whisper") {
-        serde_json::Value::Null
-    } else {
-        json!({
+fn realtime_turn_detection_json(shape: RealtimeSessionShape) -> serde_json::Value {
+    match shape {
+        RealtimeSessionShape::ServerVad => json!({
             "type": "server_vad",
             "silence_duration_ms": 500,
             "prefix_padding_ms": 300,
             "threshold": 0.5
-        })
+        }),
+        RealtimeSessionShape::ManualCommit | RealtimeSessionShape::ManualCommitLowDelay => {
+            serde_json::Value::Null
+        }
     }
 }
 
@@ -1881,24 +2029,40 @@ mod tests {
     }
 
     #[test]
-    fn realtime_model_uses_explicit_mapping_when_present() {
+    fn config_builds_realtime_probe_candidates_without_model_heuristics() {
         let config = OpenAiCompatibleConfig {
-            model: "gpt-4o-mini-transcribe".to_owned(),
-            realtime_model: Some("gpt-realtime-transcribe".to_owned()),
+            base_url: "https://api.openai.com/v1".to_owned(),
             ..OpenAiCompatibleConfig::default()
         };
 
         assert_eq!(
-            config.realtime_model(&options()).unwrap(),
-            "gpt-realtime-transcribe"
+            config
+                .realtime_url_candidates("provider-specific-model")
+                .unwrap(),
+            vec![
+                "wss://api.openai.com/v1/realtime?intent=transcription",
+                "wss://api.openai.com/v1/realtime?model=provider-specific-model",
+            ]
         );
     }
 
     #[test]
-    fn empty_realtime_model_falls_back_to_batch_model() {
+    fn query_component_encoding_keeps_realtime_model_candidate_url_valid() {
+        let config = OpenAiCompatibleConfig {
+            base_url: "http://localhost:8080/v1".to_owned(),
+            ..OpenAiCompatibleConfig::default()
+        };
+
+        assert_eq!(
+            config.realtime_model_url("alias/with space").unwrap(),
+            "ws://localhost:8080/v1/realtime?model=alias%2Fwith%20space"
+        );
+    }
+
+    #[test]
+    fn realtime_model_uses_single_configured_model() {
         let config = OpenAiCompatibleConfig {
             model: "gpt-4o-mini-transcribe".to_owned(),
-            realtime_model: Some(String::new()),
             ..OpenAiCompatibleConfig::default()
         };
 
@@ -1909,29 +2073,67 @@ mod tests {
     }
 
     #[test]
-    fn realtime_session_update_selects_turn_detection_by_model() {
+    fn recognition_options_can_override_model_for_one_request() {
+        let config = OpenAiCompatibleConfig {
+            model: "gpt-4o-mini-transcribe".to_owned(),
+            ..OpenAiCompatibleConfig::default()
+        };
+        let mut options = options();
+        options.model = Some("gpt-4o-transcribe".to_owned());
+
+        assert_eq!(
+            config.realtime_model(&options).unwrap(),
+            "gpt-4o-transcribe"
+        );
+    }
+
+    #[test]
+    fn realtime_session_update_uses_server_vad_shape_without_model_name_heuristics() {
         let recognition_options = streaming_options();
         let transcribe_options = RealtimeRecognitionOptions::from_recognition_options(
             &recognition_options,
             "gpt-4o-mini-transcribe",
-            "gpt-4o-mini-transcribe",
+            "provider-specific-model",
         );
-        let transcribe: serde_json::Value =
-            serde_json::from_str(&realtime_session_update_json(&transcribe_options)).unwrap();
+        let transcribe: serde_json::Value = serde_json::from_str(&realtime_session_update_json(
+            &transcribe_options,
+            RealtimeSessionShape::ServerVad,
+        ))
+        .unwrap();
         let turn_detection = &transcribe["session"]["audio"]["input"]["turn_detection"];
+        assert_eq!(
+            transcribe["session"]["audio"]["input"]["transcription"]["model"],
+            "provider-specific-model"
+        );
         assert_eq!(turn_detection["type"], "server_vad");
         assert_eq!(turn_detection["silence_duration_ms"], 500);
         assert_eq!(turn_detection["prefix_padding_ms"], 300);
         assert_eq!(turn_detection["threshold"], 0.5);
+    }
 
-        let whisper_options = RealtimeRecognitionOptions::from_recognition_options(
+    #[test]
+    fn realtime_session_update_can_try_manual_low_delay_shape() {
+        let recognition_options = streaming_options();
+        let transcribe_options = RealtimeRecognitionOptions::from_recognition_options(
             &recognition_options,
             "gpt-4o-mini-transcribe",
-            "gpt-realtime-whisper",
+            "provider-specific-model",
         );
-        let whisper: serde_json::Value =
-            serde_json::from_str(&realtime_session_update_json(&whisper_options)).unwrap();
-        assert!(whisper["session"]["audio"]["input"]["turn_detection"].is_null());
+        let transcribe: serde_json::Value = serde_json::from_str(&realtime_session_update_json(
+            &transcribe_options,
+            RealtimeSessionShape::ManualCommitLowDelay,
+        ))
+        .unwrap();
+
+        assert!(transcribe["session"]["audio"]["input"]["turn_detection"].is_null());
+        assert_eq!(
+            transcribe["session"]["audio"]["input"]["transcription"]["delay"],
+            "low"
+        );
+        assert!(
+            transcribe["session"]["audio"]["input"]["transcription"]["prompt"].is_null(),
+            "manual low-delay shape should avoid prompt fields that some realtime models reject"
+        );
     }
 
     #[test]
@@ -2214,6 +2416,41 @@ mod tests {
         assert_eq!(report.upload_metadata, None);
         assert!(!report.batch_supported);
         assert!(!report.sse_supported);
+        assert!(!report.realtime_supported);
+    }
+
+    #[test]
+    fn capability_report_accepts_realtime_when_batch_model_fails() {
+        let report = ProviderCapabilityReport::from_probe_results(
+            Err(StableErrorCode::ProviderIncompatible),
+            false,
+            true,
+            vec!["batch probe failed: ProviderIncompatible".to_owned()],
+        );
+
+        assert_eq!(
+            report.classification,
+            Some(ProviderCapabilityClassification::Realtime)
+        );
+        assert!(!report.batch_supported);
+        assert!(!report.sse_supported);
+        assert!(report.realtime_supported);
+        assert_eq!(report.error, None);
+        assert_eq!(report.warnings.len(), 1);
+    }
+
+    #[test]
+    fn capability_report_returns_batch_error_only_when_no_probe_passes() {
+        let report = ProviderCapabilityReport::from_probe_results(
+            Err(StableErrorCode::ProviderIncompatible),
+            false,
+            false,
+            Vec::new(),
+        );
+
+        assert_eq!(report.classification, None);
+        assert_eq!(report.error, Some(StableErrorCode::ProviderIncompatible));
+        assert!(!report.batch_supported);
         assert!(!report.realtime_supported);
     }
 
