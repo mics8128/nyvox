@@ -32,7 +32,7 @@ export function PrivacySection(props: {
             {settings.raw_audio_retention}
           </StatusBadge>
         </Field>
-        <Field label="API keys">儲存於 macOS Keychain</Field>
+        <Field label="API keys">儲存於 {settings.credential_store_label}</Field>
         <Field label="Diagnostics policy" hint="診斷不含原始音訊、API key 或目標應用內文。">
           privacy-preserving
         </Field>

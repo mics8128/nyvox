@@ -25,12 +25,11 @@ use nyvox_core::types::{
 };
 use nyvox_core::vad::{rms_dbfs, EnergyVoiceActivityDetector, VoiceActivityDetector};
 use nyvox_engine_openai::OpenAiCompatibleEngine;
-use nyvox_platform_macos::MacosInsertionAdapter;
 use tauri::{AppHandle, Manager};
 
 use crate::{
     build_engine_config, connection_message, current_credential, dispatch_session_event,
-    load_settings, SessionEventPayload,
+    load_settings, platform, SessionEventPayload,
 };
 
 /// HUD audio-level emit cadence (throttle).
@@ -96,7 +95,12 @@ fn spawn_recognition(
     std::thread::spawn(move || run_recognition(app, segment, gen, recognition_gen));
 }
 
-fn run_recognition(app: AppHandle, segment: AudioSegment, gen: u64, recognition_gen: Arc<AtomicU64>) {
+fn run_recognition(
+    app: AppHandle,
+    segment: AudioSegment,
+    gen: u64,
+    recognition_gen: Arc<AtomicU64>,
+) {
     let valid = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == gen;
 
     let settings = load_settings(&app);
@@ -159,7 +163,8 @@ fn run_recognition(app: AppHandle, segment: AudioSegment, gen: u64, recognition_
                 language: settings.language,
                 ..TextProfile::default()
             };
-            let processed = BasicTextPostProcessor::default().process_final(&transcript.text, profile);
+            let processed =
+                BasicTextPostProcessor::default().process_final(&transcript.text, profile);
             if processed.is_empty {
                 emit(&app, "state-transition", "empty", None, None, None);
             } else {
@@ -167,10 +172,12 @@ fn run_recognition(app: AppHandle, segment: AudioSegment, gen: u64, recognition_
                     return;
                 }
 
-                let main_focused = app.get_webview_window("main")
+                let main_focused = app
+                    .get_webview_window("main")
                     .and_then(|w| w.is_focused().ok())
                     .unwrap_or(false);
-                let hud_focused = app.get_webview_window("hud")
+                let hud_focused = app
+                    .get_webview_window("hud")
                     .and_then(|w| w.is_focused().ok())
                     .unwrap_or(false);
                 let target = if main_focused || hud_focused {
@@ -180,7 +187,7 @@ fn run_recognition(app: AppHandle, segment: AudioSegment, gen: u64, recognition_
                 };
 
                 let mode = output_mode_for_focus(settings.output_mode, target);
-                let adapter = MacosInsertionAdapter;
+                let adapter = platform::PlatformInsertionAdapter;
                 let insert_res = adapter.insert_text(InsertionRequest {
                     text: processed.text.clone(),
                     output_mode: mode,
@@ -192,10 +199,24 @@ fn run_recognition(app: AppHandle, segment: AudioSegment, gen: u64, recognition_
 
                 match insert_res.status {
                     InsertionStatus::Inserted => {
-                        emit(&app, "final-transcript", "success", Some(processed.text), None, Some("已插入".to_owned()));
+                        emit(
+                            &app,
+                            "final-transcript",
+                            "success",
+                            Some(processed.text),
+                            None,
+                            Some("已插入".to_owned()),
+                        );
                     }
                     InsertionStatus::CopiedToClipboard => {
-                        emit(&app, "final-transcript", "success", Some(processed.text), None, Some("已複製到剪貼簿".to_owned()));
+                        emit(
+                            &app,
+                            "final-transcript",
+                            "success",
+                            Some(processed.text),
+                            None,
+                            Some("已複製到剪貼簿".to_owned()),
+                        );
                     }
                     InsertionStatus::SkippedEmpty => {
                         emit(&app, "state-transition", "empty", None, None, None);
@@ -239,7 +260,14 @@ pub(crate) fn emit(
 }
 
 fn emit_partial(app: &AppHandle, text: String) {
-    emit(app, "partial-transcript", "recognizing", Some(text), None, None);
+    emit(
+        app,
+        "partial-transcript",
+        "recognizing",
+        Some(text),
+        None,
+        None,
+    );
 }
 
 pub(crate) fn emit_failure(app: &AppHandle, code: StableErrorCode, preserved: &str) {
@@ -405,9 +433,11 @@ impl Worker {
         self.stream = None;
 
         let total = self.buffer.total_recorded_duration();
-        let segment =
-            self.buffer
-                .segment_with_context(SegmentId(self.next_segment_id), Duration::ZERO, total);
+        let segment = self.buffer.segment_with_context(
+            SegmentId(self.next_segment_id),
+            Duration::ZERO,
+            total,
+        );
         self.next_segment_id += 1;
 
         let activity = self.vad.detect(&segment);

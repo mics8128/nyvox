@@ -1,26 +1,23 @@
 mod capture;
+mod platform;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nyvox_core::diagnostics::{
-    build_diagnostics_snapshot, NetworkDiagnostics, ProviderCapability,
-};
-use nyvox_core::session::SessionReadinessProbe;
+use nyvox_core::diagnostics::{build_diagnostics_snapshot, NetworkDiagnostics, ProviderCapability};
+use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::settings::{
     ApiKeyCredential, ApiKeyStore, CredentialSource, PersistentSettingsStore, VoiceInputSettings,
 };
-use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::types::{RecognitionOptions, StableErrorCode};
-use nyvox_platform_macos::{MacosInsertionAdapter, MacosReadinessProbe};
 use nyvox_engine_openai::{
     OpenAiCompatibleConfig, OpenAiCompatibleEngine, ProviderCapabilityClassification,
     ProviderCapabilityReport,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent, Size, LogicalSize};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, WindowEvent};
 use tauri_plugin_keyring::KeyringExt;
 
 const HUD_LABEL: &str = "hud";
@@ -43,6 +40,8 @@ struct UiSettings {
     endpoint_base_url: String,
     endpoint_host: String,
     model: String,
+    platform: &'static str,
+    credential_store_label: &'static str,
     language_profile: &'static str,
     partial_transcripts: bool,
     output_mode: &'static str,
@@ -64,6 +63,10 @@ struct UiDiagnostics {
     network_reachable: bool,
     last_session_status: &'static str,
     privacy_safe: bool,
+    platform: &'static str,
+    credential_store_label: &'static str,
+    accessibility_label: &'static str,
+    input_monitoring_label: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -98,7 +101,14 @@ impl ConnectionTestResult {
             .map(classification_label)
             .map(str::to_owned)
             .or_else(|| {
-                Some(if report.sse_supported { "batch+sse" } else { "batch-only" }.to_owned())
+                Some(
+                    if report.sse_supported {
+                        "batch+sse"
+                    } else {
+                        "batch-only"
+                    }
+                    .to_owned(),
+                )
             });
         Self {
             ok: true,
@@ -133,7 +143,9 @@ pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
         EncoderFailure => "音訊編碼失敗（內部錯誤）。",
         UnsupportedAudioFormat => "endpoint 不接受此音訊格式。",
         PermissionMicrophoneMissing => "沒有麥克風權限：請到系統設定開啟。",
-        PermissionAccessibilityMissing => "沒有輔助功能權限：請至系統設定開啟「輔助功能」以支援自動貼上。",
+        PermissionAccessibilityMissing => {
+            "沒有輔助功能權限：請至系統設定開啟「輔助功能」以支援自動貼上。"
+        }
         PermissionInputMonitoringMissing => "沒有輸入監控權限：請至系統設定開啟「輸入監控」。",
         HotkeyPermissionMissing => "沒有熱鍵權限：請到系統設定開啟相關權限。",
         PlatformNotSupportedYet => "此平台暫不支援該功能。",
@@ -198,31 +210,58 @@ impl CaptureChannel {
     }
 }
 
-/// macOS Keychain (via tauri-plugin-keyring) implementation of the core
-/// `ApiKeyStore`. Used for **release** builds.
+#[derive(Default)]
+struct HotkeyStatus(Mutex<Option<String>>);
+
+impl HotkeyStatus {
+    fn record_failure(&self, message: String) {
+        if let Ok(mut state) = self.0.lock() {
+            *state = Some(message);
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut state) = self.0.lock() {
+            *state = None;
+        }
+    }
+
+    fn failed(&self) -> bool {
+        self.0.lock().map(|state| state.is_some()).unwrap_or(false)
+    }
+}
+
+/// OS-backed credential store (via tauri-plugin-keyring) implementation of the
+/// core `ApiKeyStore`. Used for **release** builds.
 struct KeyringApiKeyStore<'a> {
     app: &'a AppHandle,
 }
 
 impl ApiKeyStore for KeyringApiKeyStore<'_> {
     fn save_api_key(&self, api_key: &str) -> Result<(), StableErrorCode> {
-        self.app
-            .keyring()
-            .set_password(KEYRING_SERVICE, KEYRING_USER, api_key)
-            .map_err(|_| StableErrorCode::CredentialStorageUnavailable)
+        map_credential_store_error(self.app.keyring().set_password(
+            KEYRING_SERVICE,
+            KEYRING_USER,
+            api_key,
+        ))
     }
 
     fn load_api_key(&self) -> Result<Option<String>, StableErrorCode> {
-        self.app
-            .keyring()
-            .get_password(KEYRING_SERVICE, KEYRING_USER)
-            .map_err(|_| StableErrorCode::CredentialStorageUnavailable)
+        map_credential_store_error(
+            self.app
+                .keyring()
+                .get_password(KEYRING_SERVICE, KEYRING_USER),
+        )
     }
 }
 
-/// Plaintext file `ApiKeyStore` used only in **debug** builds, to avoid the
-/// macOS Keychain re-prompting on every `tauri dev` rebuild (unstable signature).
-/// Release builds never use this; the env var still takes precedence in both.
+fn map_credential_store_error<T, E>(result: Result<T, E>) -> Result<T, StableErrorCode> {
+    result.map_err(|_| StableErrorCode::CredentialStorageUnavailable)
+}
+
+/// Plaintext file `ApiKeyStore` used only in **debug** builds, to avoid
+/// OS-backed credential prompts while iterating with unstable dev signatures.
+/// Release builds never use this.
 struct FileApiKeyStore<'a> {
     app: &'a AppHandle,
 }
@@ -252,8 +291,8 @@ impl ApiKeyStore for FileApiKeyStore<'_> {
 }
 
 /// Current credential from the build-appropriate store (debug → plaintext file,
-/// release → Keychain). No environment-variable channel: the product credential
-/// comes from the Keychain / UI only.
+/// release → OS-backed credential store). No environment-variable channel: the
+/// product credential comes from the credential store / UI only.
 pub(crate) fn current_credential(app: &AppHandle) -> Option<ApiKeyCredential> {
     let loaded = if cfg!(debug_assertions) {
         FileApiKeyStore { app }.load_api_key()
@@ -322,6 +361,8 @@ fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
         raw_audio_retention: "off",
         endpoint_base_url: settings.endpoint_base_url,
         model: settings.model,
+        platform: platform::platform_label(),
+        credential_store_label: platform::credential_store_label(),
     }
 }
 
@@ -342,8 +383,16 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         &settings.endpoint_base_url,
         std::time::SystemTime::UNIX_EPOCH,
     );
+    let mut readiness = platform::check_readiness();
+    if app
+        .try_state::<HotkeyStatus>()
+        .map(|state| state.failed())
+        .unwrap_or(false)
+    {
+        readiness.input_monitoring_permission = Err(StableErrorCode::HotkeyPermissionMissing);
+    }
     let snapshot = build_diagnostics_snapshot(
-        &MacosReadinessProbe.check_readiness(),
+        &readiness,
         &settings,
         credential.as_ref(),
         ProviderCapability::BatchSse,
@@ -360,7 +409,9 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         credential_present: snapshot.provider.credential_present,
         credential_source: match credential.map(|credential| credential.source) {
             Some(CredentialSource::Environment) => "environment",
-            Some(CredentialSource::Keychain) => "keychain",
+            Some(CredentialSource::Keychain) => {
+                platform::credential_source_label(cfg!(debug_assertions))
+            }
             None => "missing",
         },
         provider_capability: "batch+sse",
@@ -368,6 +419,10 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         network_reachable: snapshot.network.reachable,
         last_session_status: "none",
         privacy_safe: snapshot.assert_privacy_safe().is_ok(),
+        platform: platform::platform_label(),
+        credential_store_label: platform::credential_store_label(),
+        accessibility_label: platform::diagnostics_labels().0,
+        input_monitoring_label: platform::diagnostics_labels().1,
     }
 }
 
@@ -404,47 +459,17 @@ fn restart_onboarding(app: AppHandle) -> Result<UiSettings, String> {
     Ok(to_ui_settings(settings))
 }
 
-/// Map a permission kind to its System Settings privacy pane deep link. These
-/// `x-apple.systempreferences:` URLs open the exact pane on Ventura–Sequoia.
-fn privacy_pane_url(kind: &str) -> Option<&'static str> {
-    match kind {
-        "accessibility" => {
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-        }
-        "input-monitoring" => {
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
-        }
-        "microphone" => {
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-        }
-        _ => None,
-    }
-}
-
-/// Drive a permission grant from the UI: fire the system request prompt (for
-/// accessibility / input-monitoring this also registers the app into the list so
-/// the user only has to flip a toggle) and open the matching settings pane.
+/// Drive a platform-specific permission/readiness remediation from the UI.
 #[tauri::command]
 fn request_permission(kind: String) {
-    match kind.as_str() {
-        "accessibility" => {
-            nyvox_platform_macos::request_accessibility_access();
-        }
-        "input-monitoring" => {
-            nyvox_platform_macos::request_input_monitoring_access();
-        }
-        _ => {}
-    }
-    if let Some(url) = privacy_pane_url(&kind) {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
+    platform::request_permission(&kind);
 }
 
 /// True when Accessibility is granted but stale for this process; the user must
 /// relaunch before text insertion (CGEvent posting) starts working.
 #[tauri::command]
 fn accessibility_needs_relaunch() -> bool {
-    nyvox_platform_macos::accessibility_needs_relaunch()
+    platform::accessibility_needs_relaunch()
 }
 
 /// Relaunch so a freshly granted Accessibility permission takes effect.
@@ -475,8 +500,9 @@ fn save_recognition_settings(
     Ok(to_ui_settings(settings))
 }
 
-/// Save (or clear, when empty) the API key in the Keychain. Returns whether a
-/// credential is present afterwards. The plaintext key never round-trips to JS.
+/// Save (or clear, when empty) the API key in the platform credential store.
+/// Returns whether a credential is present afterwards. The plaintext key never
+/// round-trips to JS.
 #[tauri::command]
 fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
     let trimmed = api_key.trim();
@@ -596,7 +622,9 @@ fn position_hud(app: &AppHandle, target_height: f64) {
 
 fn show_hud_window(app: &AppHandle, target_height: f64) {
     // Newer event: cancel any scheduled hide.
-    app.state::<HudLifecycle>().hide_gen.fetch_add(1, Ordering::SeqCst);
+    app.state::<HudLifecycle>()
+        .hide_gen
+        .fetch_add(1, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
         let _ = window.set_size(Size::Logical(LogicalSize::new(400.0, target_height)));
     }
@@ -609,7 +637,9 @@ fn show_hud_window(app: &AppHandle, target_height: f64) {
 }
 
 fn hide_hud_window(app: &AppHandle) {
-    app.state::<HudLifecycle>().hide_gen.fetch_add(1, Ordering::SeqCst);
+    app.state::<HudLifecycle>()
+        .hide_gen
+        .fetch_add(1, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
         let _ = window.hide();
     }
@@ -685,8 +715,7 @@ fn cancel_active_session(app: AppHandle) {
 #[tauri::command]
 fn retry_insertion(app: AppHandle, text: String) {
     std::thread::spawn(move || {
-        let adapter = MacosInsertionAdapter;
-        let res = adapter.pasteboard_fallback_user_initiated(text);
+        let res = platform::retry_insertion(text);
         match res.status {
             InsertionStatus::Inserted => {
                 capture::emit(
@@ -752,13 +781,19 @@ fn register_hotkey(app: &AppHandle) {
         .unwrap_or(false);
 
     if !registered {
-        eprintln!(
-            "[hotkey] '{}' could not be registered; falling back to default chord",
+        let message = format!(
+            "'{}' could not be registered; falling back to default chord",
             settings.hotkey
         );
+        eprintln!("[hotkey] {message}");
+        if let Some(status) = app.try_state::<HotkeyStatus>() {
+            status.record_failure(message);
+        }
         if let Ok(default) = "CmdOrCtrl+Shift+Space".parse::<Shortcut>() {
             let _ = shortcuts.register(default);
         }
+    } else if let Some(status) = app.try_state::<HotkeyStatus>() {
+        status.clear();
     }
 }
 
@@ -785,6 +820,7 @@ pub fn run() {
                 .build(),
         )
         .manage(HudLifecycle::default())
+        .manage(HotkeyStatus::default())
         .invoke_handler(tauri::generate_handler![
             // settings window
             get_voice_input_settings,
@@ -850,7 +886,10 @@ mod tests {
     #[test]
     fn terminal_states_hide_soon() {
         assert!(matches!(hud_visibility("success"), HudVisibility::HideSoon));
-        assert!(matches!(hud_visibility("cancelled"), HudVisibility::HideSoon));
+        assert!(matches!(
+            hud_visibility("cancelled"),
+            HudVisibility::HideSoon
+        ));
         assert!(matches!(hud_visibility("empty"), HudVisibility::HideSoon));
     }
 
@@ -935,5 +974,22 @@ mod tests {
         assert_eq!(r.error_code.as_deref(), Some("ProviderAuthFailed"));
         assert!(!r.message.is_empty());
         assert!(r.classification.is_none());
+    }
+
+    #[test]
+    fn hotkey_status_records_and_clears_failure() {
+        let status = HotkeyStatus::default();
+        assert!(!status.failed());
+        status.record_failure("conflict".to_owned());
+        assert!(status.failed());
+        status.clear();
+        assert!(!status.failed());
+    }
+
+    #[test]
+    fn credential_store_errors_map_to_stable_code() {
+        let result: Result<(), StableErrorCode> =
+            map_credential_store_error::<(), _>(Err("backend unavailable"));
+        assert_eq!(result, Err(StableErrorCode::CredentialStorageUnavailable));
     }
 }

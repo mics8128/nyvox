@@ -2,6 +2,7 @@
 members = [
     "crates/nyvox-core",
     "crates/nyvox-platform-macos",
+    "crates/nyvox-platform-windows",
     "crates/nyvox-engine-openai",
     "src-tauri",
 ]

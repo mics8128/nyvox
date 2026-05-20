@@ -6,6 +6,8 @@ export type UiSettings = {
   endpoint_base_url: string;
   endpoint_host: string;
   model: string;
+  platform: string;
+  credential_store_label: string;
   language_profile: string;
   partial_transcripts: boolean;
   output_mode: string;
@@ -26,6 +28,10 @@ export type UiDiagnostics = {
   network_reachable: boolean;
   last_session_status: string;
   privacy_safe: boolean;
+  platform: string;
+  credential_store_label: string;
+  accessibility_label: string;
+  input_monitoring_label: string;
 };
 
 // HUD lifecycle states derived from core session events. `failed-with-text`

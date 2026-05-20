@@ -34,8 +34,8 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
     <>
       <Card title="Permissions">
         <Field label="Microphone">{boolBadge(d.microphone_ready)}</Field>
-        <Field label="Accessibility">{boolBadge(d.accessibility_ready)}</Field>
-        <Field label="Input monitoring">{boolBadge(d.input_monitoring_ready)}</Field>
+        <Field label={d.accessibility_label}>{boolBadge(d.accessibility_ready)}</Field>
+        <Field label={d.input_monitoring_label}>{boolBadge(d.input_monitoring_ready)}</Field>
       </Card>
 
       <Card title="Provider">
@@ -43,6 +43,9 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
           <code>{d.endpoint_host}</code>
         </Field>
         <Field label="Credential present">{boolBadge(d.credential_present)}</Field>
+        <Field label="Credential source">
+          <code>{d.credential_source}</code>
+        </Field>
         <Field label="Capability">
           <code>{d.provider_capability}</code>
         </Field>
