@@ -1,5 +1,12 @@
-import { useState } from "react";
-import { markOnboardingComplete, markOnboardingDismissed } from "../lib/api";
+import { useEffect, useState } from "react";
+import {
+  accessibilityNeedsRelaunch,
+  markOnboardingComplete,
+  markOnboardingDismissed,
+  requestPermission,
+  restartApp,
+  type PermissionKind,
+} from "../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../lib/types";
 import { boolBadge } from "./components";
 import { RecognitionForm } from "./RecognitionForm";
@@ -99,7 +106,12 @@ export function OnboardingWizard(props: {
               }}
             />
           )}
-          {step.id === "permissions" && <PermissionsStep diagnostics={diagnostics} />}
+          {step.id === "permissions" && (
+            <PermissionsStep
+              diagnostics={diagnostics}
+              onReloadDiagnostics={onReloadDiagnostics}
+            />
+          )}
           {step.id === "hotkey" && <HotkeyStep settings={settings} />}
           {step.id === "test" && <TestStep hotkey={settings.hotkey} />}
         </div>
@@ -177,9 +189,42 @@ function RecognitionStep(props: {
   );
 }
 
-function PermissionsStep(props: { diagnostics: Loadable<UiDiagnostics> }) {
-  const { diagnostics } = props;
-  if (diagnostics.status !== "ready") {
+function PermissionsStep(props: {
+  diagnostics: Loadable<UiDiagnostics>;
+  onReloadDiagnostics: () => void;
+}) {
+  const { diagnostics, onReloadDiagnostics } = props;
+  const [needsRelaunch, setNeedsRelaunch] = useState(false);
+  // Retain the last successful read so the list doesn't flash back to the
+  // "loading" placeholder during each poll (the reloader briefly sets loading).
+  const [lastGood, setLastGood] = useState<UiDiagnostics | null>(null);
+
+  useEffect(() => {
+    if (diagnostics.status === "ready") setLastGood(diagnostics.value);
+  }, [diagnostics]);
+
+  const d = lastGood;
+  const hasData = d !== null;
+  const allReady = d
+    ? d.microphone_ready && d.accessibility_ready && d.input_monitoring_ready
+    : false;
+
+  // macOS doesn't notify the app when the user flips a permission toggle, so we
+  // re-poll while anything is missing. Also detect the "granted but stale for
+  // this process" case, which only a relaunch fixes. Deps are kept coarse so the
+  // interval isn't torn down and recreated on every successful poll.
+  useEffect(() => {
+    if (!hasData || allReady) return;
+    const id = setInterval(() => {
+      onReloadDiagnostics();
+      accessibilityNeedsRelaunch()
+        .then(setNeedsRelaunch)
+        .catch(() => {});
+    }, 1200);
+    return () => clearInterval(id);
+  }, [hasData, allReady, onReloadDiagnostics]);
+
+  if (!d) {
     return (
       <div className="step">
         <h1>權限</h1>
@@ -187,42 +232,78 @@ function PermissionsStep(props: { diagnostics: Loadable<UiDiagnostics> }) {
       </div>
     );
   }
-  const d = diagnostics.value;
-  const rows: { label: string; ready: boolean; why: string; pane: string }[] = [
+
+  const rows: { label: string; kind: PermissionKind; ready: boolean; why: string }[] = [
     {
-      label: "Microphone",
+      label: "麥克風 Microphone",
+      kind: "microphone",
       ready: d.microphone_ready,
       why: "錄音擷取語音。",
-      pane: "Privacy & Security ▸ Microphone",
     },
     {
-      label: "Accessibility",
+      label: "輔助功能 Accessibility",
+      kind: "accessibility",
       ready: d.accessibility_ready,
-      why: "把文字插入使用中的應用程式。",
-      pane: "Privacy & Security ▸ Accessibility",
+      why: "把辨識文字插入使用中的應用程式。",
     },
     {
-      label: "Input Monitoring",
+      label: "輸入監控 Input Monitoring",
+      kind: "input-monitoring",
       ready: d.input_monitoring_ready,
       why: "偵測全域熱鍵。",
-      pane: "Privacy & Security ▸ Input Monitoring",
     },
   ];
+
   return (
     <div className="step">
       <h1>權限</h1>
-      <p>缺少的權限請在 macOS「系統設定」對應面板開啟：</p>
+      <p>
+        Nyvox 需要以下 macOS 權限。按「開啟設定」會自動把 Nyvox
+        加入清單,你只要<strong>把開關打開</strong>即可——不需要拖拉檔案。
+      </p>
       <div className="perm-list">
         {rows.map((r) => (
-          <div className="perm-row" key={r.label}>
+          <div className={`perm-row ${r.ready ? "is-ready" : "is-missing"}`} key={r.kind}>
             <div className="perm-main">
               <strong>{r.label}</strong> {boolBadge(r.ready)}
               <div className="hint">{r.why}</div>
             </div>
-            <code className="perm-pane">{r.pane}</code>
+            {r.ready ? (
+              <span className="perm-done">已就緒</span>
+            ) : (
+              <button className="primary" onClick={() => requestPermission(r.kind)}>
+                開啟設定
+              </button>
+            )}
           </div>
         ))}
       </div>
+
+      {!d.accessibility_ready && (
+        <ol className="perm-steps">
+          <li>
+            按「輔助功能」那列的<strong>開啟設定</strong>。
+          </li>
+          <li>
+            在打開的「隱私權與安全性 ▸ 輔助功能」清單中,把 <strong>Nyvox</strong>{" "}
+            旁邊的開關打開。
+          </li>
+          <li>
+            若 macOS 跳出「Nyvox 必須重新啟動」,點<strong>結束並重新打開</strong>。
+          </li>
+        </ol>
+      )}
+
+      {needsRelaunch && (
+        <div className="perm-relaunch">
+          <p>輔助功能已授權,但需要重新啟動 Nyvox 才會生效。</p>
+          <button className="primary" onClick={() => restartApp()}>
+            重新啟動 Nyvox
+          </button>
+        </div>
+      )}
+
+      {allReady && <p className="perm-ok">全部權限已就緒 ✓</p>}
     </div>
   );
 }

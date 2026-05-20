@@ -28,6 +28,46 @@ impl SessionReadinessProbe for MacosReadinessProbe {
     }
 }
 
+/// Prompt for the Accessibility (event-posting) permission, registering the app
+/// into System Settings' Accessibility list. Returns the current trust state
+/// (typically still `false` until the user toggles the switch and relaunches).
+pub fn request_accessibility_access() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        platform::request_accessibility_access()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// Prompt for the Input Monitoring (event-listening) permission, registering the
+/// app into System Settings' Input Monitoring list.
+pub fn request_input_monitoring_access() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        platform::request_input_monitoring_access()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// True when Accessibility is granted but the event-posting privilege is stale
+/// for this process — the user must relaunch for text insertion to work.
+pub fn accessibility_needs_relaunch() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        platform::needs_relaunch()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use std::ffi::c_void;
@@ -55,6 +95,9 @@ mod platform {
     unsafe extern "C" {
         fn CGPreflightPostEventAccess() -> bool;
         fn CGPreflightListenEventAccess() -> bool;
+        fn CGRequestPostEventAccess() -> bool;
+        fn CGRequestListenEventAccess() -> bool;
+        fn AXIsProcessTrusted() -> bool;
         fn CGEventCreateKeyboardEvent(
             source: *const c_void,
             virtual_key: u16,
@@ -116,6 +159,27 @@ mod platform {
         } else {
             Err(StableErrorCode::PermissionInputMonitoringMissing)
         }
+    }
+
+    /// Trigger the system Accessibility (event-posting) prompt and register the
+    /// app into the Accessibility list. Returns the *current* trust state, which
+    /// is normally still false on first call — the grant takes effect after the
+    /// user toggles the switch (and usually a relaunch). See [`needs_relaunch`].
+    pub(super) fn request_accessibility_access() -> bool {
+        unsafe { CGRequestPostEventAccess() }
+    }
+
+    /// Trigger the system Input Monitoring (event-listening) prompt and register
+    /// the app into that list.
+    pub(super) fn request_input_monitoring_access() -> bool {
+        unsafe { CGRequestListenEventAccess() }
+    }
+
+    /// True when the user has granted Accessibility (AX trust flips live) but the
+    /// event-posting privilege is still stale for this process — the known macOS
+    /// case where only a relaunch makes `CGEventPost` work.
+    pub(super) fn needs_relaunch() -> bool {
+        unsafe { AXIsProcessTrusted() && !CGPreflightPostEventAccess() }
     }
 
     fn check_input_device() -> Result<(), StableErrorCode> {

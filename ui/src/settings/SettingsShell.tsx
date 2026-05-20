@@ -57,7 +57,11 @@ export function SettingsShell(props: {
 
       <main className="content">
         {selected === "general" && (
-          <GeneralSection settings={settings} diagnostics={diagnostics} />
+          <GeneralSection
+            settings={settings}
+            diagnostics={diagnostics}
+            onSettingsChanged={onSettingsChanged}
+          />
         )}
         {selected === "recognition" && (
           <RecognitionSection

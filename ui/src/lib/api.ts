@@ -17,6 +17,28 @@ export function markOnboardingDismissed(): Promise<UiSettings> {
   return invoke<UiSettings>("mark_onboarding_dismissed");
 }
 
+// Re-opens the onboarding wizard; preserves existing settings/credentials.
+export function restartOnboarding(): Promise<UiSettings> {
+  return invoke<UiSettings>("restart_onboarding");
+}
+
+export type PermissionKind = "accessibility" | "input-monitoring" | "microphone";
+
+// Fires the macOS permission prompt (accessibility/input-monitoring also register
+// the app into the list) and opens the matching System Settings pane.
+export function requestPermission(kind: PermissionKind): Promise<void> {
+  return invoke("request_permission", { kind });
+}
+
+// True when Accessibility is granted but stale for the running process.
+export function accessibilityNeedsRelaunch(): Promise<boolean> {
+  return invoke<boolean>("accessibility_needs_relaunch");
+}
+
+export function restartApp(): Promise<void> {
+  return invoke("restart_app");
+}
+
 export function saveRecognitionSettings(
   endpointBaseUrl: string,
   model: string,

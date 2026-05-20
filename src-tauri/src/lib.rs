@@ -8,13 +8,13 @@ use std::time::Duration;
 use nyvox_core::diagnostics::{
     build_diagnostics_snapshot, NetworkDiagnostics, ProviderCapability,
 };
-use nyvox_core::session::ReadinessReport;
+use nyvox_core::session::SessionReadinessProbe;
 use nyvox_core::settings::{
     ApiKeyCredential, ApiKeyStore, CredentialSource, PersistentSettingsStore, VoiceInputSettings,
 };
 use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::types::{RecognitionOptions, StableErrorCode};
-use nyvox_platform_macos::MacosInsertionAdapter;
+use nyvox_platform_macos::{MacosInsertionAdapter, MacosReadinessProbe};
 use nyvox_engine_openai::{
     OpenAiCompatibleConfig, OpenAiCompatibleEngine, ProviderCapabilityClassification,
     ProviderCapabilityReport,
@@ -343,7 +343,7 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         std::time::SystemTime::UNIX_EPOCH,
     );
     let snapshot = build_diagnostics_snapshot(
-        &ReadinessReport::ready(),
+        &MacosReadinessProbe.check_readiness(),
         &settings,
         credential.as_ref(),
         ProviderCapability::BatchSse,
@@ -390,6 +390,67 @@ fn mark_onboarding_dismissed(app: AppHandle) -> Result<UiSettings, String> {
     settings.onboarding_dismissed = true;
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
+}
+
+/// Re-open the onboarding wizard from a completed state. Settings (endpoint,
+/// key, hotkey) are preserved — only the onboarding gate is reset.
+#[tauri::command]
+fn restart_onboarding(app: AppHandle) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.onboarding_complete = false;
+    settings.onboarding_dismissed = false;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+/// Map a permission kind to its System Settings privacy pane deep link. These
+/// `x-apple.systempreferences:` URLs open the exact pane on Ventura–Sequoia.
+fn privacy_pane_url(kind: &str) -> Option<&'static str> {
+    match kind {
+        "accessibility" => {
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        }
+        "input-monitoring" => {
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+        }
+        "microphone" => {
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        }
+        _ => None,
+    }
+}
+
+/// Drive a permission grant from the UI: fire the system request prompt (for
+/// accessibility / input-monitoring this also registers the app into the list so
+/// the user only has to flip a toggle) and open the matching settings pane.
+#[tauri::command]
+fn request_permission(kind: String) {
+    match kind.as_str() {
+        "accessibility" => {
+            nyvox_platform_macos::request_accessibility_access();
+        }
+        "input-monitoring" => {
+            nyvox_platform_macos::request_input_monitoring_access();
+        }
+        _ => {}
+    }
+    if let Some(url) = privacy_pane_url(&kind) {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+}
+
+/// True when Accessibility is granted but stale for this process; the user must
+/// relaunch before text insertion (CGEvent posting) starts working.
+#[tauri::command]
+fn accessibility_needs_relaunch() -> bool {
+    nyvox_platform_macos::accessibility_needs_relaunch()
+}
+
+/// Relaunch so a freshly granted Accessibility permission takes effect.
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    app.restart();
 }
 
 #[tauri::command]
@@ -730,6 +791,10 @@ pub fn run() {
             get_voice_input_diagnostics,
             mark_onboarding_complete,
             mark_onboarding_dismissed,
+            restart_onboarding,
+            request_permission,
+            accessibility_needs_relaunch,
+            restart_app,
             save_recognition_settings,
             save_api_key,
             delete_api_key,

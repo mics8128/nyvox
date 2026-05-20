@@ -466,6 +466,61 @@ button.ghost {
   padding: 10px 12px;
 }
 
+.perm-row.is-missing {
+  border-color: var(--warn);
+}
+
+.perm-row.is-ready {
+  border-color: var(--ok);
+}
+
+.perm-row button.primary {
+  flex: none;
+  white-space: nowrap;
+}
+
+.perm-done {
+  color: var(--ok);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.perm-steps {
+  margin: 16px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.perm-relaunch {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.perm-relaunch p {
+  margin: 0;
+  font-size: 0.88rem;
+}
+
+.perm-relaunch button.primary {
+  align-self: flex-start;
+}
+
+.perm-ok {
+  margin-top: 16px;
+  color: var(--ok);
+  font-weight: 600;
+}
+
 .wizard-error {
   color: var(--bad);
   font-size: 0.85rem;
