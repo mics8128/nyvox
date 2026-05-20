@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { HudState } from "../../lib/types";
 import type { HudTheme, HudView } from "./types";
 
@@ -8,30 +8,50 @@ export const MiniTheme: HudTheme = {
   RecoveryCard,
 };
 
+// States in which the user is still capturing and can cancel.
+const ACTIVE_CAPTURE: HudState[] = ["recording", "tail-finalizing", "recognizing"];
+// Audio energy above this in the rolling buffer means dictation is still live,
+// so the waveform (not the spinner) is the right indicator.
+const LEVEL_ACTIVITY_THRESHOLD = 0.03;
+
 function Pill(props: { view: HudView; onCancel: () => void }) {
   const { view, onCancel } = props;
+  const isFinal = view.state === "success";
+  // The recognized text is the hero: live partial while recognizing, the final
+  // transcript on success.
+  const text = isFinal ? view.finalText : view.partial;
+
+  const textRef = useRef<HTMLDivElement>(null);
+  const [clip, setClip] = useState<"left" | "right" | null>(null);
+
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    const overflowing = el.scrollWidth > el.clientWidth + 1;
+    if (isFinal) {
+      // Final text reads from the start; fade the trailing (right) edge.
+      el.scrollLeft = 0;
+      setClip(overflowing ? "right" : null);
+    } else {
+      // Streaming: keep the tail (newest words) pinned right; fade the leading
+      // (left) edge where older text is clipped.
+      el.scrollLeft = el.scrollWidth;
+      setClip(overflowing ? "left" : null);
+    }
+  }, [text, isFinal]);
+
   return (
     <div className={`hud-pill state-${view.state}`} role="status" aria-live="polite">
       <StateGlyph state={view.state} levels={view.levels} />
-      <div className="hud-text">
-        <div className="hud-line">
-          {view.state === "success" ? (view.message || "完成") : label(view.state)}
+      {text ? (
+        <div ref={textRef} className={`hud-preview${clip ? ` clip-${clip}` : ""}`}>
+          {text}
         </div>
-        {(view.state === "tail-finalizing" || view.state === "recognizing") && (
-          <div className="hud-partial">
-            {view.partial || (view.state === "tail-finalizing" ? "收尾中…" : "辨識中…")}
-          </div>
-        )}
-        {view.state === "success" && view.finalText && (
-          <div className="hud-final">{view.finalText}</div>
-        )}
-        {view.endpointHost && view.state !== "success" && (
-          <div className="hud-host">{view.endpointHost}</div>
-        )}
-      </div>
-      {(view.state === "recording" ||
-        view.state === "tail-finalizing" ||
-        view.state === "recognizing") && (
+      ) : (
+        <div className="hud-hint">{hint(view)}</div>
+      )}
+      {isFinal && view.message && <span className="hud-status">{view.message}</span>}
+      {ACTIVE_CAPTURE.includes(view.state) && (
         <button className="hud-cancel" onClick={onCancel} aria-label="Cancel">
           x
         </button>
@@ -84,43 +104,54 @@ function RecoveryCard(props: {
 }
 
 function StateGlyph(props: { state: HudState; levels: number[] }) {
-  if (props.state === "recording") {
+  const { state, levels } = props;
+  const live = levels.some((l) => l > LEVEL_ACTIVITY_THRESHOLD);
+
+  // Waveform whenever audio is flowing — this keeps the lively recording feel
+  // even after the first delta flips the state to `recognizing` during live
+  // dictation. Once audio stops (post-release, awaiting the server) it falls
+  // through to the spinner.
+  if (
+    state === "recording" ||
+    ((state === "recognizing" || state === "tail-finalizing") && live)
+  ) {
     return (
       <div className="hud-wave" aria-hidden>
-        {props.levels.map((level, i) => (
+        {levels.map((level, i) => (
           <span key={i} style={{ transform: `scaleY(${0.15 + level * 0.85})` }} />
         ))}
       </div>
     );
   }
   if (
-    props.state === "tail-finalizing" ||
-    props.state === "recognizing" ||
-    props.state === "inserting"
+    state === "tail-finalizing" ||
+    state === "recognizing" ||
+    state === "inserting"
   ) {
     return <div className="hud-spinner" aria-hidden />;
   }
-  if (props.state === "success") {
+  if (state === "success") {
     return <div className="hud-dot ok" aria-hidden />;
   }
-  if (props.state === "cancelled" || props.state === "empty") {
+  if (state === "cancelled" || state === "empty") {
     return <div className="hud-dot muted" aria-hidden />;
   }
   return <div className="hud-dot" aria-hidden />;
 }
 
-function label(state: HudState): string {
-  switch (state) {
+// Faint neutral placeholder shown only while there is no transcript text yet.
+function hint(view: HudView): string {
+  switch (view.state) {
     case "recording":
-      return "錄音中";
+      return "聆聽中…";
     case "tail-finalizing":
-      return "收尾中";
+      return "收尾中…";
     case "recognizing":
-      return "辨識中";
+      return "辨識中…";
     case "inserting":
-      return "插入中";
+      return "插入中…";
     case "success":
-      return "完成";
+      return view.message || "完成";
     case "cancelled":
       return "已取消";
     case "empty":

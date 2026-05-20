@@ -15,7 +15,7 @@
   gap: 8px;
   width: 100%;
   max-width: 268px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: 13px;
   background: rgba(18, 21, 28, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -25,38 +25,49 @@
   -webkit-backdrop-filter: blur(18px);
 }
 
-.hud-text {
+/* Live transcript — the hero of the pill. Single line; the tail (newest words)
+   stays visible because the component scrolls to the end while streaming. */
+.hud-preview {
   flex: 1;
   min-width: 0;
-}
-
-.hud-line {
   font-size: 0.84rem;
-  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+  white-space: nowrap;
+  overflow-x: hidden;
+  overflow-y: hidden;
 }
 
-.hud-partial {
-  font-size: 0.76rem;
+/* Fade the clipped edge so overflow reads as "more text" rather than a hard cut.
+   While streaming we pin the tail right and fade the left; on the final result we
+   pin the start left and fade the right. */
+.hud-preview.clip-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px);
+}
+
+.hud-preview.clip-right {
+  -webkit-mask-image: linear-gradient(to left, transparent 0, #000 18px);
+  mask-image: linear-gradient(to left, transparent 0, #000 18px);
+}
+
+/* Faint placeholder shown only before any transcript text exists. */
+.hud-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.8rem;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.hud-host {
+/* Secondary success status (inserted / copied), kept small so text stays the hero. */
+.hud-status {
+  flex: 0 0 auto;
   font-size: 0.66rem;
   color: var(--text-faint);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hud-final {
-  font-size: 0.78rem;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .hud-cancel {
@@ -81,14 +92,14 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 22px;
+  height: 16px;
   flex: 0 0 auto;
 }
 
 .hud-wave span {
   display: block;
   width: 2px;
-  height: 18px;
+  height: 13px;
   border-radius: 2px;
   background: var(--accent);
   transform-origin: center;

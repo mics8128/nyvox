@@ -34,7 +34,7 @@ const HUD_HIDE_DELAY_MS: u64 = 600;
 const HUD_SUCCESS_HIDE_DELAY_MS: u64 = 1800;
 const HUD_BOTTOM_MARGIN: f64 = 120.0;
 const HUD_WIDTH: f64 = 280.0;
-const HUD_DEFAULT_HEIGHT: f64 = 72.0;
+const HUD_DEFAULT_HEIGHT: f64 = 56.0;
 const HUD_RECOVERY_HEIGHT: f64 = 154.0;
 
 const KEYRING_SERVICE: &str = "dev.nyvox.app";
