@@ -14,8 +14,8 @@ use base64::Engine as _;
 use nyvox_core::audio::samples_to_duration;
 use nyvox_core::engine::{
     EncodedUploadPayload, RealtimeRecognitionContract, RealtimeRecognitionEngine,
-    RealtimeRecognitionOptions, RealtimeSessionDiagnostics, RealtimeTranscriptionSession,
-    RealtimeTranscriptEvent, SpeechRecognitionEngine, UploadAudioEncoder,
+    RealtimeRecognitionOptions, RealtimeSessionDiagnostics, RealtimeTranscriptEvent,
+    RealtimeTranscriptionSession, SpeechRecognitionEngine, UploadAudioEncoder,
 };
 use nyvox_core::types::{
     AudioSegment, LanguagePreference, RecognitionOptions, RecognitionRequestId, RecognizedLanguage,
@@ -821,29 +821,7 @@ impl RealtimeRecognitionEngine for OpenAiCompatibleEngine {
         if options.realtime_model.trim().is_empty() {
             return Err(StableErrorCode::ConfigurationMissing);
         }
-        let mut request = self
-            .config
-            .realtime_url()?
-            .into_client_request()
-            .map_err(|_| StableErrorCode::ConfigurationMissing)?;
-        let api_key = self.config.api_key()?;
-        let headers = request.headers_mut();
-        headers.insert(
-            "authorization",
-            format!("Bearer {api_key}")
-                .parse()
-                .map_err(|_| StableErrorCode::ConfigurationMissing)?,
-        );
-        for (name, value) in &self.config.headers {
-            if name.eq_ignore_ascii_case("openai-beta") {
-                continue;
-            }
-            let name = tungstenite::http::header::HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| StableErrorCode::ConfigurationMissing)?;
-            let value = tungstenite::http::HeaderValue::from_str(value)
-                .map_err(|_| StableErrorCode::ConfigurationMissing)?;
-            headers.insert(name, value);
-        }
+        let request = realtime_request(&self.config)?;
 
         let started = Instant::now();
         let (mut socket, _) = connect(request).map_err(map_tungstenite_error)?;
@@ -866,6 +844,34 @@ impl RealtimeRecognitionEngine for OpenAiCompatibleEngine {
             read_timeout: self.config.timeout,
         }))
     }
+}
+
+fn realtime_request(
+    config: &OpenAiCompatibleConfig,
+) -> Result<tungstenite::handshake::client::Request, StableErrorCode> {
+    let mut request = config
+        .realtime_url()?
+        .into_client_request()
+        .map_err(|_| StableErrorCode::ConfigurationMissing)?;
+    let api_key = config.api_key()?;
+    let headers = request.headers_mut();
+    headers.insert(
+        "authorization",
+        format!("Bearer {api_key}")
+            .parse()
+            .map_err(|_| StableErrorCode::ConfigurationMissing)?,
+    );
+    for (name, value) in &config.headers {
+        if name.eq_ignore_ascii_case("openai-beta") {
+            continue;
+        }
+        let name = tungstenite::http::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| StableErrorCode::ConfigurationMissing)?;
+        let value = tungstenite::http::HeaderValue::from_str(value)
+            .map_err(|_| StableErrorCode::ConfigurationMissing)?;
+        headers.insert(name, value);
+    }
+    Ok(request)
 }
 
 struct OpenAiRealtimeSession {
@@ -973,7 +979,10 @@ impl OpenAiRealtimeSession {
     }
 }
 
-fn configure_socket_deadlines(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, timeout: Duration) {
+fn configure_socket_deadlines(
+    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    timeout: Duration,
+) {
     configure_socket_read_timeout(socket, timeout);
     configure_socket_write_timeout(socket, timeout);
 }
@@ -1038,6 +1047,24 @@ fn parse_realtime_event(
 ) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|_| StableErrorCode::RealtimeProtocolError)?;
+    parse_realtime_event_value(
+        &value,
+        &mut session.committed_item,
+        &mut session.diagnostics,
+        session.opened_at,
+        session.committed_at,
+        &mut session.next_sequence,
+    )
+}
+
+fn parse_realtime_event_value(
+    value: &serde_json::Value,
+    committed_item: &mut Option<String>,
+    diagnostics: &mut RealtimeSessionDiagnostics,
+    opened_at: Instant,
+    committed_at: Option<Instant>,
+    next_sequence: &mut u64,
+) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
     let event_type = value
         .get("type")
         .and_then(serde_json::Value::as_str)
@@ -1059,9 +1086,9 @@ fn parse_realtime_event(
                 .and_then(serde_json::Value::as_str)
                 .ok_or(StableErrorCode::RealtimeProtocolError)?
                 .to_owned();
-            session.committed_item = Some(item_id.clone());
-            if let Some(committed_at) = session.committed_at {
-                session.diagnostics.commit_to_committed = Some(committed_at.elapsed());
+            *committed_item = Some(item_id.clone());
+            if let Some(committed_at) = committed_at {
+                diagnostics.commit_to_committed = Some(committed_at.elapsed());
             }
             Ok(Some(RealtimeTranscriptEvent::Committed { item_id }))
         }
@@ -1075,11 +1102,11 @@ fn parse_realtime_event(
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            if session.diagnostics.first_delta.is_none() {
-                session.diagnostics.first_delta = Some(session.opened_at.elapsed());
+            if diagnostics.first_delta.is_none() {
+                diagnostics.first_delta = Some(opened_at.elapsed());
             }
-            let sequence = session.next_sequence;
-            session.next_sequence += 1;
+            let sequence = *next_sequence;
+            *next_sequence += 1;
             Ok(Some(RealtimeTranscriptEvent::Delta {
                 item_id,
                 text,
@@ -1096,19 +1123,54 @@ fn parse_realtime_event(
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            if item_id.is_some() && item_id == session.committed_item {
-                session.diagnostics.item_id_matched = true;
+            if item_id.is_some() && item_id == *committed_item {
+                diagnostics.item_id_matched = true;
             }
-            if let Some(committed_at) = session.committed_at {
-                session.diagnostics.committed_to_final = Some(committed_at.elapsed());
+            if let Some(committed_at) = committed_at {
+                diagnostics.committed_to_final = Some(committed_at.elapsed());
             }
             Ok(Some(RealtimeTranscriptEvent::Completed {
                 item_id,
                 transcript,
             }))
         }
-        "error" => Err(StableErrorCode::RealtimeProtocolError),
+        "conversation.item.input_audio_transcription.failed" => {
+            Err(StableErrorCode::RealtimeProtocolError)
+        }
+        "error" => Err(map_realtime_error_event(value)),
         _ => Ok(None),
+    }
+}
+
+fn map_realtime_error_event(value: &serde_json::Value) -> StableErrorCode {
+    let error = value.get("error").unwrap_or(value);
+    let mut text = String::new();
+    for key in ["code", "message", "type"] {
+        if let Some(value) = error.get(key).and_then(serde_json::Value::as_str) {
+            text.push_str(value);
+            text.push(' ');
+        }
+    }
+    let text = text.to_ascii_lowercase();
+    if text.contains("rate_limit") || text.contains("rate limit") {
+        StableErrorCode::ProviderRateLimited
+    } else if text.contains("quota") {
+        StableErrorCode::ProviderQuotaExhausted
+    } else if text.contains("auth")
+        || text.contains("unauthorized")
+        || text.contains("forbidden")
+        || text.contains("api key")
+    {
+        StableErrorCode::ProviderAuthFailed
+    } else if text.contains("timeout") {
+        StableErrorCode::RecognitionTimeout
+    } else if text.contains("unsupported")
+        || text.contains("incompatible")
+        || text.contains("invalid_request")
+    {
+        StableErrorCode::RealtimeUnavailable
+    } else {
+        StableErrorCode::RealtimeProtocolError
     }
 }
 
@@ -1126,9 +1188,7 @@ fn map_tungstenite_error(error: tungstenite::Error) -> StableErrorCode {
         tungstenite::Error::ConnectionClosed
         | tungstenite::Error::AlreadyClosed
         | tungstenite::Error::Io(_) => StableErrorCode::NetworkUnreachable,
-        tungstenite::Error::Http(response) => {
-            map_provider_status(response.status(), "")
-        }
+        tungstenite::Error::Http(response) => map_provider_status(response.status(), ""),
         tungstenite::Error::Protocol(_) | tungstenite::Error::Utf8 => {
             StableErrorCode::RealtimeProtocolError
         }
@@ -1707,6 +1767,187 @@ mod tests {
             config.realtime_model(&options()).unwrap(),
             "gpt-realtime-transcribe"
         );
+    }
+
+    #[test]
+    fn realtime_request_uses_ga_shape_without_beta_header() {
+        let config = OpenAiCompatibleConfig {
+            api_key: Some("test-key".to_owned()),
+            headers: vec![
+                ("openai-beta".to_owned(), "realtime=v1".to_owned()),
+                ("x-provider".to_owned(), "nyvox".to_owned()),
+            ],
+            ..OpenAiCompatibleConfig::default()
+        };
+
+        let request = realtime_request(&config).expect("request");
+
+        assert!(request.headers().contains_key("authorization"));
+        assert!(!request.headers().contains_key("openai-beta"));
+        assert_eq!(
+            request
+                .headers()
+                .get("x-provider")
+                .and_then(|v| v.to_str().ok()),
+            Some("nyvox")
+        );
+    }
+
+    #[test]
+    fn realtime_parser_accepts_final_only_matching_committed_item() {
+        let opened_at = Instant::now();
+        let committed_at = Some(Instant::now());
+        let mut committed_item = None;
+        let mut diagnostics = RealtimeSessionDiagnostics::default();
+        let mut sequence = 1;
+
+        let committed = parse_realtime_event_value(
+            &json!({
+                "type": "input_audio_buffer.committed",
+                "item_id": "item_1"
+            }),
+            &mut committed_item,
+            &mut diagnostics,
+            opened_at,
+            committed_at,
+            &mut sequence,
+        )
+        .expect("committed event");
+        assert_eq!(
+            committed,
+            Some(RealtimeTranscriptEvent::Committed {
+                item_id: "item_1".to_owned()
+            })
+        );
+
+        let completed = parse_realtime_event_value(
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "item_id": "item_1",
+                "transcript": "hello"
+            }),
+            &mut committed_item,
+            &mut diagnostics,
+            opened_at,
+            committed_at,
+            &mut sequence,
+        )
+        .expect("completed event");
+
+        assert_eq!(
+            completed,
+            Some(RealtimeTranscriptEvent::Completed {
+                item_id: Some("item_1".to_owned()),
+                transcript: "hello".to_owned()
+            })
+        );
+        assert!(diagnostics.item_id_matched);
+        assert!(diagnostics.commit_to_committed.is_some());
+        assert!(diagnostics.committed_to_final.is_some());
+    }
+
+    #[test]
+    fn realtime_parser_tracks_delta_sequence_and_mismatch() {
+        let opened_at = Instant::now();
+        let mut committed_item = Some("item_1".to_owned());
+        let mut diagnostics = RealtimeSessionDiagnostics::default();
+        let mut sequence = 7;
+
+        let delta = parse_realtime_event_value(
+            &json!({
+                "type": "conversation.item.input_audio_transcription.delta",
+                "item_id": "other_item",
+                "delta": "wrong"
+            }),
+            &mut committed_item,
+            &mut diagnostics,
+            opened_at,
+            None,
+            &mut sequence,
+        )
+        .expect("delta event");
+
+        assert_eq!(
+            delta,
+            Some(RealtimeTranscriptEvent::Delta {
+                item_id: Some("other_item".to_owned()),
+                text: "wrong".to_owned(),
+                sequence: 7
+            })
+        );
+        assert_eq!(sequence, 8);
+        assert!(diagnostics.first_delta.is_some());
+
+        let completed = parse_realtime_event_value(
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "item_id": "other_item",
+                "transcript": "wrong"
+            }),
+            &mut committed_item,
+            &mut diagnostics,
+            opened_at,
+            None,
+            &mut sequence,
+        )
+        .expect("completed event");
+
+        assert!(matches!(
+            completed,
+            Some(RealtimeTranscriptEvent::Completed {
+                item_id: Some(_),
+                transcript
+            }) if transcript == "wrong"
+        ));
+        assert!(!diagnostics.item_id_matched);
+    }
+
+    #[test]
+    fn realtime_error_event_maps_stable_categories() {
+        for (value, expected) in [
+            (
+                json!({
+                    "type": "error",
+                    "error": {
+                        "code": "rate_limit_exceeded",
+                        "message": "rate limit"
+                    }
+                }),
+                StableErrorCode::ProviderRateLimited,
+            ),
+            (
+                json!({
+                    "type": "error",
+                    "error": {
+                        "code": "invalid_request_error",
+                        "message": "unsupported model"
+                    }
+                }),
+                StableErrorCode::RealtimeUnavailable,
+            ),
+            (
+                json!({
+                    "type": "conversation.item.input_audio_transcription.failed",
+                    "item_id": "item_1"
+                }),
+                StableErrorCode::RealtimeProtocolError,
+            ),
+        ] {
+            let mut committed_item = None;
+            let mut diagnostics = RealtimeSessionDiagnostics::default();
+            let mut sequence = 1;
+            assert_eq!(
+                parse_realtime_event_value(
+                    &value,
+                    &mut committed_item,
+                    &mut diagnostics,
+                    Instant::now(),
+                    None,
+                    &mut sequence,
+                ),
+                Err(expected)
+            );
+        }
     }
 
     #[test]

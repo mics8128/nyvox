@@ -18,7 +18,7 @@
 - [x] 2.8 Tighten existing OpenAI-compatible SSE response validation to distinguish valid streaming events from batch-shaped JSON returned to `stream=true`
 - [x] 2.9 Change streaming failure after partials to preserve partial text and surface a stable streaming failure for optimized sessions instead of silently claiming batch recovery success
 - [x] 2.10 Keep any non-optimized or explicit fallback path clearly labeled as downgraded/batch-only in diagnostics and HUD state
-- [ ] 2.11 Add mocked realtime/SSE tests for append/commit, manual commit config, committed-item correlation, valid deltas/final, final-only streaming, batch-shaped response, streaming rejection, mid-stream failure, event ordering, backpressure, and rate-limit retry behavior
+- [x] 2.11 Add mocked realtime/SSE tests for append/commit, manual commit config, committed-item correlation, valid deltas/final, final-only streaming, batch-shaped response, streaming rejection, mid-stream failure, event ordering, backpressure, and rate-limit retry behavior
 
 ## 3. Realtime Capture Wiring
 
@@ -31,7 +31,7 @@
 - [x] 3.7 Continue appending audio during the required 1.2-second final tail, then commit the realtime input buffer exactly once
 - [x] 3.8 Emit HUD partials from realtime delta events while recording and finalizing, guarded by the existing generation token and coalesced to a bounded cadence
 - [x] 3.9 Fall back to the completed-segment SSE/batch path only when optimized streaming is explicitly unavailable, and label the session as non-optimized/downgraded
-- [ ] 3.10 Add tests for callback nonblocking behavior, stateful resampler chunk boundaries, cancellation/new-session while realtime connection, append, commit, backpressure, or final events are in flight
+- [x] 3.10 Add tests for callback nonblocking behavior, stateful resampler chunk boundaries, cancellation/new-session while realtime connection, append, commit, backpressure, or final events are in flight
 
 ## 4. Saved-Config Live Streaming Smoke Test
 
@@ -42,23 +42,23 @@
 - [x] 4.5 Return a stable smoke-test result containing sanitized endpoint host, realtime endpoint host, model, realtime model mapping, provider classification, event counts, item correlation status, first-delta/final timings, optional usage duration, and stable error category
 - [x] 4.6 Keep the live smoke test bounded by fixed audio duration, fixed timeout, and no default retry so it cannot spend unbounded quota
 - [x] 4.7 Ensure the live smoke test is opt-in only and cannot run from default unit tests, UI tests, CI checks, or automatic diagnostics refresh
-- [ ] 4.8 Add tests for missing credential, missing endpoint/model, provider incompatibility, timeout/network failure, item-id mismatch, final-only classification, and successful mocked realtime streaming
+- [x] 4.8 Add tests for missing credential, missing endpoint/model, provider incompatibility, timeout/network failure, item-id mismatch, final-only classification, and successful mocked realtime streaming
 
 ## 5. Latency Diagnostics and Hot-Path Optimization
 
-- [ ] 5.1 Add timestamp collection for session start, realtime connection ready, first audio append, first delta, stop signal, tail start/end, commit, committed-item observed, final event, post-processing complete, insertion complete, and HUD event emission
-- [ ] 5.2 Store only durations, event counts, queue health, callback enqueue p95, append queue depth max, dropped/late frames, resample cost per audio second, sanitized host/model, stable status, and error codes; do not store raw audio, API keys, clipboard payload, target text, or transcript bodies
-- [ ] 5.3 Add explicit smoothness budget checks for callback enqueue p95, realtime-ready, first-audio-append, first visible partial, commit-to-final, insertion handoff, and HUD update cadence
+- [x] 5.1 Add timestamp collection for session start, realtime connection ready, first audio append, first delta, stop signal, tail start/end, commit, committed-item observed, final event, post-processing complete, insertion complete, and HUD event emission
+- [x] 5.2 Store only durations, event counts, queue health, callback enqueue p95, append queue depth max, dropped/late frames, resample cost per audio second, sanitized host/model, stable status, and error codes; do not store raw audio, API keys, clipboard payload, target text, or transcript bodies
+- [x] 5.3 Add explicit smoothness budget checks for callback enqueue p95, realtime-ready, first-audio-append, first visible partial, commit-to-final, insertion handoff, and HUD update cadence
 - [x] 5.4 Remove avoidable duplicate post-processing, unnecessary cloning, and extra thread/UI waits on the final transcript-to-insertion path
 - [x] 5.5 Ensure cancellation/new-session generation checks still discard stale streaming deltas, final events, post-processing output, and insertion results
-- [ ] 5.6 Add diagnostics tests proving stage timings and budget misses are populated on success and partial failure without storing content
+- [x] 5.6 Add diagnostics tests proving stage timings and budget misses are populated on success and partial failure without storing content
 
 ## 6. Realtime Warm Path
 
-- [ ] 6.1 Add an optional bounded realtime warm path for saved configurations that have passed realtime verification
-- [ ] 6.2 Ensure warming never appends microphone audio before recording and closes on idle timeout, settings/credential change, network error, app suspend, or user privacy toggle
-- [ ] 6.3 Reuse warm resources on recording start when available, otherwise use the bounded early-audio buffer during cold connection setup
-- [ ] 6.4 Add tests for warm reuse, idle expiry, settings invalidation, credential invalidation, and disabled warming
+- [x] 6.1 Add an optional bounded realtime warm path for saved configurations that have passed realtime verification
+- [x] 6.2 Ensure warming never appends microphone audio before recording and closes on idle timeout, settings/credential change, network error, app suspend, or user privacy toggle
+- [x] 6.3 Reuse warm resources on recording start when available, otherwise use the bounded early-audio buffer during cold connection setup
+- [x] 6.4 Add tests for warm reuse, idle expiry, settings invalidation, credential invalidation, and disabled warming
 
 ## 7. UI and Diagnostics Wiring
 

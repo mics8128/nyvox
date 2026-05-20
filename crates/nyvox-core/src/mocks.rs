@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use crate::engine::{
     RealtimeAudioFrame, RealtimeRecognitionContract, RealtimeRecognitionEngine,
-    RealtimeRecognitionOptions, RealtimeSessionDiagnostics, RealtimeTranscriptionSession,
-    RealtimeTranscriptEvent, SpeechRecognitionEngine,
+    RealtimeRecognitionOptions, RealtimeSessionDiagnostics, RealtimeTranscriptEvent,
+    RealtimeTranscriptionSession, SpeechRecognitionEngine,
 };
 use crate::insertion::{InsertionRequest, InsertionResult, InsertionStatus, TextInsertionAdapter};
 use crate::types::{

@@ -18,7 +18,7 @@ use nyvox_core::audio::{
 use nyvox_core::diagnostics::sanitize_endpoint_host;
 use nyvox_core::engine::{
     RealtimeAudioFrame, RealtimeRecognitionEngine, RealtimeRecognitionOptions,
-    RealtimeTranscriptEvent,
+    RealtimeTranscriptEvent, RealtimeTranscriptionSession,
 };
 use nyvox_core::insertion::{
     output_mode_for_focus, FocusTarget, InsertionRequest, InsertionStatus, TextInsertionAdapter,
@@ -37,7 +37,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::{
     build_engine_config, connection_message, current_credential, dispatch_session_event,
-    load_settings, platform, SessionEventPayload,
+    load_settings, platform, take_warmed_realtime_session, SessionEventPayload,
 };
 
 /// HUD audio-level emit cadence (throttle).
@@ -211,9 +211,12 @@ fn spawn_realtime_recognition(
     app: AppHandle,
     gen: u64,
     recognition_gen: Arc<AtomicU64>,
+    warm_session: Option<Box<dyn RealtimeTranscriptionSession + Send>>,
 ) -> SyncSender<RealtimeCaptureCommand> {
     let (tx, rx) = std::sync::mpsc::sync_channel(REALTIME_QUEUE_CAPACITY);
-    std::thread::spawn(move || run_realtime_recognition(app, rx, gen, recognition_gen));
+    std::thread::spawn(move || {
+        run_realtime_recognition(app, rx, gen, recognition_gen, warm_session)
+    });
     tx
 }
 
@@ -222,6 +225,7 @@ fn run_realtime_recognition(
     rx: Receiver<RealtimeCaptureCommand>,
     gen: u64,
     recognition_gen: Arc<AtomicU64>,
+    warm_session: Option<Box<dyn RealtimeTranscriptionSession + Send>>,
 ) {
     let valid = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == gen;
     let settings = load_settings(&app);
@@ -253,27 +257,31 @@ fn run_realtime_recognition(
             return;
         }
     };
-    let engine = match OpenAiCompatibleEngine::new(config) {
-        Ok(engine) => engine,
-        Err(code) => {
-            if valid(&recognition_gen) {
-                emit_failure(&app, code, "");
-            }
-            return;
-        }
-    };
     let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
         &recognition_options,
         settings.model.clone(),
         realtime_model,
     );
-    let mut session = match engine.open_realtime_session(&realtime_options) {
-        Ok(session) => session,
-        Err(code) => {
-            if valid(&recognition_gen) {
-                emit_failure(&app, code, "");
+    let mut session = if let Some(session) = warm_session {
+        session
+    } else {
+        let engine = match OpenAiCompatibleEngine::new(config) {
+            Ok(engine) => engine,
+            Err(code) => {
+                if valid(&recognition_gen) {
+                    emit_failure(&app, code, "");
+                }
+                return;
             }
-            return;
+        };
+        match engine.open_realtime_session(&realtime_options) {
+            Ok(session) => session,
+            Err(code) => {
+                if valid(&recognition_gen) {
+                    emit_failure(&app, code, "");
+                }
+                return;
+            }
         }
     };
     let mut resampler: Option<StreamingLinearResampler> = None;
@@ -312,6 +320,7 @@ fn run_realtime_recognition(
                     format: resampler.target_format(),
                     capture_time,
                 }) {
+                    let _ = session.close();
                     if valid(&recognition_gen) {
                         emit_failure(&app, code, "");
                     }
@@ -336,6 +345,7 @@ fn run_realtime_recognition(
                         },
                         Ok(None) => break,
                         Err(code) => {
+                            let _ = session.close();
                             if valid(&recognition_gen) {
                                 emit_failure(&app, code, "");
                             }
@@ -346,6 +356,7 @@ fn run_realtime_recognition(
             }
             RealtimeCaptureCommand::Commit => {
                 if let Err(code) = session.commit() {
+                    let _ = session.close();
                     if valid(&recognition_gen) {
                         emit_failure(&app, code, "");
                     }
@@ -369,10 +380,12 @@ fn run_realtime_recognition(
                             }
                         },
                         Ok(None) => {
+                            let _ = session.close();
                             emit_failure(&app, StableErrorCode::RealtimeProtocolError, "");
                             return;
                         }
                         Err(code) => {
+                            let _ = session.close();
                             if valid(&recognition_gen) {
                                 emit_failure(&app, code, "");
                             }
@@ -605,14 +618,7 @@ pub fn start_capture_worker(app: &AppHandle) -> Sender<CaptureCommand> {
     let app = app.clone();
     let control_tx = tx.clone();
     std::thread::spawn(move || {
-        run_worker(
-            app,
-            rx,
-            frame_rx,
-            control_tx,
-            frame_tx,
-            ingress_diagnostics,
-        )
+        run_worker(app, rx, frame_rx, control_tx, frame_tx, ingress_diagnostics)
     });
     tx
 }
@@ -754,7 +760,10 @@ impl Worker {
         }
         self.callback_enqueue_samples.push_back(enqueue_elapsed);
         self.callback_enqueue_p95 = duration_percentile(&self.callback_enqueue_samples, 0.95);
-        self.dropped_capture_frames = self.ingress_diagnostics.dropped_frames.load(Ordering::Relaxed);
+        self.dropped_capture_frames = self
+            .ingress_diagnostics
+            .dropped_frames
+            .load(Ordering::Relaxed);
         let canonical = match normalize_to_canonical_audio(SegmentId(0), samples, format) {
             Ok(segment) => segment,
             Err(_) => return,
@@ -808,16 +817,16 @@ impl Worker {
             .dropped_frames
             .store(0, Ordering::Relaxed);
         let gen = self.recognition_gen.load(Ordering::SeqCst);
+        let warm_session = current_credential(&self.app)
+            .and_then(|credential| take_warmed_realtime_session(&self.app, &settings, &credential));
         self.realtime_tx = Some(spawn_realtime_recognition(
             self.app.clone(),
             gen,
             Arc::clone(&self.recognition_gen),
+            warm_session,
         ));
 
-        match open_input_stream(
-            self.frame_tx.clone(),
-            Arc::clone(&self.ingress_diagnostics),
-        ) {
+        match open_input_stream(self.frame_tx.clone(), Arc::clone(&self.ingress_diagnostics)) {
             Ok(stream) => {
                 self.stream = Some(stream);
                 let _ = VoiceCaptureSession::start(&mut self.session);

@@ -40,7 +40,9 @@ fn main() {
     let headers = request.headers_mut();
     headers.insert(
         "authorization",
-        format!("Bearer {}", key.trim()).parse().expect("auth header"),
+        format!("Bearer {}", key.trim())
+            .parse()
+            .expect("auth header"),
     );
     let (mut socket, _) = connect(request).expect("connect realtime websocket");
     set_deadline(&mut socket, Duration::from_secs(8));
@@ -149,7 +151,11 @@ fn set_deadline(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, timeout: Dura
     }
 }
 
-fn drain_events(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, label: &str, max: usize) -> bool {
+fn drain_events(
+    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    label: &str,
+    max: usize,
+) -> bool {
     for index in 0..max {
         match socket.read() {
             Ok(Message::Text(text)) => print_event(label, index, &text),

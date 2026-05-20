@@ -4,12 +4,16 @@ mod platform;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use nyvox_core::diagnostics::{build_diagnostics_snapshot, NetworkDiagnostics, ProviderCapability};
+use nyvox_core::diagnostics::{
+    build_diagnostics_snapshot, NetworkDiagnostics, OptimizedQueueDiagnostics,
+    OptimizedRealtimeEventCounts, OptimizedVoiceInputDiagnostics, OptimizedVoiceInputStatus,
+    ProviderCapability,
+};
 use nyvox_core::engine::{
     RealtimeAudioFrame, RealtimeRecognitionEngine, RealtimeRecognitionOptions,
-    RealtimeTranscriptEvent,
+    RealtimeTranscriptEvent, RealtimeTranscriptionSession,
 };
 use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::settings::{
@@ -35,6 +39,7 @@ const HUD_RECOVERY_HEIGHT: f64 = 154.0;
 
 const KEYRING_SERVICE: &str = "dev.nyvox.app";
 const KEYRING_USER: &str = "openai-api-key";
+const REALTIME_WARM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 // ---------------------------------------------------------------------------
 // UI DTOs (mirror ui/src/lib/types.ts)
@@ -266,6 +271,120 @@ impl HotkeyStatus {
 
     fn failed(&self) -> bool {
         self.0.lock().map(|state| state.is_some()).unwrap_or(false)
+    }
+}
+
+struct RealtimeWarmState {
+    inner: Arc<Mutex<Option<WarmedRealtimeSession>>>,
+}
+
+impl Default for RealtimeWarmState {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+struct WarmedRealtimeSession {
+    signature: String,
+    expires_at: Instant,
+    session: Box<dyn RealtimeTranscriptionSession + Send>,
+}
+
+impl RealtimeWarmState {
+    fn store(&self, warmed: WarmedRealtimeSession) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(mut previous) = inner.take() {
+                let _ = previous.session.close();
+            }
+            *inner = Some(warmed);
+        }
+    }
+
+    fn take_matching(
+        &self,
+        signature: &str,
+    ) -> Option<Box<dyn RealtimeTranscriptionSession + Send>> {
+        let mut inner = self.inner.lock().ok()?;
+        let mut warmed = inner.take()?;
+        if warmed.signature == signature && warmed.expires_at > Instant::now() {
+            Some(warmed.session)
+        } else {
+            let _ = warmed.session.close();
+            None
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(mut warmed) = inner.take() {
+                let _ = warmed.session.close();
+            }
+        }
+    }
+
+    fn clear_if_expired(&self, signature: &str, expires_at: Instant) {
+        if Instant::now() < expires_at {
+            return;
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            let expired_match = inner
+                .as_ref()
+                .map(|warmed| warmed.signature == signature && warmed.expires_at <= expires_at)
+                .unwrap_or(false);
+            if expired_match {
+                if let Some(mut warmed) = inner.take() {
+                    let _ = warmed.session.close();
+                }
+            }
+        }
+    }
+}
+
+fn realtime_warm_signature(settings: &VoiceInputSettings, credential: &ApiKeyCredential) -> String {
+    format!(
+        "{}\n{}\n{:?}\n{:?}",
+        settings.endpoint_base_url.trim(),
+        settings.model.trim(),
+        settings.language,
+        credential.source
+    )
+}
+
+fn realtime_warming_enabled(settings: &VoiceInputSettings) -> bool {
+    settings.remote_disclosure_acknowledged
+}
+
+pub(crate) fn take_warmed_realtime_session(
+    app: &AppHandle,
+    settings: &VoiceInputSettings,
+    credential: &ApiKeyCredential,
+) -> Option<Box<dyn RealtimeTranscriptionSession + Send>> {
+    if !realtime_warming_enabled(settings) {
+        clear_realtime_warm(app);
+        return None;
+    }
+    let signature = realtime_warm_signature(settings, credential);
+    app.try_state::<RealtimeWarmState>()
+        .and_then(|state| state.take_matching(&signature))
+}
+
+fn clear_realtime_warm(app: &AppHandle) {
+    if let Some(state) = app.try_state::<RealtimeWarmState>() {
+        state.clear();
+    }
+}
+
+fn window_event_should_clear_realtime_warm(event: &WindowEvent) -> bool {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        matches!(event, WindowEvent::Suspended)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let _ = event;
+        false
     }
 }
 
@@ -529,6 +648,7 @@ fn accessibility_needs_relaunch() -> bool {
 /// Relaunch so a freshly granted Accessibility permission takes effect.
 #[tauri::command]
 fn restart_app(app: AppHandle) {
+    clear_realtime_warm(&app);
     app.restart();
 }
 
@@ -550,6 +670,7 @@ fn save_recognition_settings(
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
     settings.endpoint_base_url = endpoint.to_owned();
     settings.model = model.to_owned();
+    clear_realtime_warm(&app);
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
 }
@@ -562,8 +683,10 @@ fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
         clear_api_key(&app);
+        clear_realtime_warm(&app);
         return Ok(current_credential(&app).is_some());
     }
+    clear_realtime_warm(&app);
     store_api_key(&app, trimmed).map_err(|_| "無法寫入憑證儲存".to_owned())?;
     Ok(true)
 }
@@ -571,6 +694,7 @@ fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
 #[tauri::command]
 fn delete_api_key(app: AppHandle) -> Result<(), String> {
     clear_api_key(&app);
+    clear_realtime_warm(&app);
     Ok(())
 }
 
@@ -639,6 +763,7 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
         return realtime_test_failure(&settings, endpoint_host, StableErrorCode::CredentialMissing);
     };
 
+    let credential_for_warm = credential.clone();
     let settings_for_probe = settings.clone();
     let endpoint_host_for_probe = endpoint_host.clone();
     let probe = tauri::async_runtime::spawn_blocking(move || {
@@ -728,10 +853,63 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
     .await;
 
     match probe {
-        Ok(Ok(result)) => result,
+        Ok(Ok(result)) => {
+            start_realtime_warm(app, settings, credential_for_warm);
+            result
+        }
         Ok(Err(code)) => realtime_test_failure(&settings, endpoint_host, code),
         Err(_) => realtime_test_failure(&settings, endpoint_host, StableErrorCode::Internal),
     }
+}
+
+fn start_realtime_warm(app: AppHandle, settings: VoiceInputSettings, credential: ApiKeyCredential) {
+    if !realtime_warming_enabled(&settings) {
+        clear_realtime_warm(&app);
+        return;
+    }
+    let Some(inner) = app
+        .try_state::<RealtimeWarmState>()
+        .map(|state| Arc::clone(&state.inner))
+    else {
+        return;
+    };
+    let state = RealtimeWarmState { inner };
+    let signature = realtime_warm_signature(&settings, &credential);
+    std::thread::spawn(move || {
+        let config = build_engine_config(&settings, &credential);
+        let recognition_options = RecognitionOptions {
+            language_preference: settings.language,
+            model: None,
+            prompt: None,
+            partial_transcripts: true,
+        };
+        let realtime_model = match config.realtime_model(&recognition_options) {
+            Ok(model) => model,
+            Err(_) => return,
+        };
+        let engine = match OpenAiCompatibleEngine::new(config) {
+            Ok(engine) => engine,
+            Err(_) => return,
+        };
+        let options = RealtimeRecognitionOptions::from_recognition_options(
+            &recognition_options,
+            settings.model,
+            realtime_model,
+        );
+        let session = match engine.open_realtime_session(&options) {
+            Ok(session) => session,
+            Err(_) => return,
+        };
+        let signature_for_expiry = signature.clone();
+        let expires_at = Instant::now() + REALTIME_WARM_IDLE_TIMEOUT;
+        state.store(WarmedRealtimeSession {
+            signature,
+            expires_at,
+            session,
+        });
+        std::thread::sleep(REALTIME_WARM_IDLE_TIMEOUT);
+        state.clear_if_expired(&signature_for_expiry, expires_at);
+    });
 }
 
 fn realtime_test_failure(
@@ -771,32 +949,19 @@ fn realtime_test_failure(
 fn realtime_budget_misses(
     diagnostics: &nyvox_core::engine::RealtimeSessionDiagnostics,
 ) -> Vec<String> {
-    let mut misses = Vec::new();
-    if diagnostics
-        .connection_ready
-        .is_some_and(|duration| duration > Duration::from_millis(1_200))
-    {
-        misses.push("realtime_ready".to_owned());
-    }
-    if diagnostics
-        .first_audio_append
-        .is_some_and(|duration| duration > Duration::from_millis(50))
-    {
-        misses.push("first_audio_append".to_owned());
-    }
-    if diagnostics
-        .first_delta
-        .is_some_and(|duration| duration > Duration::from_millis(700))
-    {
-        misses.push("first_delta".to_owned());
-    }
-    if diagnostics
-        .committed_to_final
-        .is_some_and(|duration| duration > Duration::from_millis(800))
-    {
-        misses.push("commit_to_final".to_owned());
-    }
-    misses
+    OptimizedVoiceInputDiagnostics::from_realtime_session(
+        OptimizedVoiceInputStatus::VerifiedRealtime,
+        &VoiceInputSettings::default(),
+        VoiceInputSettings::default().model,
+        diagnostics,
+        OptimizedQueueDiagnostics::default(),
+        OptimizedRealtimeEventCounts::default(),
+        None,
+    )
+    .budget_misses
+    .into_iter()
+    .map(|miss| miss.stage.to_owned())
+    .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1054,6 +1219,7 @@ pub fn run() {
         )
         .manage(HudLifecycle::default())
         .manage(HotkeyStatus::default())
+        .manage(RealtimeWarmState::default())
         .invoke_handler(tauri::generate_handler![
             // settings window
             get_voice_input_settings,
@@ -1078,6 +1244,9 @@ pub fn run() {
             adjust_hud_height,
         ])
         .on_window_event(|window, event| {
+            if window_event_should_clear_realtime_warm(event) {
+                clear_realtime_warm(&window.app_handle());
+            }
             // Closing the settings window hides it instead of quitting; the
             // background listener and HUD stay alive. Quit is the app menu's job.
             if window.label() == MAIN_LABEL {
@@ -1101,6 +1270,33 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CloseCountingRealtimeSession {
+        closes: Arc<AtomicU64>,
+    }
+
+    impl RealtimeTranscriptionSession for CloseCountingRealtimeSession {
+        fn append_audio(&mut self, _frame: RealtimeAudioFrame) -> Result<(), StableErrorCode> {
+            Ok(())
+        }
+
+        fn commit(&mut self) -> Result<(), StableErrorCode> {
+            Ok(())
+        }
+
+        fn next_event(&mut self) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
+            Ok(None)
+        }
+
+        fn close(&mut self) -> Result<(), StableErrorCode> {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn diagnostics(&self) -> nyvox_core::engine::RealtimeSessionDiagnostics {
+            nyvox_core::engine::RealtimeSessionDiagnostics::default()
+        }
+    }
 
     #[test]
     fn active_states_show_the_hud() {
@@ -1245,5 +1441,141 @@ mod tests {
                 "commit_to_final"
             ]
         );
+    }
+
+    #[test]
+    fn realtime_smoke_failure_uses_stable_status_without_content() {
+        let settings = VoiceInputSettings::default();
+
+        let missing_credential = realtime_test_failure(
+            &settings,
+            "api.openai.com".to_owned(),
+            StableErrorCode::CredentialMissing,
+        );
+        assert!(!missing_credential.ok);
+        assert_eq!(missing_credential.status, "failed");
+        assert_eq!(
+            missing_credential.error_code.as_deref(),
+            Some("CredentialMissing")
+        );
+        assert_eq!(missing_credential.event_counts.completed, 0);
+
+        let batch_sse_only = realtime_test_failure(
+            &settings,
+            "api.openai.com".to_owned(),
+            StableErrorCode::RealtimeUnavailable,
+        );
+        assert_eq!(batch_sse_only.status, "batch_sse_only");
+        assert!(batch_sse_only
+            .realtime_endpoint_host
+            .contains("api.openai.com"));
+    }
+
+    #[test]
+    fn realtime_warm_state_reuses_only_matching_unexpired_session() {
+        let state = RealtimeWarmState::default();
+        let session =
+            nyvox_core::mocks::MockRealtimeTranscriptionSession::new("ok".to_owned(), Vec::new());
+        state.store(WarmedRealtimeSession {
+            signature: "endpoint\nmodel".to_owned(),
+            expires_at: Instant::now() + Duration::from_secs(1),
+            session: Box::new(session),
+        });
+
+        assert!(state.take_matching("other").is_none());
+
+        let session =
+            nyvox_core::mocks::MockRealtimeTranscriptionSession::new("ok".to_owned(), Vec::new());
+        state.store(WarmedRealtimeSession {
+            signature: "endpoint\nmodel".to_owned(),
+            expires_at: Instant::now() + Duration::from_secs(1),
+            session: Box::new(session),
+        });
+
+        assert!(state.take_matching("endpoint\nmodel").is_some());
+        assert!(state.take_matching("endpoint\nmodel").is_none());
+    }
+
+    #[test]
+    fn realtime_warm_state_expires_and_clears_without_audio() {
+        let state = RealtimeWarmState::default();
+        let session =
+            nyvox_core::mocks::MockRealtimeTranscriptionSession::new("ok".to_owned(), Vec::new());
+        state.store(WarmedRealtimeSession {
+            signature: "signature".to_owned(),
+            expires_at: Instant::now() - Duration::from_secs(1),
+            session: Box::new(session),
+        });
+        assert!(state.take_matching("signature").is_none());
+
+        let session =
+            nyvox_core::mocks::MockRealtimeTranscriptionSession::new("ok".to_owned(), Vec::new());
+        state.store(WarmedRealtimeSession {
+            signature: "signature".to_owned(),
+            expires_at: Instant::now() + Duration::from_secs(1),
+            session: Box::new(session),
+        });
+        state.clear();
+        assert!(state.take_matching("signature").is_none());
+    }
+
+    #[test]
+    fn realtime_warm_state_proactively_closes_idle_expired_session() {
+        let state = RealtimeWarmState::default();
+        let closes = Arc::new(AtomicU64::new(0));
+        let expires_at = Instant::now() - Duration::from_millis(1);
+        state.store(WarmedRealtimeSession {
+            signature: "signature".to_owned(),
+            expires_at,
+            session: Box::new(CloseCountingRealtimeSession {
+                closes: Arc::clone(&closes),
+            }),
+        });
+
+        state.clear_if_expired("signature", expires_at);
+
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert!(state.take_matching("signature").is_none());
+    }
+
+    #[test]
+    fn realtime_warm_state_does_not_clear_newer_warm_on_stale_idle_timer() {
+        let state = RealtimeWarmState::default();
+        let stale_closes = Arc::new(AtomicU64::new(0));
+        let fresh_closes = Arc::new(AtomicU64::new(0));
+        let stale_expires_at = Instant::now() - Duration::from_millis(1);
+        let fresh_expires_at = Instant::now() + Duration::from_secs(1);
+        state.store(WarmedRealtimeSession {
+            signature: "signature".to_owned(),
+            expires_at: stale_expires_at,
+            session: Box::new(CloseCountingRealtimeSession {
+                closes: Arc::clone(&stale_closes),
+            }),
+        });
+        state.store(WarmedRealtimeSession {
+            signature: "signature".to_owned(),
+            expires_at: fresh_expires_at,
+            session: Box::new(CloseCountingRealtimeSession {
+                closes: Arc::clone(&fresh_closes),
+            }),
+        });
+
+        state.clear_if_expired("signature", stale_expires_at);
+
+        assert_eq!(stale_closes.load(Ordering::SeqCst), 1);
+        assert_eq!(fresh_closes.load(Ordering::SeqCst), 0);
+        assert!(state.take_matching("signature").is_some());
+    }
+
+    #[test]
+    fn realtime_warming_respects_privacy_acknowledgement() {
+        let mut settings = VoiceInputSettings {
+            remote_disclosure_acknowledged: false,
+            ..VoiceInputSettings::default()
+        };
+        assert!(!realtime_warming_enabled(&settings));
+
+        settings.remote_disclosure_acknowledged = true;
+        assert!(realtime_warming_enabled(&settings));
     }
 }

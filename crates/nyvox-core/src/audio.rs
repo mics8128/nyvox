@@ -170,7 +170,8 @@ impl StreamingLinearResampler {
             return Ok(mono);
         }
 
-        let mut source = Vec::with_capacity(mono.len() + usize::from(self.previous_sample.is_some()));
+        let mut source =
+            Vec::with_capacity(mono.len() + usize::from(self.previous_sample.is_some()));
         if let Some(sample) = self.previous_sample {
             source.push(sample);
         }
