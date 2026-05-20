@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use nyvox_core::audio::{
-    normalize_to_canonical_audio, BoundedAudioBuffer, CapturedAudioFormat, StreamingLinearResampler,
+    normalize_to_canonical_audio, reduce_basic_noise_i16, BoundedAudioBuffer, CapturedAudioFormat,
+    StreamingLinearResampler,
 };
 use nyvox_core::diagnostics::sanitize_endpoint_host;
 use nyvox_core::engine::{
@@ -326,13 +327,16 @@ fn run_recognition(
         let app_cb = app.clone();
         let rg_cb = recognition_gen.clone();
         let last = &mut last_partial;
-        let streamed =
-            engine.transcribe_stream_required(&segment, &options, &mut move |tr: TranscriptResult| {
+        let streamed = engine.transcribe_stream_required(
+            &segment,
+            &options,
+            &mut move |tr: TranscriptResult| {
                 if rg_cb.load(Ordering::SeqCst) == gen {
                     *last = tr.text.clone();
                     emit_partial(&app_cb, tr.text);
                 }
-            });
+            },
+        );
         // If the SSE stream fails despite a reachable provider, recover over the
         // plain batch path (a single clean result) instead of surfacing a hard
         // StreamingFailed — the user keeps the transcription.
@@ -466,12 +470,13 @@ fn run_realtime_recognition(
                 let Some(resampler) = resampler.as_mut() else {
                     continue;
                 };
-                let Ok(pcm_i16) = resampler.process(&samples) else {
+                let Ok(mut pcm_i16) = resampler.process(&samples) else {
                     continue;
                 };
                 if pcm_i16.is_empty() {
                     continue;
                 }
+                reduce_basic_noise_i16(&mut pcm_i16);
                 if let Err(code) = session.append_audio(RealtimeAudioFrame {
                     pcm_i16,
                     format: resampler.target_format(),
@@ -1139,10 +1144,11 @@ impl Worker {
             .ingress_diagnostics
             .dropped_frames
             .load(Ordering::Relaxed);
-        let canonical = match normalize_to_canonical_audio(SegmentId(0), samples, format) {
+        let mut canonical = match normalize_to_canonical_audio(SegmentId(0), samples, format) {
             Ok(segment) => segment,
             Err(_) => return,
         };
+        reduce_basic_noise_i16(&mut canonical.pcm_i16);
         if let Some(tx) = self.realtime_tx.clone() {
             let command = RealtimeCaptureCommand::Frame {
                 samples: samples.to_vec(),
@@ -1181,14 +1187,14 @@ impl Worker {
         // run *while* the device warms up instead of delaying it. Frames captured
         // during warmup queue on `frame_tx` and are drained (into the buffer made
         // ready before this returns) by the worker loop after this call.
-        let stream = match open_input_stream(self.frame_tx.clone(), Arc::clone(&self.ingress_diagnostics))
-        {
-            Ok(stream) => stream,
-            Err(code) => {
-                self.dispatch_failure(code);
-                return;
-            }
-        };
+        let stream =
+            match open_input_stream(self.frame_tx.clone(), Arc::clone(&self.ingress_diagnostics)) {
+                Ok(stream) => stream,
+                Err(code) => {
+                    self.dispatch_failure(code);
+                    return;
+                }
+            };
 
         let settings = load_settings(&self.app);
         self.mode = settings.activation_mode;

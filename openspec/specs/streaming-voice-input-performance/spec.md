@@ -24,18 +24,18 @@ The system SHALL treat the optimized voice input flow as realtime-streaming-requ
 
 #### Scenario: Stop signal with tail
 - **WHEN** the user releases push-to-talk, toggles recording off, or otherwise normal-finalizes the session
-- **THEN** the system continues appending the required 1.2-second tail audio, commits the trailing realtime input buffer, waits for the final segment's completed transcript, and finalizes the accumulated transcript of all turn segments exactly once
+- **THEN** the system continues appending the required 0.35-second tail audio, commits the trailing realtime input buffer, waits for the final segment's completed transcript, and finalizes the accumulated transcript of all turn segments exactly once
 
 #### Scenario: Batch response to streaming request
 - **WHEN** a provider accepts a recognition request with streaming requested but returns a plain batch JSON response instead of streaming events
 - **THEN** the system treats the optimized streaming check as failed and records a provider compatibility warning without presenting the request as a streaming success
 
 ### Requirement: Final tail duration is fixed but configurable in architecture
-The system SHALL use a fixed 1.2-second final capture tail in the MVP while keeping the duration represented through a single named runtime configuration seam for future user configurability.
+The system SHALL use a fixed 0.35-second final capture tail in the MVP while keeping the duration represented through a single named runtime configuration seam for future user configurability.
 
 #### Scenario: MVP tail duration applied
 - **WHEN** an optimized session receives a normal stop or finalization signal
-- **THEN** the runtime uses the fixed 1.2-second final tail from the named runtime configuration seam
+- **THEN** the runtime uses the fixed 0.35-second final tail from the named runtime configuration seam
 
 #### Scenario: Future settings support added
 - **WHEN** a later change exposes final tail duration as a user-editable setting

@@ -121,6 +121,62 @@ pub fn normalize_to_canonical_audio(
     ))
 }
 
+/// Lightweight always-on capture cleanup.
+///
+/// This is intentionally conservative: it removes per-frame DC offset and
+/// attenuates very quiet frames instead of trying to do aggressive spectral
+/// subtraction. The goal is to reduce steady floor noise without damaging speech
+/// enough to hurt transcription.
+pub fn reduce_basic_noise_i16(samples: &mut [i16]) {
+    if samples.is_empty() {
+        return;
+    }
+
+    remove_dc_offset(samples);
+    apply_soft_noise_gate(samples);
+}
+
+fn remove_dc_offset(samples: &mut [i16]) {
+    let mean = samples.iter().map(|sample| *sample as i64).sum::<i64>() / samples.len() as i64;
+    if mean == 0 {
+        return;
+    }
+    for sample in samples {
+        *sample = (*sample as i64 - mean).clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+    }
+}
+
+fn apply_soft_noise_gate(samples: &mut [i16]) {
+    const GATE_OPEN_RMS: f64 = 360.0; // about -39 dBFS
+    const GATE_FLOOR_RMS: f64 = 90.0; // about -51 dBFS
+    const MIN_GAIN: f64 = 0.18;
+
+    let rms = (samples
+        .iter()
+        .map(|sample| {
+            let value = *sample as f64;
+            value * value
+        })
+        .sum::<f64>()
+        / samples.len() as f64)
+        .sqrt();
+    if rms >= GATE_OPEN_RMS {
+        return;
+    }
+
+    let gain = if rms <= GATE_FLOOR_RMS {
+        MIN_GAIN
+    } else {
+        let position = (rms - GATE_FLOOR_RMS) / (GATE_OPEN_RMS - GATE_FLOOR_RMS);
+        MIN_GAIN + (1.0 - MIN_GAIN) * position
+    };
+    for sample in samples {
+        *sample = (*sample as f64 * gain)
+            .round()
+            .clamp(i16::MIN as f64, i16::MAX as f64) as i16;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StreamingLinearResampler {
     source_format: CapturedAudioFormat,
@@ -358,6 +414,35 @@ mod tests {
         assert!(output.len() >= 2_399);
         assert!(output.len() <= 2_401);
         assert!(output.iter().all(|sample| *sample == 200));
+    }
+
+    #[test]
+    fn basic_noise_reduction_removes_dc_offset() {
+        let mut samples = vec![1_000, 1_100, 900, 1_000];
+
+        reduce_basic_noise_i16(&mut samples);
+
+        let mean = samples.iter().map(|sample| *sample as i32).sum::<i32>() / samples.len() as i32;
+        assert_eq!(mean, 0);
+    }
+
+    #[test]
+    fn basic_noise_reduction_attenuates_quiet_floor_without_muting() {
+        let mut samples = vec![80, -80, 80, -80];
+
+        reduce_basic_noise_i16(&mut samples);
+
+        assert!(samples.iter().all(|sample| sample.abs() > 0));
+        assert!(samples.iter().all(|sample| sample.abs() < 80));
+    }
+
+    #[test]
+    fn basic_noise_reduction_preserves_loud_speech_scale() {
+        let mut samples = vec![2_000, -2_000, 2_000, -2_000];
+
+        reduce_basic_noise_i16(&mut samples);
+
+        assert_eq!(samples, vec![2_000, -2_000, 2_000, -2_000]);
     }
 
     #[test]

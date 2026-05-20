@@ -28,7 +28,7 @@ The system SHALL transcribe a completed capture using the configured OpenAI-comp
 
 #### Scenario: Stop enters tail finalization
 - **WHEN** the user releases push-to-talk or toggles recording off during an optimized session
-- **THEN** the runtime enters a tail-finalizing state, keeps appending microphone audio for exactly 1.2 seconds, and then commits the trailing realtime input buffer to flush the final turn segment
+- **THEN** the runtime enters a tail-finalizing state, keeps appending microphone audio for exactly 0.35 seconds, and then commits the trailing realtime input buffer to flush the final turn segment
 
 ### Requirement: Streaming partial transcripts feed the HUD
 The system SHALL surface streaming partial transcripts on the HUD when partial transcripts are enabled.

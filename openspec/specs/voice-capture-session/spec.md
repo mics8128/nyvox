@@ -30,9 +30,9 @@ The system SHALL verify microphone permission and input device readiness before 
 - **THEN** the system fails the session with a device unavailable error
 
 ### Requirement: Audio buffering and segmentation
-The system SHALL capture microphone audio into bounded buffers, segment speech using a replaceable voice activity detection strategy, and preserve an additional 1.2 seconds of trailing audio before final recognition handoff.
+The system SHALL capture microphone audio into bounded buffers, segment speech using a replaceable voice activity detection strategy, and preserve an additional 0.35 seconds of trailing audio before final recognition handoff.
 
-The 1.2-second value SHALL be fixed for the MVP but represented through a named runtime configuration seam so it can become user-configurable in a later change without changing lifecycle semantics.
+The 0.35-second value SHALL be fixed for the MVP but represented through a named runtime configuration seam so it can become user-configurable in a later change without changing lifecycle semantics.
 
 #### Scenario: Speech segment detected
 - **WHEN** the user speaks during an active recording session
@@ -44,7 +44,7 @@ The 1.2-second value SHALL be fixed for the MVP but represented through a named 
 
 #### Scenario: Final stop extends capture by configured MVP tail
 - **WHEN** the user releases the push-to-talk hotkey, toggles recording off, or the session reaches any normal finalization signal after speech
-- **THEN** the system continues capturing microphone audio for exactly 1.2 additional seconds before assembling and submitting the final audio segment for recognition
+- **THEN** the system continues capturing microphone audio for exactly 0.35 additional seconds before assembling and submitting the final audio segment for recognition
 
 ### Requirement: Capture safety limits
 The system SHALL enforce minimum and maximum recording limits to prevent accidental empty input and runaway capture.
@@ -99,7 +99,7 @@ The system SHALL support a configurable hotkey activation mode of either push-to
 
 #### Scenario: Push-to-talk release stops session
 - **WHEN** activation mode is push-to-talk and the user releases the held hotkey while recording
-- **THEN** the system applies the required 1.2-second final capture tail, stops capture, transitions to the recognizing state, and does not re-enter recording until the next press
+- **THEN** the system applies the required 0.35-second final capture tail, stops capture, transitions to the recognizing state, and does not re-enter recording until the next press
 
 #### Scenario: Toggle press starts session
 - **WHEN** activation mode is toggle and the user presses the configured hotkey from idle
@@ -107,7 +107,7 @@ The system SHALL support a configurable hotkey activation mode of either push-to
 
 #### Scenario: Toggle press stops session
 - **WHEN** activation mode is toggle and the user presses the configured hotkey while recording
-- **THEN** the system applies the required 1.2-second final capture tail, stops capture, and transitions to the recognizing state
+- **THEN** the system applies the required 0.35-second final capture tail, stops capture, and transitions to the recognizing state
 
 #### Scenario: Activation mode change mid-session
 - **WHEN** the user changes activation mode while a session is active
@@ -122,7 +122,7 @@ The system SHALL define a deterministic precedence between voice activity detect
 
 #### Scenario: Hotkey release before VAD finalization in push-to-talk
 - **WHEN** activation mode is push-to-talk and the user releases the hotkey while speech is ongoing
-- **THEN** the system applies the required 1.2-second final capture tail, submits all captured utterance segments for recognition, and does not wait for additional VAD silence beyond that tail window
+- **THEN** the system applies the required 0.35-second final capture tail, submits all captured utterance segments for recognition, and does not wait for additional VAD silence beyond that tail window
 
 #### Scenario: VAD silence in toggle mode
 - **WHEN** activation mode is toggle and VAD reports prolonged silence beyond the configured threshold

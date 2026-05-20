@@ -674,23 +674,23 @@ mod tests {
             first_delta: Some(start + Duration::from_millis(500)),
             stop_signal: Some(start + Duration::from_millis(1_000)),
             tail_start: Some(start + Duration::from_millis(1_010)),
-            tail_end: Some(start + Duration::from_millis(2_210)),
-            commit: Some(start + Duration::from_millis(2_215)),
-            committed_item: Some(start + Duration::from_millis(2_240)),
-            final_event: Some(start + Duration::from_millis(2_700)),
-            post_processing_complete: Some(start + Duration::from_millis(2_720)),
-            insertion_complete: Some(start + Duration::from_millis(2_780)),
-            hud_success_emitted: Some(start + Duration::from_millis(2_790)),
+            tail_end: Some(start + Duration::from_millis(1_360)),
+            commit: Some(start + Duration::from_millis(1_365)),
+            committed_item: Some(start + Duration::from_millis(1_390)),
+            final_event: Some(start + Duration::from_millis(1_850)),
+            post_processing_complete: Some(start + Duration::from_millis(1_870)),
+            insertion_complete: Some(start + Duration::from_millis(1_930)),
+            hud_success_emitted: Some(start + Duration::from_millis(1_940)),
             ..OptimizedStageTimestamps::new(start)
         };
 
         let timings = timestamps.to_timings();
 
-        assert_eq!(timings.tail_capture, Some(Duration::from_millis(1_200)));
+        assert_eq!(timings.tail_capture, Some(Duration::from_millis(350)));
         assert_eq!(timings.commit_to_committed, Some(Duration::from_millis(25)));
         assert_eq!(
             timings.stop_signal_to_output,
-            Some(Duration::from_millis(1_790))
+            Some(Duration::from_millis(940))
         );
     }
 }

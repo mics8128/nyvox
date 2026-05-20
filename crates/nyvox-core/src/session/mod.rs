@@ -7,7 +7,7 @@ use crate::types::{
     StableErrorCode,
 };
 
-pub const DEFAULT_FINAL_CAPTURE_TAIL: Duration = Duration::from_millis(1_200);
+pub const DEFAULT_FINAL_CAPTURE_TAIL: Duration = Duration::from_millis(350);
 
 pub trait VoiceCaptureSession {
     fn state(&self) -> SessionState;
