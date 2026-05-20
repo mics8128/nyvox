@@ -280,7 +280,7 @@ pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
         RealtimeProtocolError => "realtime 協定事件不完整或順序不符。",
         RecognitionTimeout => "逾時：請檢查網路或 endpoint。",
         NetworkUnreachable => "無法連線：請檢查網路或 endpoint URL。",
-        StreamingFailed => "辨識串流失敗，請重試或在設定關閉 partial transcripts。",
+        StreamingFailed => "辨識串流失敗：請重試；若持續發生，請到 Provider 重新連線以重新偵測能力。",
         EncoderFailure => "音訊編碼失敗（內部錯誤）。",
         UnsupportedAudioFormat => "endpoint 不接受此音訊格式。",
         PermissionMicrophoneMissing => "沒有麥克風權限：請到系統設定開啟。",

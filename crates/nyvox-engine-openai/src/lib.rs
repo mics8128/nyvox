@@ -38,6 +38,18 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com";
 const DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Opt-in recognition logging to stderr, enabled by setting the `NYVOX_LOG`
+/// environment variable (e.g. `NYVOX_LOG=1 pnpm tauri dev`). Used on the SSE
+/// failure paths so debugging `StreamingFailed` shows the concrete reason while
+/// staying quiet by default (and in tests).
+macro_rules! rec_log {
+    ($($arg:tt)*) => {
+        if std::env::var_os("NYVOX_LOG").is_some() {
+            eprintln!("[nyvox-sse] {}", format_args!($($arg)*));
+        }
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RealtimeSessionShape {
     ServerVad,
@@ -1030,6 +1042,11 @@ impl OpenAiCompatibleEngine {
             .to_ascii_lowercase()
             .contains("text/event-stream")
         {
+            rec_log!(
+                "downgrade-to-batch: status={} content-type={:?} (provider did not stream SSE)",
+                raw.status,
+                content_type
+            );
             return Err(StreamFailure::DowngradeToBatch);
         }
 
@@ -1037,7 +1054,10 @@ impl OpenAiCompatibleEngine {
         let upload_encoding = raw.upload_encoding;
         let reader = BufReader::new(raw.response);
         for line in reader.lines() {
-            let line = line.map_err(|_| StableErrorCode::StreamingFailed)?;
+            let line = line.map_err(|error| {
+                rec_log!("sse line read error: {error}");
+                StableErrorCode::StreamingFailed
+            })?;
             state.ingest_line(&line, partial)?;
         }
         state.flush_event(partial)?;
@@ -1049,8 +1069,14 @@ impl OpenAiCompatibleEngine {
 
         match result {
             Ok(result) => Ok(result),
-            Err(_error) if delivered_partials > 0 => Err(StreamFailure::AfterPartials),
-            Err(error) => Err(StreamFailure::Failed(ProviderFailure::from(error))),
+            Err(error) if delivered_partials > 0 => {
+                rec_log!("final assembly failed after {delivered_partials} partial(s): {error:?}");
+                Err(StreamFailure::AfterPartials)
+            }
+            Err(error) => {
+                rec_log!("final assembly failed before any partial: {error:?}");
+                Err(StreamFailure::Failed(ProviderFailure::from(error)))
+            }
         }
     }
 
@@ -1071,6 +1097,10 @@ impl OpenAiCompatibleEngine {
             match self.transcribe_stream_once(audio, options, partial) {
                 Ok(result) => return Ok(result),
                 Err(StreamFailure::DowngradeToBatch | StreamFailure::AfterPartials) => {
+                    rec_log!(
+                        "StreamingFailed: stream could not complete (attempt {attempt}); \
+                         the caller may retry over the plain batch path"
+                    );
                     return Err(StableErrorCode::StreamingFailed);
                 }
                 Err(StreamFailure::Failed(failure))
@@ -1991,11 +2021,18 @@ impl SseTranscriptState {
         network_round_trip: Duration,
     ) -> Result<TranscriptResult, StableErrorCode> {
         if !self.completed {
+            rec_log!(
+                "incomplete stream: no completion event (final_text={}, accumulated={} chars, deltas={})",
+                self.final_text.is_some(),
+                self.accumulated_text.len(),
+                self.delivered_partial_count
+            );
             return Err(StableErrorCode::StreamingFailed);
         }
 
         let text = self.final_text.unwrap_or(self.accumulated_text);
         if text.is_empty() {
+            rec_log!("empty final transcript after completion event");
             return Err(StableErrorCode::StreamingFailed);
         }
 
