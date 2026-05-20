@@ -20,11 +20,11 @@ The system SHALL treat the optimized voice input flow as realtime-streaming-requ
 
 #### Scenario: Recording starts
 - **WHEN** an optimized voice input session enters recording
-- **THEN** the system opens the realtime recognition stream and begins appending microphone audio frames while capture continues
+- **THEN** the system opens the realtime recognition stream with provider turn detection enabled and begins appending microphone audio frames while capture continues
 
 #### Scenario: Stop signal with tail
 - **WHEN** the user releases push-to-talk, toggles recording off, or otherwise normal-finalizes the session
-- **THEN** the system continues appending the required 1.2-second tail audio, commits the realtime input buffer, and waits for the final completed transcript
+- **THEN** the system continues appending the required 1.2-second tail audio, commits the trailing realtime input buffer, waits for the final segment's completed transcript, and finalizes the accumulated transcript of all turn segments exactly once
 
 #### Scenario: Batch response to streaming request
 - **WHEN** a provider accepts a recognition request with streaming requested but returns a plain batch JSON response instead of streaming events
@@ -167,7 +167,7 @@ The system SHALL make live partial-transcript preview availability follow the de
 
 #### Scenario: Realtime path shows live preview
 - **WHEN** a session runs on the realtime path
-- **THEN** the HUD shows live partial-transcript preview as recognition streams
+- **THEN** the HUD shows cumulative live partial-transcript preview while the user is still speaking as recognition streams turn segments, not only at finalization
 
 #### Scenario: Batch path shows no live-while-speaking preview
 - **WHEN** a session runs on the batch path

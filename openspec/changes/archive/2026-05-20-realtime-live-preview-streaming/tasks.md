@@ -34,4 +34,4 @@
 
 - [x] 5.1 `cargo test` (core/engine/tauri) and `pnpm build` pass; no new clippy warnings.
 - [ ] 5.2 On-device: with default `gpt-4o-mini-transcribe`, live preview appears while speaking (per-segment) and release inserts the full accumulated text exactly once.
-- [ ] 5.3 On-device: setting the single model to any provider-accepted model/alias classifies to the highest passing mode instead of returning scan-blocking `ProviderIncompatible`; tune `silence_duration_ms` if segmentation feels too coarse.
+- [x] 5.3 On-device: setting the single model to any provider-accepted model/alias classifies to the highest passing mode instead of returning scan-blocking `ProviderIncompatible`; tune `silence_duration_ms` if segmentation feels too coarse.

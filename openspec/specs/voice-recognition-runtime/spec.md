@@ -28,18 +28,18 @@ The system SHALL transcribe a completed capture using the configured OpenAI-comp
 
 #### Scenario: Stop enters tail finalization
 - **WHEN** the user releases push-to-talk or toggles recording off during an optimized session
-- **THEN** the runtime enters a tail-finalizing state, keeps appending microphone audio for exactly 1.2 seconds, and then commits the realtime input buffer
+- **THEN** the runtime enters a tail-finalizing state, keeps appending microphone audio for exactly 1.2 seconds, and then commits the trailing realtime input buffer to flush the final turn segment
 
 ### Requirement: Streaming partial transcripts feed the HUD
 The system SHALL surface streaming partial transcripts on the HUD when partial transcripts are enabled.
 
 #### Scenario: Partials enabled
 - **WHEN** partial transcripts are enabled and the provider streams deltas
-- **THEN** the HUD shows the latest stable partial transcript text as it arrives during recording or finalization, without exposing raw diagnostic metadata or secrets
+- **THEN** the HUD shows the cumulative recognized text as it arrives during recording or finalization — completed turn segments plus the in-flight segment's deltas — without exposing raw diagnostic metadata or secrets
 
 #### Scenario: Provider emits deltas rapidly
 - **WHEN** streaming deltas arrive faster than the HUD can render smoothly
-- **THEN** the runtime coalesces partials and emits HUD updates at a bounded cadence while preserving the latest available text
+- **THEN** the runtime coalesces partials and emits HUD updates at a bounded cadence while preserving the latest available cumulative text
 
 #### Scenario: Partials disabled or batch-only provider
 - **WHEN** partial transcripts are disabled, or the provider is batch-only / downgrades from streaming
@@ -49,8 +49,8 @@ The system SHALL surface streaming partial transcripts on the HUD when partial t
 The system SHALL post-process the final transcript and present the result on the HUD. Text insertion is out of scope for this capability.
 
 #### Scenario: Successful transcription
-- **WHEN** streaming transcription completes with non-empty text
-- **THEN** the final text is post-processed exactly once as soon as the completed event arrives and displayed on the HUD success state before the HUD hides
+- **WHEN** streaming transcription finalizes on release with non-empty accumulated text
+- **THEN** the runtime accumulates the completed turn segments of the session, post-processes the full accumulated transcript exactly once after the release-time commit completes, and displays it on the HUD success state before the HUD hides; intermediate segment-completed events during capture update the live preview but do not finalize or post-process
 
 #### Scenario: Empty transcript
 - **WHEN** streaming transcription completes but produces empty final text

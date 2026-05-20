@@ -4,7 +4,7 @@
 TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
 ## Requirements
 ### Requirement: Voice input settings
-The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint, recognition model, recognition prompt, capture limits, output mode, developer mode, the persisted endpoint capability, onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a user-facing partial-transcript toggle or a language-profile selector; live preview follows the detected capability and language guidance is expressed through the recognition prompt.
+The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint, a single recognition model, recognition prompt, capture limits, output mode, developer mode, the persisted endpoint capability, onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a separate realtime model setting, a user-facing partial-transcript toggle, or a language-profile selector; live preview follows the detected capability and language guidance is expressed through the recognition prompt.
 
 #### Scenario: Settings saved
 - **WHEN** the user changes voice input settings
@@ -22,13 +22,13 @@ The system SHALL provide persistent settings for hotkey behavior, activation mod
 - **WHEN** the user edits the recognition prompt
 - **THEN** the system persists the prompt and passes exactly its content to the provider as the recognition prompt for subsequent sessions; an empty prompt sends no prompt (and therefore no language hint)
 
+#### Scenario: Recognition model configured
+- **WHEN** the user edits the recognition model
+- **THEN** batch, SSE, and realtime capability probes use that same model and the scan records which endpoint modes support it
+
 #### Scenario: Output mode configured
 - **WHEN** the user selects auto-insert or clipboard-only output mode
 - **THEN** subsequent sessions apply that output mode after post-processing final text
-
-#### Scenario: Onboarding state persisted
-- **WHEN** the user completes first-run onboarding and acknowledges remote recognition disclosure
-- **THEN** the system persists completion and acknowledgement state without storing API keys in plain settings
 
 ### Requirement: API key storage
 The system SHALL store API keys through the OS-backed platform credential integration in release builds and SHALL never persist keys to plain configuration files.
@@ -180,3 +180,4 @@ The system SHALL provide a developer-mode setting, off by default, that gates ad
 #### Scenario: Advanced diagnostics are real, not placeholders
 - **WHEN** advanced diagnostics are shown
 - **THEN** the provider capability reflects the persisted scan result, and any value that cannot be measured or persisted is omitted rather than displayed as a fixed placeholder
+

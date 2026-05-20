@@ -93,7 +93,7 @@ The system SHALL provide streaming recognition paths that emit partial transcrip
 
 #### Scenario: Realtime transcription supported by provider
 - **WHEN** the configured backend and model support realtime transcription and optimized streaming is enabled
-- **THEN** the engine accepts appended audio frames during capture, emits transcript deltas while audio is still being captured, and emits a final completed event after the caller commits the input buffer
+- **THEN** the engine accepts appended audio frames during capture, configures provider turn detection so transcript deltas stream while audio is still being captured (one or more provider-detected segments per session), and emits a completed event for each segment
 
 #### Scenario: Streaming not supported by provider
 - **WHEN** the configured backend or model does not support streaming, or the user has explicitly disabled the optimized streaming flow
@@ -169,36 +169,37 @@ The system SHALL define a deterministic retry policy for recognition requests so
 - **THEN** the engine fails the optimized streaming request with a stable streaming error, preserves any partial transcript already delivered, and does not silently convert the session into a successful optimized batch result
 
 ### Requirement: Realtime transcription audio contract
-The system SHALL define a realtime transcription engine contract that supports opening a session, appending audio frames during capture, committing the input buffer, receiving transcript deltas, and closing the session.
+The system SHALL define a realtime transcription engine contract that supports opening a session, appending audio frames during capture, receiving transcript deltas across one or more provider-detected turn segments, committing the input buffer to flush the trailing segment, and closing the session.
 
 #### Scenario: Realtime session opened
 - **WHEN** an optimized voice input session starts recording with a realtime-capable provider
-- **THEN** the engine opens a realtime transcription session using the saved endpoint/model/language/credential and reports connection readiness or a stable failure
+- **THEN** the engine opens a realtime transcription session using the saved endpoint, model, language, and credential and reports connection readiness or a stable failure
 
 #### Scenario: Realtime endpoint derived
 - **WHEN** the engine opens a realtime transcription session
 - **THEN** it derives the realtime endpoint separately from the multipart transcription URL and records sanitized endpoint metadata for diagnostics
 
-#### Scenario: Realtime model used without compatibility mapping
+#### Scenario: Realtime uses the configured model
 - **WHEN** the engine opens a realtime transcription session
-- **THEN** it uses the single configured recognition model and tries app-supported realtime session shapes in priority order rather than relying on a separate realtime model setting or model-name compatibility mapping
+- **THEN** it uses the single configured recognition model for the realtime endpoint and surfaces that model in diagnostics rather than silently changing models
 
 #### Scenario: Audio frame appended
 - **WHEN** normalized microphone frames are available during recording
 - **THEN** the engine converts them to the realtime provider audio format and appends them to the active realtime input buffer in order without requiring the microphone callback to perform provider I/O
 
-#### Scenario: Realtime session shape negotiated
+#### Scenario: Turn detection configured for streaming
 - **WHEN** an optimized realtime session is opened
-- **THEN** the engine tries app-supported realtime session shapes, including server-side voice activity detection and manual/null turn-detection variants, and still lets the caller issue the final commit after the required 1.2-second tail
+- **THEN** the engine tries app-supported realtime session shapes in priority order, including server-side voice activity detection and manual/null turn-detection variants, without inferring behavior from the configured model name, while the caller still controls the final commit after the required 1.2-second tail
 
-#### Scenario: Input buffer committed
+#### Scenario: Trailing buffer committed on release
 - **WHEN** the capture runtime finishes the required 1.2-second final tail
-- **THEN** the engine commits the active realtime input buffer exactly once and waits for the matching completed transcript event
+- **THEN** the engine commits the active realtime input buffer once to flush the trailing segment and waits for the matching completed transcript event, in addition to any provider-driven segment commits that occurred during capture
 
-#### Scenario: Committed item observed
-- **WHEN** the provider acknowledges the committed input buffer with an item identifier
-- **THEN** the engine records the identifier and accepts only transcript delta/completed events associated with that item for the current turn
+#### Scenario: Segment item observed
+- **WHEN** the provider streams events for a turn segment
+- **THEN** the engine establishes that segment's item identifier from the first event of the segment that carries one (a buffer-committed acknowledgement or the first transcript delta) and associates subsequent delta/completed events with that segment item
 
-#### Scenario: Realtime event ordering
-- **WHEN** realtime delta and completed events arrive from the provider
-- **THEN** the engine associates them with the active committed item/session and drops stale or out-of-order events without retracting a newer final transcript
+#### Scenario: Realtime event ordering across segments
+- **WHEN** realtime delta and completed events arrive from the provider across one or more segments
+- **THEN** the engine associates each event with its segment, drops stale or out-of-order events without retracting a newer transcript, and emits per-segment completed transcripts for the caller to accumulate into the session result
+
