@@ -4,23 +4,31 @@
 TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
 ## Requirements
 ### Requirement: Voice input HUD lifecycle
-The system SHALL provide a lightweight HUD/pill as the primary user interface during active voice input sessions.
+The system SHALL provide a lightweight HUD/pill as the primary user interface during active voice input sessions, with the live transcript as its primary content. The HUD pill SHALL present, at most, a single compact state indicator, the live transcript text, and a cancel affordance during active capture; it SHALL NOT display the endpoint host, elapsed recording time, or other diagnostic metadata.
 
 #### Scenario: Recording begins
 - **WHEN** a voice session enters the recording state
-- **THEN** the HUD becomes visible and shows recording status, live audio level or waveform feedback, elapsed recording time, sanitized endpoint host, and a cancel affordance
+- **THEN** the HUD becomes visible and shows a compact recording indicator (live audio level or waveform feedback) and a cancel affordance
+- **AND** the HUD MUST NOT display the endpoint host or elapsed recording time
 
 #### Scenario: Recognition begins
 - **WHEN** a voice session enters the recognizing state
-- **THEN** the HUD shows a recognizing/loading state and the sanitized endpoint host being used for recognition
+- **THEN** the HUD shows a recognizing/loading indicator
+- **AND** the HUD MUST NOT display the endpoint host
 
 #### Scenario: Partial transcript available
 - **WHEN** streaming partial transcript text is emitted during recognition
-- **THEN** the HUD displays the stable partial transcript without exposing raw diagnostic metadata or API secrets
+- **THEN** the HUD displays the stable partial transcript as the primary, text-first content on a single line
+- **AND** when the transcript is longer than the available width, the HUD keeps the most recently recognized text (the tail) visible and clips/fades from the leading edge rather than truncating the newest words
+- **AND** the transcript is shown without exposing raw diagnostic metadata or API secrets
+
+#### Scenario: No transcript text yet
+- **WHEN** the session is in an active state (recording or recognizing) but no partial transcript text has been emitted yet
+- **THEN** the HUD shows a faint, neutral state hint in place of the transcript and does not show a hard-coded sample sentence
 
 #### Scenario: Batch-only recognition
 - **WHEN** partial transcript display is disabled or the provider is classified as batch-only
-- **THEN** the HUD shows a waiting/transcribing state without implying that live partial text is available
+- **THEN** the HUD shows a waiting/transcribing indicator without implying that live partial text is available
 
 #### Scenario: Insertion begins
 - **WHEN** final text is ready and the session enters the inserting state
@@ -28,7 +36,7 @@ The system SHALL provide a lightweight HUD/pill as the primary user interface du
 
 #### Scenario: Session succeeds
 - **WHEN** text insertion or clipboard output succeeds
-- **THEN** the HUD shows a short success toast indicating whether text was inserted or copied and then returns to idle/hidden state
+- **THEN** the HUD briefly shows the full final transcript along with whether text was inserted or copied, then returns to the idle/hidden state
 
 #### Scenario: Session cancelled
 - **WHEN** the user cancels an active voice session from the HUD or hotkey flow
@@ -143,4 +151,20 @@ The system SHALL explicitly separate MVP UI features from future advanced featur
 #### Scenario: Advanced diagnostics referenced
 - **WHEN** advanced diagnostics are referenced in the MVP UI or documentation
 - **THEN** the UI distinguishes basic diagnostics available now from deeper developer diagnostics planned for later
+
+### Requirement: Recoverable recognition failures recover silently
+The HUD SHALL present a recoverable recognition transport failure as a continuation of recognition rather than as an error, reserving the failure recovery card for genuinely terminal outcomes.
+
+#### Scenario: Recoverable realtime failure during a session
+- **WHEN** the realtime recognition transport fails recoverably and the system falls back to batch recognition of the buffered audio
+- **THEN** the HUD remains in the recognizing state and does not show the failure recovery card
+- **AND** any user-facing degradation hint is faint and minimal, consistent with the text-first HUD
+
+#### Scenario: Fallback succeeds
+- **WHEN** the batch fallback produces final text after a recoverable realtime failure
+- **THEN** the HUD shows the success outcome as it would for any successful session, with no error surface
+
+#### Scenario: Total failure after fallback
+- **WHEN** the batch fallback also fails, or the original failure was non-recoverable
+- **THEN** the HUD shows the failure recovery card, preserving the last partial transcript when available
 
