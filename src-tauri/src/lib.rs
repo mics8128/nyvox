@@ -24,6 +24,7 @@ use tauri_plugin_keyring::KeyringExt;
 const HUD_LABEL: &str = "hud";
 const MAIN_LABEL: &str = "main";
 const HUD_HIDE_DELAY_MS: u64 = 600;
+const HUD_SUCCESS_HIDE_DELAY_MS: u64 = 1800;
 const HUD_BOTTOM_MARGIN: f64 = 120.0;
 
 const KEYRING_SERVICE: &str = "dev.nyvox.app";
@@ -115,20 +116,23 @@ fn classification_label(c: ProviderCapabilityClassification) -> &'static str {
     }
 }
 
-fn connection_message(code: StableErrorCode) -> &'static str {
+pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
     use StableErrorCode::*;
     match code {
         ConfigurationMissing => "設定不完整：請確認 endpoint 與 model 已填寫。",
-        CredentialMissing => "找不到 API key：請先在上方填入並儲存。",
+        CredentialMissing => "找不到 API key：請先在設定填入並儲存。",
         ProviderAuthFailed => "驗證失敗：API key 不正確或無權限。",
         ProviderRateLimited => "被限流（rate limited）：請稍後再試。",
         ProviderQuotaExhausted => "額度用盡：請檢查帳戶用量。",
-        ProviderIncompatible => "無法驗證：endpoint 回應與預期不符，請確認 endpoint 與 model。",
-        RecognitionTimeout => "連線逾時：請檢查網路或 endpoint。",
+        ProviderIncompatible => "endpoint 回應與預期不符，請確認 endpoint 與 model。",
+        RecognitionTimeout => "逾時：請檢查網路或 endpoint。",
         NetworkUnreachable => "無法連線：請檢查網路或 endpoint URL。",
+        StreamingFailed => "辨識串流失敗，請重試或在設定關閉 partial transcripts。",
         EncoderFailure => "音訊編碼失敗（內部錯誤）。",
-        UnsupportedAudioFormat => "endpoint 不接受測試音訊格式。",
-        _ => "連線測試失敗：請檢查 endpoint、model 與 API key。",
+        UnsupportedAudioFormat => "endpoint 不接受此音訊格式。",
+        PermissionMicrophoneMissing => "沒有麥克風權限：請到系統設定開啟。",
+        DeviceUnavailable => "找不到可用的麥克風裝置。",
+        _ => "無法完成：請檢查 endpoint、model 與 API key。",
     }
 }
 
@@ -146,6 +150,8 @@ pub struct SessionEventPayload {
     pub normalized_level: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint_host: Option<String>,
     pub dropped_audio_level_events: u64,
@@ -240,7 +246,7 @@ impl ApiKeyStore for FileApiKeyStore<'_> {
 /// Current credential from the build-appropriate store (debug → plaintext file,
 /// release → Keychain). No environment-variable channel: the product credential
 /// comes from the Keychain / UI only.
-fn current_credential(app: &AppHandle) -> Option<ApiKeyCredential> {
+pub(crate) fn current_credential(app: &AppHandle) -> Option<ApiKeyCredential> {
     let loaded = if cfg!(debug_assertions) {
         FileApiKeyStore { app }.load_api_key()
     } else {
@@ -419,32 +425,39 @@ fn delete_api_key(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Assemble the engine config from settings + credential. Shared by the
+/// connection test and the recognition runtime so both use identical request
+/// assembly (endpoint derivation, auth, language).
+pub(crate) fn build_engine_config(
+    settings: &VoiceInputSettings,
+    credential: &ApiKeyCredential,
+) -> OpenAiCompatibleConfig {
+    OpenAiCompatibleConfig {
+        base_url: settings.endpoint_base_url.clone(),
+        api_key: Some(credential.value.clone()),
+        model: settings.model.clone(),
+        language: settings.language,
+        ..OpenAiCompatibleConfig::default()
+    }
+}
+
 /// Probe the configured endpoint with the saved settings + credential and
 /// report a stable result. Uses the real engine probe (one short HTTP request)
 /// on a blocking task so the UI stays responsive.
 #[tauri::command]
 async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
     let settings = load_settings(&app);
-    let endpoint = settings.endpoint_base_url.trim().to_owned();
-    let model = settings.model.trim().to_owned();
-    if endpoint.is_empty() || model.is_empty() {
+    if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
         return ConnectionTestResult::failure(StableErrorCode::ConfigurationMissing);
     }
     let Some(credential) = current_credential(&app) else {
         return ConnectionTestResult::failure(StableErrorCode::CredentialMissing);
     };
-    let language = settings.language;
 
     let probe = tauri::async_runtime::spawn_blocking(move || {
-        let config = OpenAiCompatibleConfig {
-            base_url: endpoint,
-            api_key: Some(credential.value),
-            model,
-            language,
-            ..OpenAiCompatibleConfig::default()
-        };
+        let config = build_engine_config(&settings, &credential);
         let options = RecognitionOptions {
-            language_preference: language,
+            language_preference: settings.language,
             model: None,
             prompt: None,
             partial_transcripts: false,
@@ -532,12 +545,12 @@ fn hide_hud_window(app: &AppHandle) {
     }
 }
 
-fn schedule_hide(app: &AppHandle) {
+fn schedule_hide(app: &AppHandle, delay_ms: u64) {
     let holder = app.state::<HudLifecycle>().hide_gen.clone();
     let token = holder.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(HUD_HIDE_DELAY_MS));
+        std::thread::sleep(Duration::from_millis(delay_ms));
         if holder.load(Ordering::SeqCst) == token {
             if let Some(window) = app.get_webview_window(HUD_LABEL) {
                 let _ = window.hide();
@@ -547,11 +560,19 @@ fn schedule_hide(app: &AppHandle) {
 }
 
 /// Broadcast a session event to the HUD window and apply the show/hide rule.
-/// This is the seam the future capture pipeline calls for each core event.
+/// This is the seam the capture/recognition runtime calls for each event.
 pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
     match hud_visibility(&payload.hud_state) {
         HudVisibility::Show => show_hud_window(app),
-        HudVisibility::HideSoon => schedule_hide(app),
+        // Success lingers longer so the recognized text is readable.
+        HudVisibility::HideSoon => {
+            let delay = if payload.hud_state == "success" {
+                HUD_SUCCESS_HIDE_DELAY_MS
+            } else {
+                HUD_HIDE_DELAY_MS
+            };
+            schedule_hide(app, delay);
+        }
         HudVisibility::HideNow => hide_hud_window(app),
         HudVisibility::Keep => {}
     }

@@ -4,20 +4,30 @@
 //! Recognition and text insertion are out of scope here; a completed capture is
 //! handed to [`on_segment_captured`] as a seam for the next change.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use nyvox_core::audio::{normalize_to_canonical_audio, BoundedAudioBuffer, CapturedAudioFormat};
 use nyvox_core::diagnostics::sanitize_endpoint_host;
+use nyvox_core::engine::SpeechRecognitionEngine;
+use nyvox_core::post_processing::{BasicTextPostProcessor, TextPostProcessor, TextProfile};
 use nyvox_core::session::{CaptureLimits, CoreVoiceCaptureSession, VoiceCaptureSession};
 use nyvox_core::settings::{ActivationMode, CaptureLimitSettings};
-use nyvox_core::types::{AudioSegment, SegmentId, SessionId, StableErrorCode};
+use nyvox_core::types::{
+    AudioSegment, RecognitionOptions, SegmentId, SessionId, StableErrorCode, TranscriptResult,
+};
 use nyvox_core::vad::{rms_dbfs, EnergyVoiceActivityDetector, VoiceActivityDetector};
+use nyvox_engine_openai::OpenAiCompatibleEngine;
 use tauri::AppHandle;
 
-use crate::{dispatch_session_event, load_settings, SessionEventPayload};
+use crate::{
+    build_engine_config, connection_message, current_credential, dispatch_session_event,
+    load_settings, SessionEventPayload,
+};
 
 /// HUD audio-level emit cadence (throttle).
 const LEVEL_CADENCE: Duration = Duration::from_millis(60);
@@ -70,13 +80,134 @@ fn to_capture_limits(s: &CaptureLimitSettings) -> CaptureLimits {
     }
 }
 
-/// Seam for the next change: hand a completed capture to recognition. For now it
-/// only records the captured duration so the milestone is verifiable.
-fn on_segment_captured(segment: &AudioSegment) {
-    eprintln!(
-        "[capture] segment ready: {} samples, {:?} (recognition not yet wired)",
-        segment.pcm_i16.len(),
-        segment.duration
+/// Transcribe a completed capture off the worker thread. `gen` is the value of
+/// `recognition_gen` captured at spawn time; if it changes (cancel / new session)
+/// the result is discarded so a stale recognition never updates the HUD.
+fn spawn_recognition(
+    app: AppHandle,
+    segment: AudioSegment,
+    gen: u64,
+    recognition_gen: Arc<AtomicU64>,
+) {
+    std::thread::spawn(move || run_recognition(app, segment, gen, recognition_gen));
+}
+
+fn run_recognition(app: AppHandle, segment: AudioSegment, gen: u64, recognition_gen: Arc<AtomicU64>) {
+    let valid = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == gen;
+
+    let settings = load_settings(&app);
+    if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
+        if valid(&recognition_gen) {
+            emit_failure(&app, StableErrorCode::ConfigurationMissing, "");
+        }
+        return;
+    }
+    let Some(credential) = current_credential(&app) else {
+        if valid(&recognition_gen) {
+            emit_failure(&app, StableErrorCode::CredentialMissing, "");
+        }
+        return;
+    };
+
+    let engine = match OpenAiCompatibleEngine::new(build_engine_config(&settings, &credential)) {
+        Ok(engine) => engine,
+        Err(code) => {
+            if valid(&recognition_gen) {
+                emit_failure(&app, code, "");
+            }
+            return;
+        }
+    };
+    let options = RecognitionOptions {
+        language_preference: settings.language,
+        model: None,
+        prompt: None,
+        partial_transcripts: settings.partial_transcripts,
+    };
+
+    let mut last_partial = String::new();
+    let streamed = {
+        let app_cb = app.clone();
+        let rg_cb = recognition_gen.clone();
+        let last = &mut last_partial;
+        engine.transcribe_stream(&segment, &options, &mut move |tr: TranscriptResult| {
+            if rg_cb.load(Ordering::SeqCst) == gen {
+                *last = tr.text.clone();
+                emit_partial(&app_cb, tr.text);
+            }
+        })
+    };
+
+    // Streaming can fail on providers/models with weak SSE support; recover with
+    // a single batch attempt before giving up so the user still gets text.
+    let result = match streamed {
+        Err(StableErrorCode::StreamingFailed) => engine.transcribe_batch(&segment, &options),
+        other => other,
+    };
+
+    if !valid(&recognition_gen) {
+        return;
+    }
+
+    match result {
+        Ok(transcript) => {
+            let profile = TextProfile {
+                language: settings.language,
+                ..TextProfile::default()
+            };
+            let processed = BasicTextPostProcessor::default().process_final(&transcript.text, profile);
+            if processed.is_empty {
+                emit(&app, "state-transition", "empty", None, None, None);
+            } else {
+                emit(&app, "final-transcript", "success", Some(processed.text), None, None);
+            }
+        }
+        Err(code) => emit_failure(&app, code, &last_partial),
+    }
+    eprintln!("[recognition] diagnostics: {:?}", engine.diagnostics());
+}
+
+fn emit(
+    app: &AppHandle,
+    kind: &str,
+    hud_state: &str,
+    text: Option<String>,
+    error_code: Option<String>,
+    message: Option<String>,
+) {
+    dispatch_session_event(
+        app,
+        SessionEventPayload {
+            sequence: 0,
+            kind: kind.to_owned(),
+            hud_state: hud_state.to_owned(),
+            text,
+            normalized_level: None,
+            error_code,
+            message,
+            endpoint_host: None,
+            dropped_audio_level_events: 0,
+        },
+    );
+}
+
+fn emit_partial(app: &AppHandle, text: String) {
+    emit(app, "partial-transcript", "recognizing", Some(text), None, None);
+}
+
+fn emit_failure(app: &AppHandle, code: StableErrorCode, preserved: &str) {
+    let text = if preserved.is_empty() {
+        None
+    } else {
+        Some(preserved.to_owned())
+    };
+    emit(
+        app,
+        "diagnostics",
+        "failed-with-text",
+        text,
+        Some(format!("{code:?}")),
+        Some(connection_message(code).to_owned()),
     );
 }
 
@@ -115,6 +246,8 @@ struct Worker {
     seq: u64,
     next_session_id: u64,
     next_segment_id: u64,
+    /// Bumped on new session / cancel to invalidate any in-flight recognition.
+    recognition_gen: Arc<AtomicU64>,
 }
 
 impl Worker {
@@ -133,6 +266,7 @@ impl Worker {
             seq: 0,
             next_session_id: 1,
             next_segment_id: 1,
+            recognition_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -153,6 +287,8 @@ impl Worker {
     }
 
     fn on_cancel(&mut self) {
+        // Invalidate any in-flight recognition so its result is discarded.
+        self.recognition_gen.fetch_add(1, Ordering::SeqCst);
         if !self.recording {
             return;
         }
@@ -190,6 +326,8 @@ impl Worker {
     }
 
     fn begin_recording(&mut self) {
+        // A new session invalidates any recognition still running from a prior one.
+        self.recognition_gen.fetch_add(1, Ordering::SeqCst);
         let settings = load_settings(&self.app);
         self.mode = settings.activation_mode;
         self.endpoint_host = sanitize_endpoint_host(&settings.endpoint_base_url);
@@ -229,9 +367,16 @@ impl Worker {
         if activity.is_speech {
             let _ = self.session.stop();
             self.dispatch(self.payload("state-transition", "recognizing"));
-            on_segment_captured(&segment);
+            // Core bookkeeping; the HUD success/failure is driven by the
+            // recognition thread, not by this completion.
             let _ = self.session.complete();
-            self.dispatch(self.payload("state-transition", terminal_hud_state(true)));
+            let gen = self.recognition_gen.load(Ordering::SeqCst);
+            spawn_recognition(
+                self.app.clone(),
+                segment,
+                gen,
+                Arc::clone(&self.recognition_gen),
+            );
         } else {
             let _ = self.session.complete_silence_only();
             self.dispatch(self.payload("state-transition", terminal_hud_state(false)));
@@ -241,6 +386,7 @@ impl Worker {
     fn dispatch_failure(&mut self, code: StableErrorCode) {
         let mut payload = self.payload("diagnostics", "failed-with-text");
         payload.error_code = Some(format!("{code:?}"));
+        payload.message = Some(connection_message(code).to_owned());
         self.dispatch(payload);
     }
 
@@ -252,6 +398,7 @@ impl Worker {
             text: None,
             normalized_level: None,
             error_code: None,
+            message: None,
             endpoint_host: None,
             dropped_audio_level_events: self.session.dropped_audio_level_events(),
         }

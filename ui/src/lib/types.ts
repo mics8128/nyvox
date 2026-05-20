@@ -49,6 +49,7 @@ export type SessionEventPayload = {
   text?: string | null;
   normalized_level?: number | null;
   error_code?: string | null;
+  message?: string | null;
   endpoint_host?: string | null;
   dropped_audio_level_events?: number;
 };

@@ -34,13 +34,11 @@ export function startDebugFixture(
   at(2400, { kind: "partial-transcript", hud_state: "recognizing", text: "今天的" });
   at(2700, { kind: "partial-transcript", hud_state: "recognizing", text: "今天的天氣" });
   at(3000, { kind: "partial-transcript", hud_state: "recognizing", text: "今天的天氣很好" });
-  // inserting -> failure recovery
-  at(3400, { kind: "state-transition", hud_state: "inserting" });
-  at(3900, {
-    kind: "preserved-text",
-    hud_state: "failed-with-text",
+  // success with final transcript
+  at(3400, {
+    kind: "final-transcript",
+    hud_state: "success",
     text: "今天的天氣很好",
-    error_code: "InsertionTargetLost",
   });
 
   return () => timers.forEach((t) => window.clearTimeout(t));

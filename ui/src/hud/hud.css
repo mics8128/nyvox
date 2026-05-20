@@ -51,6 +51,14 @@
   text-overflow: ellipsis;
 }
 
+.hud-final {
+  font-size: 0.9rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .hud-cancel {
   flex: 0 0 auto;
   width: 24px;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { cancelActiveSession, dismissHud, retryInsertion } from "../lib/api";
+import { cancelActiveSession, dismissHud } from "../lib/api";
 import type { HudState, SessionEventPayload } from "../lib/types";
 
 const WAVE_BARS = 9;
@@ -8,8 +8,10 @@ const WAVE_BARS = 9;
 type HudView = {
   state: HudState;
   partial: string;
+  finalText: string;
   preserved: string;
   errorCode: string | null;
+  message: string | null;
   endpointHost: string | null;
   levels: number[];
 };
@@ -17,8 +19,10 @@ type HudView = {
 const INITIAL: HudView = {
   state: "idle",
   partial: "",
+  finalText: "",
   preserved: "",
   errorCode: null,
+  message: null,
   endpointHost: null,
   levels: new Array(WAVE_BARS).fill(0),
 };
@@ -27,6 +31,7 @@ function reduce(view: HudView, ev: SessionEventPayload): HudView {
   const next: HudView = { ...view, state: ev.hud_state };
   if (ev.endpoint_host) next.endpointHost = ev.endpoint_host;
   if (ev.error_code !== undefined) next.errorCode = ev.error_code ?? null;
+  if (ev.message !== undefined) next.message = ev.message ?? null;
 
   switch (ev.kind) {
     case "audio-level": {
@@ -40,15 +45,23 @@ function reduce(view: HudView, ev: SessionEventPayload): HudView {
       if (typeof ev.text === "string") next.partial = ev.text;
       break;
     case "final-transcript":
-    case "preserved-text":
-      if (typeof ev.text === "string") next.preserved = ev.text;
+      if (typeof ev.text === "string") next.finalText = ev.text;
       break;
     default:
       break;
   }
 
+  // Failure preserves whatever text exists for the recovery card.
+  if (next.state === "failed-with-text" && typeof ev.text === "string") {
+    next.preserved = ev.text;
+  }
+
   if (next.state === "recording" && view.state !== "recording") {
     next.partial = "";
+    next.finalText = "";
+    next.preserved = "";
+    next.errorCode = null;
+    next.message = null;
     next.levels = new Array(WAVE_BARS).fill(0);
   }
   return next;
@@ -103,6 +116,9 @@ function Pill(props: { view: HudView }) {
         {view.state === "recognizing" && (
           <div className="hud-partial">{view.partial || "辨識中…"}</div>
         )}
+        {view.state === "success" && view.finalText && (
+          <div className="hud-final">{view.finalText}</div>
+        )}
         {view.endpointHost && view.state !== "success" && (
           <div className="hud-host">{view.endpointHost}</div>
         )}
@@ -131,17 +147,18 @@ function RecoveryCard(props: { view: HudView }) {
   }
 
   return (
-    <div className="hud-recovery" role="alertdialog" aria-label="Insertion failed">
+    <div className="hud-recovery" role="alertdialog" aria-label="Recognition failed">
       <div className="hud-recovery-head">
-        <span className="hud-line">插入失敗</span>
+        <span className="hud-line">{view.message || "辨識失敗"}</span>
         {view.errorCode && <code className="hud-error">{view.errorCode}</code>}
       </div>
-      <textarea className="hud-preserved" readOnly value={view.preserved} />
+      {view.preserved && (
+        <textarea className="hud-preserved" readOnly value={view.preserved} />
+      )}
       <div className="hud-actions">
-        <button onClick={copy}>{copied ? "已複製" : "Copy"}</button>
-        <button onClick={() => retryInsertion()}>Retry Insert</button>
+        {view.preserved && <button onClick={copy}>{copied ? "已複製" : "Copy"}</button>}
         <button className="hud-close" onClick={() => dismissHud()}>
-          Close
+          關閉
         </button>
       </div>
     </div>
