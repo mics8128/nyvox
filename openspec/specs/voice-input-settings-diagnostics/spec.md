@@ -4,7 +4,7 @@
 TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
 ## Requirements
 ### Requirement: Voice input settings
-The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint, a single recognition model, recognition prompt, capture limits, output mode, developer mode, the persisted endpoint capability, onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a separate realtime model setting, a user-facing partial-transcript toggle, or a language-profile selector; live preview follows the detected capability and language guidance is expressed through the recognition prompt.
+The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint (with a custom-endpoint toggle), a primary recognition model selected from the catalog/discovery, a batch-fallback model used when the primary model has no batch path, a recognition path preference, recognition prompt, capture limits, output mode, developer mode, the persisted endpoint profile (supported paths + realtime session shape + batch-fallback availability + measured-against config), onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a backend selector, a separate realtime-model setting, a user-facing partial-transcript toggle, or a language-profile selector; live preview follows the resolved path and language guidance is expressed through the recognition prompt, which SHALL default to a Traditional-Chinese hint.
 
 #### Scenario: Settings saved
 - **WHEN** the user changes voice input settings
@@ -14,17 +14,25 @@ The system SHALL provide persistent settings for hotkey behavior, activation mod
 - **WHEN** a persisted setting is missing, invalid, or unsupported on the current platform
 - **THEN** the system falls back to a safe default and reports the setting issue
 
-#### Scenario: Activation mode configured
-- **WHEN** the user selects push-to-talk or toggle activation mode
-- **THEN** the system persists the choice and subsequent sessions use that activation behavior
+#### Scenario: Older settings file without new fields
+- **WHEN** a settings file predating this change is loaded (no path preference, fallback model, realtime session shape, or full profile)
+- **THEN** the system parses it with safe defaults, treats the endpoint profile as stale, and re-resolves capability on the next connection without manual user action
 
-#### Scenario: Recognition prompt configured
-- **WHEN** the user edits the recognition prompt
-- **THEN** the system persists the prompt and passes exactly its content to the provider as the recognition prompt for subsequent sessions; an empty prompt sends no prompt (and therefore no language hint)
+#### Scenario: Path preference configured
+- **WHEN** the user selects an experience path preference and more than one path is proven
+- **THEN** the system persists the choice and subsequent sessions use that path; when only one path is proven the preference has no effect
+
+#### Scenario: Fallback model configured for realtime-only primary
+- **WHEN** the primary model has no batch path and the user sets a batch-fallback model
+- **THEN** the system persists it and uses it for batch recovery from realtime failures
+
+#### Scenario: Recognition prompt defaults to a Traditional-Chinese hint
+- **WHEN** recognition setup is first shown with no saved prompt
+- **THEN** the recognition prompt is seeded with a Traditional-Chinese hint (clearable); an empty prompt sends no prompt to the provider
 
 #### Scenario: Recognition model configured
-- **WHEN** the user edits the recognition model
-- **THEN** batch, SSE, and realtime capability probes use that same model and the scan records which endpoint modes support it
+- **WHEN** the user selects a primary recognition model
+- **THEN** capability is resolved for that model (catalog lookup or behavioral probe) and the persisted profile records which paths and realtime session shape support it
 
 #### Scenario: Output mode configured
 - **WHEN** the user selects auto-insert or clipboard-only output mode
@@ -81,23 +89,23 @@ The system SHALL report the actual platform readiness state for microphone acces
 - **THEN** diagnostics report the specific blocked capability and provide Windows-appropriate remediation guidance without showing macOS System Settings links
 
 ### Requirement: Endpoint and model diagnostics
-The system SHALL expose recognition backend status, including configured endpoint host, selected model, credential presence, provider capability classification, selected upload encoder, accepted upload format metadata where available, and provider compatibility.
+The system SHALL expose recognition backend status, including configured endpoint host, primary model, batch-fallback model when applicable, credential presence, the resolved endpoint profile (supported paths, realtime session shape, batch-fallback availability), selected upload encoder, and provider compatibility.
 
 #### Scenario: Endpoint ready
-- **WHEN** the endpoint base URL, API key, and model are configured and compatible with the selected backend
-- **THEN** diagnostics report the recognition backend as ready and include its capability classification (`batch-only`, `batch+sse`, or `realtime`)
+- **WHEN** the endpoint base URL, API key, and model are configured and a fresh profile exists
+- **THEN** diagnostics report the recognition backend as ready and include the supported paths, the realtime session shape, and the selected path preference in effect
 
 #### Scenario: Credential missing
 - **WHEN** the selected backend requires an API key but no usable credential is available
 - **THEN** diagnostics report a credential configuration error and prevent recognition startup
 
-#### Scenario: Provider incompatible
-- **WHEN** the configured endpoint cannot satisfy the expected transcription API contract
-- **THEN** diagnostics report a provider compatibility error and prevent recognition startup
+#### Scenario: Realtime-only model without fallback
+- **WHEN** the primary model is realtime-only and no batch-fallback model is configured
+- **THEN** diagnostics surface that a dropped realtime session cannot recover and prompt the user to choose a fallback model
 
-#### Scenario: Provider downgraded to batch
-- **WHEN** the configured endpoint advertises support but the capability probe shows streaming is not actually working
-- **THEN** diagnostics record the downgrade reason and the engine uses the batch path until the user re-runs the probe
+#### Scenario: Profile stale
+- **WHEN** the endpoint or model has changed since the profile was measured
+- **THEN** diagnostics report the profile as stale and that capability will be re-resolved on the next connection
 
 ### Requirement: Network reachability diagnostics
 The system SHALL detect and report when the configured recognition endpoint is not reachable.
