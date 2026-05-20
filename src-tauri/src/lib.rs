@@ -1385,14 +1385,26 @@ fn hud_visibility(hud_state: &str) -> HudVisibility {
     }
 }
 
+/// The monitor whose bounds contain the current cursor, so the HUD appears on the
+/// screen the user is actually working on rather than the one it was created on
+/// (which is why it previously stuck to the primary monitor).
+fn monitor_under_cursor(app: &AppHandle) -> Option<tauri::Monitor> {
+    let cursor = app.cursor_position().ok()?;
+    app.available_monitors().ok()?.into_iter().find(|monitor| {
+        let pos = monitor.position();
+        let size = monitor.size();
+        let right = pos.x as f64 + size.width as f64;
+        let bottom = pos.y as f64 + size.height as f64;
+        cursor.x >= pos.x as f64 && cursor.x < right && cursor.y >= pos.y as f64 && cursor.y < bottom
+    })
+}
+
 fn position_hud(app: &AppHandle, target_height: f64) {
     let Some(window) = app.get_webview_window(HUD_LABEL) else {
         return;
     };
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
+    let monitor = monitor_under_cursor(app)
+        .or_else(|| window.current_monitor().ok().flatten())
         .or_else(|| app.primary_monitor().ok().flatten());
     let Some(monitor) = monitor else {
         return;
@@ -1447,9 +1459,42 @@ fn schedule_hide(app: &AppHandle, delay_ms: u64) {
     });
 }
 
+#[derive(Clone, Copy)]
+enum FeedbackSound {
+    Start,
+    Stop,
+}
+
+/// Play a short start/stop cue so the user knows when dictation is listening and
+/// when it has stopped — without the HUD needing focus (the HUD never activates,
+/// so a webview/WebAudio cue would be suppressed). Fire-and-forget on a detached
+/// thread; the thread waits so no zombie child is left behind.
+fn play_feedback(_sound: FeedbackSound) {
+    #[cfg(target_os = "macos")]
+    {
+        let file = match _sound {
+            FeedbackSound::Start => "/System/Library/Sounds/Tink.aiff",
+            FeedbackSound::Stop => "/System/Library/Sounds/Pop.aiff",
+        };
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("/usr/bin/afplay").arg(file).status();
+        });
+    }
+}
+
 /// Broadcast a session event to the HUD window and apply the show/hide rule.
 /// This is the seam the capture/recognition runtime calls for each event.
 pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
+    // Walkie-talkie style cue: a tick when capture starts, a pop when it stops
+    // listening (entering recognition, or ending on silence). Only on real state
+    // transitions, so frequent audio-level/partial events don't retrigger it.
+    if payload.kind == "state-transition" {
+        match payload.hud_state.as_str() {
+            "recording" => play_feedback(FeedbackSound::Start),
+            "recognizing" | "empty" => play_feedback(FeedbackSound::Stop),
+            _ => {}
+        }
+    }
     let target_height = if payload.hud_state == "failed-with-text" {
         HUD_RECOVERY_HEIGHT
     } else {
@@ -1654,6 +1699,13 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            // The HUD must float over other apps' full-screen Spaces (macOS) and
+            // appear on whichever Space is active, not just the one it was created
+            // on — so it joins all workspaces and stays on top.
+            if let Some(hud) = handle.get_webview_window(HUD_LABEL) {
+                let _ = hud.set_visible_on_all_workspaces(true);
+                let _ = hud.set_always_on_top(true);
+            }
             let sender = capture::start_capture_worker(&handle);
             app.manage(CaptureChannel(Mutex::new(sender)));
             register_hotkey(&handle);
