@@ -121,6 +121,85 @@ pub fn normalize_to_canonical_audio(
     ))
 }
 
+#[derive(Clone, Debug)]
+pub struct StreamingLinearResampler {
+    source_format: CapturedAudioFormat,
+    target_rate_hz: u32,
+    target_channels: u16,
+    source_position: f64,
+    previous_sample: Option<i16>,
+}
+
+impl StreamingLinearResampler {
+    pub fn new(
+        source_format: CapturedAudioFormat,
+        target_rate_hz: u32,
+        target_channels: u16,
+    ) -> Result<Self, StableErrorCode> {
+        if source_format.sample_rate_hz == 0
+            || source_format.channels == 0
+            || target_rate_hz == 0
+            || target_channels != 1
+        {
+            return Err(StableErrorCode::UnsupportedAudioFormat);
+        }
+
+        Ok(Self {
+            source_format,
+            target_rate_hz,
+            target_channels,
+            source_position: 0.0,
+            previous_sample: None,
+        })
+    }
+
+    pub fn target_format(&self) -> CapturedAudioFormat {
+        CapturedAudioFormat {
+            sample_rate_hz: self.target_rate_hz,
+            channels: self.target_channels,
+        }
+    }
+
+    pub fn process(&mut self, interleaved_i16: &[i16]) -> Result<Vec<i16>, StableErrorCode> {
+        let mono = downmix_to_mono(interleaved_i16, self.source_format.channels)?;
+        if mono.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if self.source_format.sample_rate_hz == self.target_rate_hz {
+            return Ok(mono);
+        }
+
+        let mut source = Vec::with_capacity(mono.len() + usize::from(self.previous_sample.is_some()));
+        if let Some(sample) = self.previous_sample {
+            source.push(sample);
+        }
+        source.extend_from_slice(&mono);
+
+        let scale = self.source_format.sample_rate_hz as f64 / self.target_rate_hz as f64;
+        let mut output = Vec::new();
+        let max_position = (source.len() - 1) as f64;
+        while self.source_position < max_position {
+            let lower = self.source_position.floor() as usize;
+            let upper = (lower + 1).min(source.len() - 1);
+            let fraction = self.source_position - lower as f64;
+            let lower_value = source[lower] as f64;
+            let upper_value = source[upper] as f64;
+            output.push(
+                (lower_value + (upper_value - lower_value) * fraction)
+                    .round()
+                    .clamp(i16::MIN as f64, i16::MAX as f64) as i16,
+            );
+            self.source_position += scale;
+        }
+
+        let consumed_whole_samples = self.source_position.floor();
+        self.source_position -= consumed_whole_samples;
+        self.previous_sample = mono.last().copied();
+        Ok(output)
+    }
+}
+
 fn downmix_to_mono(interleaved_i16: &[i16], channels: u16) -> Result<Vec<i16>, StableErrorCode> {
     let channels = channels as usize;
     if channels == 0 || interleaved_i16.len() % channels != 0 {
@@ -183,6 +262,7 @@ mod tests {
             max_recording: Duration::from_secs(1),
             pre_roll: Duration::from_millis(200),
             post_roll: Duration::from_millis(300),
+            final_capture_tail: crate::session::DEFAULT_FINAL_CAPTURE_TAIL,
             audio_level_cadence: Duration::from_millis(33),
         }
     }
@@ -253,6 +333,30 @@ mod tests {
         );
 
         assert_eq!(result, Err(StableErrorCode::UnsupportedAudioFormat));
+    }
+
+    #[test]
+    fn streaming_resampler_converts_directly_to_realtime_rate_across_chunks() {
+        let mut resampler = StreamingLinearResampler::new(
+            CapturedAudioFormat {
+                sample_rate_hz: 48_000,
+                channels: 2,
+            },
+            24_000,
+            1,
+        )
+        .unwrap();
+        let first = (0..2_400).flat_map(|_| [100, 300]).collect::<Vec<_>>();
+        let second = (0..2_400).flat_map(|_| [100, 300]).collect::<Vec<_>>();
+
+        let mut output = resampler.process(&first).unwrap();
+        output.extend(resampler.process(&second).unwrap());
+
+        assert_eq!(resampler.target_format().sample_rate_hz, 24_000);
+        assert_eq!(resampler.target_format().channels, 1);
+        assert!(output.len() >= 2_399);
+        assert!(output.len() <= 2_401);
+        assert!(output.iter().all(|sample| *sample == 200));
     }
 
     #[test]

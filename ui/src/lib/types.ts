@@ -24,6 +24,9 @@ export type UiDiagnostics = {
   credential_present: boolean;
   credential_source: string;
   provider_capability: string;
+  optimized_streaming_status: string;
+  realtime_endpoint_host: string;
+  realtime_model: string;
   selected_upload_encoder: string;
   network_reachable: boolean;
   last_session_status: string;
@@ -39,6 +42,7 @@ export type UiDiagnostics = {
 export type HudState =
   | "idle"
   | "recording"
+  | "tail-finalizing"
   | "recognizing"
   | "inserting"
   | "success"
@@ -74,4 +78,25 @@ export type ConnectionTestResult = {
   error_code: string | null;
   message: string;
   warnings: string[];
+};
+
+export type RealtimeStreamingTestResult = {
+  ok: boolean;
+  status: string;
+  endpoint_host: string;
+  realtime_endpoint_host: string;
+  model: string;
+  realtime_model: string;
+  event_counts: {
+    ready: number;
+    committed: number;
+    delta: number;
+    completed: number;
+  };
+  item_correlation: boolean;
+  first_delta_ms: number | null;
+  final_ms: number | null;
+  budget_misses: string[];
+  error_code: string | null;
+  message: string;
 };

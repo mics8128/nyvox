@@ -1,7 +1,11 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use crate::engine::SpeechRecognitionEngine;
+use crate::engine::{
+    RealtimeAudioFrame, RealtimeRecognitionContract, RealtimeRecognitionEngine,
+    RealtimeRecognitionOptions, RealtimeSessionDiagnostics, RealtimeTranscriptionSession,
+    RealtimeTranscriptEvent, SpeechRecognitionEngine,
+};
 use crate::insertion::{InsertionRequest, InsertionResult, InsertionStatus, TextInsertionAdapter};
 use crate::types::{
     AudioSegment, LanguagePreference, RecognitionOptions, RecognitionRequestId, RecognizedLanguage,
@@ -117,6 +121,109 @@ impl SpeechRecognitionEngine for MockRecognitionEngine {
     }
 }
 
+impl RealtimeRecognitionEngine for MockRecognitionEngine {
+    fn realtime_contract(&self) -> RealtimeRecognitionContract {
+        RealtimeRecognitionContract::openai_transcription_v1()
+    }
+
+    fn open_realtime_session(
+        &self,
+        _options: &RealtimeRecognitionOptions,
+    ) -> Result<Box<dyn RealtimeTranscriptionSession + Send>, StableErrorCode> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        Ok(Box::new(MockRealtimeTranscriptionSession::new(
+            self.response_text.clone(),
+            self.partials.clone(),
+        )))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MockRealtimeTranscriptionSession {
+    response_text: String,
+    partials: Vec<String>,
+    appended_frames: u64,
+    committed: bool,
+    event_index: usize,
+    diagnostics: RealtimeSessionDiagnostics,
+}
+
+impl MockRealtimeTranscriptionSession {
+    pub fn new(response_text: String, partials: Vec<String>) -> Self {
+        Self {
+            response_text,
+            partials,
+            appended_frames: 0,
+            committed: false,
+            event_index: 0,
+            diagnostics: RealtimeSessionDiagnostics {
+                manual_commit_used: false,
+                ..RealtimeSessionDiagnostics::default()
+            },
+        }
+    }
+}
+
+impl RealtimeTranscriptionSession for MockRealtimeTranscriptionSession {
+    fn append_audio(&mut self, _frame: RealtimeAudioFrame) -> Result<(), StableErrorCode> {
+        self.appended_frames += 1;
+        self.diagnostics.appended_frames = self.appended_frames;
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<(), StableErrorCode> {
+        self.committed = true;
+        self.diagnostics.manual_commit_used = true;
+        Ok(())
+    }
+
+    fn next_event(&mut self) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
+        if self.event_index == 0 {
+            self.event_index += 1;
+            return Ok(Some(RealtimeTranscriptEvent::Ready {
+                session_id: "mock-session".to_owned(),
+            }));
+        }
+        if !self.committed {
+            return Ok(None);
+        }
+        if self.event_index == 1 {
+            self.event_index += 1;
+            return Ok(Some(RealtimeTranscriptEvent::Committed {
+                item_id: "mock-item".to_owned(),
+            }));
+        }
+        let partial_index = self.event_index.saturating_sub(2);
+        if let Some(text) = self.partials.get(partial_index) {
+            self.event_index += 1;
+            return Ok(Some(RealtimeTranscriptEvent::Delta {
+                item_id: Some("mock-item".to_owned()),
+                text: text.clone(),
+                sequence: partial_index as u64 + 1,
+            }));
+        }
+        if self.event_index == self.partials.len() + 2 {
+            self.event_index += 1;
+            self.diagnostics.item_id_matched = true;
+            return Ok(Some(RealtimeTranscriptEvent::Completed {
+                item_id: Some("mock-item".to_owned()),
+                transcript: self.response_text.clone(),
+            }));
+        }
+        Ok(None)
+    }
+
+    fn close(&mut self) -> Result<(), StableErrorCode> {
+        Ok(())
+    }
+
+    fn diagnostics(&self) -> RealtimeSessionDiagnostics {
+        self.diagnostics.clone()
+    }
+}
+
 #[derive(Debug)]
 pub struct MockInsertionAdapter {
     status: InsertionStatus,
@@ -214,6 +321,49 @@ mod tests {
             partials[0].finality,
             TranscriptFinality::Partial { sequence: 1 }
         );
+    }
+
+    #[test]
+    fn mock_realtime_session_emits_committed_item_and_matching_final() {
+        let engine = MockRecognitionEngine::new("hello nyvox").with_partials(["hello"]);
+        let mut session = engine
+            .open_realtime_session(&RealtimeRecognitionOptions {
+                language_preference: LanguagePreference::English,
+                transcription_model: "mock".to_owned(),
+                realtime_model: "mock-realtime".to_owned(),
+                prompt: None,
+                partial_transcripts: true,
+            })
+            .unwrap();
+
+        assert!(matches!(
+            session.next_event().unwrap(),
+            Some(RealtimeTranscriptEvent::Ready { .. })
+        ));
+        session
+            .append_audio(RealtimeAudioFrame {
+                pcm_i16: vec![0; 240],
+                format: crate::audio::CapturedAudioFormat {
+                    sample_rate_hz: 24_000,
+                    channels: 1,
+                },
+                capture_time: Duration::from_millis(10),
+            })
+            .unwrap();
+        session.commit().unwrap();
+        assert!(matches!(
+            session.next_event().unwrap(),
+            Some(RealtimeTranscriptEvent::Committed { .. })
+        ));
+        assert!(matches!(
+            session.next_event().unwrap(),
+            Some(RealtimeTranscriptEvent::Delta { .. })
+        ));
+        assert!(matches!(
+            session.next_event().unwrap(),
+            Some(RealtimeTranscriptEvent::Completed { transcript, .. }) if transcript == "hello nyvox"
+        ));
+        assert!(session.diagnostics().manual_commit_used);
     }
 
     #[test]

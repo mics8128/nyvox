@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { testRealtimeStreaming } from "../../lib/api";
 import type { Loadable, UiDiagnostics } from "../../lib/types";
 import { Card, Field, Section, StatusBadge, boolBadge } from "../components";
 
@@ -29,6 +31,28 @@ export function DiagnosticsSection(props: {
 function DiagnosticsBody(props: { value: UiDiagnostics }) {
   const d = props.value;
   const noSession = d.last_session_status === "none";
+  const [smoke, setSmoke] = useState<{
+    status: "idle" | "running" | "done" | "error";
+    message?: string;
+    details?: string;
+  }>({ status: "idle" });
+
+  async function runRealtimeSmoke() {
+    setSmoke({ status: "running" });
+    try {
+      const result = await testRealtimeStreaming();
+      setSmoke({
+        status: "done",
+        message: result.message,
+        details: `${result.status} · events ${result.event_counts.ready}/${result.event_counts.committed}/${result.event_counts.delta}/${result.event_counts.completed} · final ${result.final_ms ?? "-"}ms · misses ${result.budget_misses.length ? result.budget_misses.join(",") : "none"}`,
+      });
+    } catch (error) {
+      setSmoke({
+        status: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   return (
     <>
@@ -49,10 +73,32 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Capability">
           <code>{d.provider_capability}</code>
         </Field>
+        <Field label="Optimized streaming">
+          <code>{d.optimized_streaming_status}</code>
+        </Field>
+        <Field label="Realtime endpoint">
+          <code>{d.realtime_endpoint_host}</code>
+        </Field>
+        <Field label="Realtime model">
+          <code>{d.realtime_model}</code>
+        </Field>
         <Field label="Upload encoder">
           <code>{d.selected_upload_encoder}</code>
         </Field>
         <Field label="Network reachable">{boolBadge(d.network_reachable)}</Field>
+        <div className="section-toolbar">
+          <button onClick={runRealtimeSmoke} disabled={smoke.status === "running"}>
+            {smoke.status === "running" ? "測試中…" : "測試 realtime 串流"}
+          </button>
+        </div>
+        {smoke.message && (
+          <Field label="Realtime smoke">
+            <span>
+              {smoke.message}
+              {smoke.details ? ` (${smoke.details})` : ""}
+            </span>
+          </Field>
+        )}
       </Card>
 
       <Card title="Last session">

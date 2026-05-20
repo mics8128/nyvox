@@ -4,21 +4,29 @@
 //! Recognition and text insertion are out of scope here; a completed capture is
 //! handed to [`on_segment_captured`] as a seam for the next change.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
-use nyvox_core::audio::{normalize_to_canonical_audio, BoundedAudioBuffer, CapturedAudioFormat};
+use nyvox_core::audio::{
+    normalize_to_canonical_audio, BoundedAudioBuffer, CapturedAudioFormat, StreamingLinearResampler,
+};
 use nyvox_core::diagnostics::sanitize_endpoint_host;
-use nyvox_core::engine::SpeechRecognitionEngine;
+use nyvox_core::engine::{
+    RealtimeAudioFrame, RealtimeRecognitionEngine, RealtimeRecognitionOptions,
+    RealtimeTranscriptEvent,
+};
 use nyvox_core::insertion::{
     output_mode_for_focus, FocusTarget, InsertionRequest, InsertionStatus, TextInsertionAdapter,
 };
 use nyvox_core::post_processing::{BasicTextPostProcessor, TextPostProcessor, TextProfile};
-use nyvox_core::session::{CaptureLimits, CoreVoiceCaptureSession, VoiceCaptureSession};
+use nyvox_core::session::{
+    CaptureLimits, CoreVoiceCaptureSession, VoiceCaptureSession, DEFAULT_FINAL_CAPTURE_TAIL,
+};
 use nyvox_core::settings::{ActivationMode, CaptureLimitSettings};
 use nyvox_core::types::{
     AudioSegment, RecognitionOptions, SegmentId, SessionId, StableErrorCode, TranscriptResult,
@@ -36,6 +44,14 @@ use crate::{
 const LEVEL_CADENCE: Duration = Duration::from_millis(60);
 /// dBFS window mapped to a 0..1 HUD level.
 const LEVEL_FLOOR_DBFS: f32 = -60.0;
+/// Realtime append queue budget. At 20-60 ms audio callbacks this leaves enough
+/// room for cold websocket setup without allowing hidden multi-second lag.
+const REALTIME_QUEUE_CAPACITY: usize = 64;
+/// Bounded microphone frame ingress. The callback drops late frames instead of
+/// growing unbounded latency when the worker cannot keep up.
+const CAPTURE_FRAME_QUEUE_CAPACITY: usize = 128;
+/// HUD partial transcript cadence cap for provider delta bursts.
+const PARTIAL_CADENCE: Duration = Duration::from_millis(100);
 
 /// Commands the capture worker thread consumes. Sent by the hotkey handler, the
 /// cancel command, and the cpal callback (audio frames).
@@ -52,11 +68,30 @@ pub enum CaptureCommand {
     Released,
     /// Cancel the active session (e.g., HUD cancel button).
     Cancel,
-    /// A buffer of interleaved device samples converted to i16.
+    TailElapsed {
+        session_id: u64,
+    },
+}
+
+struct CaptureFrame {
+    samples: Vec<i16>,
+    format: CapturedAudioFormat,
+    enqueue_elapsed: Duration,
+}
+
+#[derive(Default)]
+struct CaptureIngressDiagnostics {
+    dropped_frames: AtomicU64,
+}
+
+enum RealtimeCaptureCommand {
     Frame {
         samples: Vec<i16>,
         format: CapturedAudioFormat,
+        capture_time: Duration,
     },
+    Commit,
+    Cancel,
 }
 
 /// Map a dBFS reading to a 0..1 level for the HUD waveform.
@@ -73,12 +108,23 @@ fn terminal_hud_state(captured: bool) -> &'static str {
     }
 }
 
+fn duration_percentile(samples: &VecDeque<Duration>, percentile: f64) -> Option<Duration> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<Duration> = samples.iter().copied().collect();
+    sorted.sort_unstable();
+    let index = ((sorted.len() - 1) as f64 * percentile).ceil() as usize;
+    sorted.get(index).copied()
+}
+
 fn to_capture_limits(s: &CaptureLimitSettings) -> CaptureLimits {
     CaptureLimits {
         min_recording: s.min_recording,
         max_recording: s.max_recording,
         pre_roll: s.pre_roll,
         post_roll: s.post_roll,
+        final_capture_tail: DEFAULT_FINAL_CAPTURE_TAIL,
         audio_level_cadence: LEVEL_CADENCE,
     }
 }
@@ -138,7 +184,7 @@ fn run_recognition(
         let app_cb = app.clone();
         let rg_cb = recognition_gen.clone();
         let last = &mut last_partial;
-        engine.transcribe_stream(&segment, &options, &mut move |tr: TranscriptResult| {
+        engine.transcribe_stream_required(&segment, &options, &mut move |tr: TranscriptResult| {
             if rg_cb.load(Ordering::SeqCst) == gen {
                 *last = tr.text.clone();
                 emit_partial(&app_cb, tr.text);
@@ -146,12 +192,7 @@ fn run_recognition(
         })
     };
 
-    // Streaming can fail on providers/models with weak SSE support; recover with
-    // a single batch attempt before giving up so the user still gets text.
-    let result = match streamed {
-        Err(StableErrorCode::StreamingFailed) => engine.transcribe_batch(&segment, &options),
-        other => other,
-    };
+    let result = streamed;
 
     if !valid(&recognition_gen) {
         return;
@@ -159,80 +200,349 @@ fn run_recognition(
 
     match result {
         Ok(transcript) => {
-            let profile = TextProfile {
-                language: settings.language,
-                ..TextProfile::default()
-            };
-            let processed =
-                BasicTextPostProcessor::default().process_final(&transcript.text, profile);
-            if processed.is_empty {
-                emit(&app, "state-transition", "empty", None, None, None);
-            } else {
-                if !valid(&recognition_gen) {
-                    return;
-                }
-
-                let main_focused = app
-                    .get_webview_window("main")
-                    .and_then(|w| w.is_focused().ok())
-                    .unwrap_or(false);
-                let hud_focused = app
-                    .get_webview_window("hud")
-                    .and_then(|w| w.is_focused().ok())
-                    .unwrap_or(false);
-                let target = if main_focused || hud_focused {
-                    FocusTarget::NyvoxWindow
-                } else {
-                    FocusTarget::ExternalApplication
-                };
-
-                let mode = output_mode_for_focus(settings.output_mode, target);
-                let adapter = platform::PlatformInsertionAdapter;
-                let insert_res = adapter.insert_text(InsertionRequest {
-                    text: processed.text.clone(),
-                    output_mode: mode,
-                });
-
-                if !valid(&recognition_gen) {
-                    return;
-                }
-
-                match insert_res.status {
-                    InsertionStatus::Inserted => {
-                        emit(
-                            &app,
-                            "final-transcript",
-                            "success",
-                            Some(processed.text),
-                            None,
-                            Some("已插入".to_owned()),
-                        );
-                    }
-                    InsertionStatus::CopiedToClipboard => {
-                        emit(
-                            &app,
-                            "final-transcript",
-                            "success",
-                            Some(processed.text),
-                            None,
-                            Some("已複製到剪貼簿".to_owned()),
-                        );
-                    }
-                    InsertionStatus::SkippedEmpty => {
-                        emit(&app, "state-transition", "empty", None, None, None);
-                    }
-                    InsertionStatus::Failed(StableErrorCode::SecureInputBlocked) => {
-                        emit_failure(&app, StableErrorCode::SecureInputBlocked, &processed.text);
-                    }
-                    InsertionStatus::Failed(other_code) => {
-                        emit_failure(&app, other_code, &processed.text);
-                    }
-                }
-            }
+            handle_final_text(&app, &settings, &transcript.text, &recognition_gen, gen);
         }
         Err(code) => emit_failure(&app, code, &last_partial),
     }
     eprintln!("[recognition] diagnostics: {:?}", engine.diagnostics());
+}
+
+fn spawn_realtime_recognition(
+    app: AppHandle,
+    gen: u64,
+    recognition_gen: Arc<AtomicU64>,
+) -> SyncSender<RealtimeCaptureCommand> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(REALTIME_QUEUE_CAPACITY);
+    std::thread::spawn(move || run_realtime_recognition(app, rx, gen, recognition_gen));
+    tx
+}
+
+fn run_realtime_recognition(
+    app: AppHandle,
+    rx: Receiver<RealtimeCaptureCommand>,
+    gen: u64,
+    recognition_gen: Arc<AtomicU64>,
+) {
+    let valid = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == gen;
+    let settings = load_settings(&app);
+    if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
+        if valid(&recognition_gen) {
+            emit_failure(&app, StableErrorCode::ConfigurationMissing, "");
+        }
+        return;
+    }
+    let Some(credential) = current_credential(&app) else {
+        if valid(&recognition_gen) {
+            emit_failure(&app, StableErrorCode::CredentialMissing, "");
+        }
+        return;
+    };
+    let config = build_engine_config(&settings, &credential);
+    let recognition_options = RecognitionOptions {
+        language_preference: settings.language,
+        model: None,
+        prompt: None,
+        partial_transcripts: settings.partial_transcripts,
+    };
+    let realtime_model = match config.realtime_model(&recognition_options) {
+        Ok(model) => model,
+        Err(code) => {
+            if valid(&recognition_gen) {
+                emit_failure(&app, code, "");
+            }
+            return;
+        }
+    };
+    let engine = match OpenAiCompatibleEngine::new(config) {
+        Ok(engine) => engine,
+        Err(code) => {
+            if valid(&recognition_gen) {
+                emit_failure(&app, code, "");
+            }
+            return;
+        }
+    };
+    let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
+        &recognition_options,
+        settings.model.clone(),
+        realtime_model,
+    );
+    let mut session = match engine.open_realtime_session(&realtime_options) {
+        Ok(session) => session,
+        Err(code) => {
+            if valid(&recognition_gen) {
+                emit_failure(&app, code, "");
+            }
+            return;
+        }
+    };
+    let mut resampler: Option<StreamingLinearResampler> = None;
+    let mut committed_item: Option<String> = None;
+    let mut partials = PartialTranscriptCoalescer::new(PARTIAL_CADENCE);
+
+    while let Ok(command) = rx.recv() {
+        if !valid(&recognition_gen) {
+            let _ = session.close();
+            return;
+        }
+        match command {
+            RealtimeCaptureCommand::Frame {
+                samples,
+                format,
+                capture_time,
+            } => {
+                if resampler
+                    .as_ref()
+                    .map(|r| r.target_format().sample_rate_hz)
+                    .is_none()
+                {
+                    resampler = StreamingLinearResampler::new(format, 24_000, 1).ok();
+                }
+                let Some(resampler) = resampler.as_mut() else {
+                    continue;
+                };
+                let Ok(pcm_i16) = resampler.process(&samples) else {
+                    continue;
+                };
+                if pcm_i16.is_empty() {
+                    continue;
+                }
+                if let Err(code) = session.append_audio(RealtimeAudioFrame {
+                    pcm_i16,
+                    format: resampler.target_format(),
+                    capture_time,
+                }) {
+                    if valid(&recognition_gen) {
+                        emit_failure(&app, code, "");
+                    }
+                    return;
+                }
+                loop {
+                    match session.poll_event(Duration::from_millis(1)) {
+                        Ok(Some(event)) => match handle_realtime_event(
+                            &app,
+                            &settings,
+                            event,
+                            &mut committed_item,
+                            &mut partials,
+                            &recognition_gen,
+                            gen,
+                        ) {
+                            RealtimeEventOutcome::Continue => {}
+                            RealtimeEventOutcome::Finished | RealtimeEventOutcome::Failed => {
+                                let _ = session.close();
+                                return;
+                            }
+                        },
+                        Ok(None) => break,
+                        Err(code) => {
+                            if valid(&recognition_gen) {
+                                emit_failure(&app, code, "");
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            RealtimeCaptureCommand::Commit => {
+                if let Err(code) = session.commit() {
+                    if valid(&recognition_gen) {
+                        emit_failure(&app, code, "");
+                    }
+                    return;
+                }
+                loop {
+                    match session.next_event() {
+                        Ok(Some(event)) => match handle_realtime_event(
+                            &app,
+                            &settings,
+                            event,
+                            &mut committed_item,
+                            &mut partials,
+                            &recognition_gen,
+                            gen,
+                        ) {
+                            RealtimeEventOutcome::Continue => {}
+                            RealtimeEventOutcome::Finished | RealtimeEventOutcome::Failed => {
+                                let _ = session.close();
+                                return;
+                            }
+                        },
+                        Ok(None) => {
+                            emit_failure(&app, StableErrorCode::RealtimeProtocolError, "");
+                            return;
+                        }
+                        Err(code) => {
+                            if valid(&recognition_gen) {
+                                emit_failure(&app, code, "");
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            RealtimeCaptureCommand::Cancel => {
+                let _ = session.close();
+                return;
+            }
+        }
+    }
+    let _ = session.close();
+}
+
+enum RealtimeEventOutcome {
+    Continue,
+    Finished,
+    Failed,
+}
+
+fn handle_realtime_event(
+    app: &AppHandle,
+    settings: &nyvox_core::settings::VoiceInputSettings,
+    event: RealtimeTranscriptEvent,
+    committed_item: &mut Option<String>,
+    partials: &mut PartialTranscriptCoalescer,
+    recognition_gen: &Arc<AtomicU64>,
+    gen: u64,
+) -> RealtimeEventOutcome {
+    match event {
+        RealtimeTranscriptEvent::Ready { .. } => RealtimeEventOutcome::Continue,
+        RealtimeTranscriptEvent::Committed { item_id } => {
+            *committed_item = Some(item_id);
+            RealtimeEventOutcome::Continue
+        }
+        RealtimeTranscriptEvent::Delta { item_id, text, .. } => {
+            if settings.partial_transcripts && (item_id.is_none() || item_id == *committed_item) {
+                partials.push(app, text);
+            }
+            RealtimeEventOutcome::Continue
+        }
+        RealtimeTranscriptEvent::Completed {
+            item_id,
+            transcript,
+        } => {
+            partials.flush(app);
+            if item_id.is_some() && item_id != *committed_item {
+                emit_failure(app, StableErrorCode::RealtimeProtocolError, "");
+                RealtimeEventOutcome::Failed
+            } else if recognition_gen.load(Ordering::SeqCst) == gen {
+                handle_final_text(app, settings, &transcript, recognition_gen, gen);
+                RealtimeEventOutcome::Finished
+            } else {
+                RealtimeEventOutcome::Failed
+            }
+        }
+        RealtimeTranscriptEvent::Closed => {
+            emit_failure(app, StableErrorCode::RealtimeProtocolError, "");
+            RealtimeEventOutcome::Failed
+        }
+    }
+}
+
+struct PartialTranscriptCoalescer {
+    cadence: Duration,
+    last_emit: Option<Instant>,
+    pending: Option<String>,
+}
+
+impl PartialTranscriptCoalescer {
+    fn new(cadence: Duration) -> Self {
+        Self {
+            cadence,
+            last_emit: None,
+            pending: None,
+        }
+    }
+
+    fn push(&mut self, app: &AppHandle, text: String) {
+        let now = Instant::now();
+        let ready = self
+            .last_emit
+            .map(|last| now.duration_since(last) >= self.cadence)
+            .unwrap_or(true);
+        if ready {
+            self.last_emit = Some(now);
+            self.pending = None;
+            emit_partial(app, text);
+        } else {
+            self.pending = Some(text);
+        }
+    }
+
+    fn flush(&mut self, app: &AppHandle) {
+        if let Some(text) = self.pending.take() {
+            self.last_emit = Some(Instant::now());
+            emit_partial(app, text);
+        }
+    }
+}
+
+fn handle_final_text(
+    app: &AppHandle,
+    settings: &nyvox_core::settings::VoiceInputSettings,
+    text: &str,
+    recognition_gen: &Arc<AtomicU64>,
+    gen: u64,
+) {
+    let processed = BasicTextPostProcessor::default().process_final(
+        text,
+        TextProfile {
+            language: settings.language,
+            ..TextProfile::default()
+        },
+    );
+    if processed.is_empty {
+        emit(app, "state-transition", "empty", None, None, None);
+        return;
+    }
+    if recognition_gen.load(Ordering::SeqCst) != gen {
+        return;
+    }
+    let main_focused = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    let hud_focused = app
+        .get_webview_window("hud")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    let target = if main_focused || hud_focused {
+        FocusTarget::NyvoxWindow
+    } else {
+        FocusTarget::ExternalApplication
+    };
+    let mode = output_mode_for_focus(settings.output_mode, target);
+    let adapter = platform::PlatformInsertionAdapter;
+    let insert_res = adapter.insert_text(InsertionRequest {
+        text: processed.text.clone(),
+        output_mode: mode,
+    });
+    if recognition_gen.load(Ordering::SeqCst) != gen {
+        return;
+    }
+    match insert_res.status {
+        InsertionStatus::Inserted => emit(
+            app,
+            "final-transcript",
+            "success",
+            Some(processed.text),
+            None,
+            Some("已插入".to_owned()),
+        ),
+        InsertionStatus::CopiedToClipboard => emit(
+            app,
+            "final-transcript",
+            "success",
+            Some(processed.text),
+            None,
+            Some("已複製到剪貼簿".to_owned()),
+        ),
+        InsertionStatus::SkippedEmpty => emit(app, "state-transition", "empty", None, None, None),
+        InsertionStatus::Failed(StableErrorCode::SecureInputBlocked) => {
+            emit_failure(app, StableErrorCode::SecureInputBlocked, &processed.text);
+        }
+        InsertionStatus::Failed(other_code) => emit_failure(app, other_code, &processed.text),
+    }
 }
 
 pub(crate) fn emit(
@@ -289,33 +599,60 @@ pub(crate) fn emit_failure(app: &AppHandle, code: StableErrorCode, preserved: &s
 /// Spawn the capture worker thread and return a sender for control commands.
 pub fn start_capture_worker(app: &AppHandle) -> Sender<CaptureCommand> {
     let (tx, rx) = std::sync::mpsc::channel::<CaptureCommand>();
-    let frame_tx = tx.clone();
+    let (frame_tx, frame_rx) =
+        std::sync::mpsc::sync_channel::<CaptureFrame>(CAPTURE_FRAME_QUEUE_CAPACITY);
+    let ingress_diagnostics = Arc::new(CaptureIngressDiagnostics::default());
     let app = app.clone();
-    std::thread::spawn(move || run_worker(app, rx, frame_tx));
+    let control_tx = tx.clone();
+    std::thread::spawn(move || {
+        run_worker(
+            app,
+            rx,
+            frame_rx,
+            control_tx,
+            frame_tx,
+            ingress_diagnostics,
+        )
+    });
     tx
 }
 
-fn run_worker(app: AppHandle, rx: Receiver<CaptureCommand>, frame_tx: Sender<CaptureCommand>) {
-    let mut worker = Worker::new(app, frame_tx);
-    while let Ok(cmd) = rx.recv() {
-        match cmd {
-            CaptureCommand::Pressed => worker.on_pressed(),
-            CaptureCommand::Released => worker.on_released(),
-            CaptureCommand::Cancel => worker.on_cancel(),
-            CaptureCommand::Frame { samples, format } => worker.on_frame(&samples, format),
+fn run_worker(
+    app: AppHandle,
+    rx: Receiver<CaptureCommand>,
+    frame_rx: Receiver<CaptureFrame>,
+    control_tx: Sender<CaptureCommand>,
+    frame_tx: SyncSender<CaptureFrame>,
+    ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
+) {
+    let mut worker = Worker::new(app, control_tx, frame_tx, ingress_diagnostics);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(cmd) => worker.on_command(cmd),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        loop {
+            match frame_rx.try_recv() {
+                Ok(frame) => worker.on_frame(&frame.samples, frame.format, frame.enqueue_elapsed),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            }
         }
     }
 }
 
 struct Worker {
     app: AppHandle,
-    frame_tx: Sender<CaptureCommand>,
+    control_tx: Sender<CaptureCommand>,
+    frame_tx: SyncSender<CaptureFrame>,
     session: CoreVoiceCaptureSession,
     buffer: BoundedAudioBuffer,
     vad: EnergyVoiceActivityDetector,
     stream: Option<cpal::Stream>,
     mode: ActivationMode,
     recording: bool,
+    tail_finalizing: bool,
     endpoint_host: String,
     last_level: Instant,
     seq: u64,
@@ -323,12 +660,24 @@ struct Worker {
     next_segment_id: u64,
     /// Bumped on new session / cancel to invalidate any in-flight recognition.
     recognition_gen: Arc<AtomicU64>,
+    realtime_tx: Option<SyncSender<RealtimeCaptureCommand>>,
+    realtime_degraded: Option<StableErrorCode>,
+    ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
+    callback_enqueue_samples: VecDeque<Duration>,
+    callback_enqueue_p95: Option<Duration>,
+    dropped_capture_frames: u64,
 }
 
 impl Worker {
-    fn new(app: AppHandle, frame_tx: Sender<CaptureCommand>) -> Self {
+    fn new(
+        app: AppHandle,
+        control_tx: Sender<CaptureCommand>,
+        frame_tx: SyncSender<CaptureFrame>,
+        ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
+    ) -> Self {
         Self {
             app,
+            control_tx,
             frame_tx,
             session: CoreVoiceCaptureSession::new(SessionId(0)),
             buffer: BoundedAudioBuffer::default(),
@@ -336,19 +685,35 @@ impl Worker {
             stream: None,
             mode: ActivationMode::PushToTalk,
             recording: false,
+            tail_finalizing: false,
             endpoint_host: String::new(),
             last_level: Instant::now(),
             seq: 0,
             next_session_id: 1,
             next_segment_id: 1,
             recognition_gen: Arc::new(AtomicU64::new(0)),
+            realtime_tx: None,
+            realtime_degraded: None,
+            ingress_diagnostics,
+            callback_enqueue_samples: VecDeque::with_capacity(128),
+            callback_enqueue_p95: None,
+            dropped_capture_frames: 0,
+        }
+    }
+
+    fn on_command(&mut self, cmd: CaptureCommand) {
+        match cmd {
+            CaptureCommand::Pressed => self.on_pressed(),
+            CaptureCommand::Released => self.on_released(),
+            CaptureCommand::Cancel => self.on_cancel(),
+            CaptureCommand::TailElapsed { session_id } => self.on_tail_elapsed(session_id),
         }
     }
 
     fn on_pressed(&mut self) {
         if self.recording {
-            if self.mode == ActivationMode::Toggle {
-                self.stop_recording();
+            if self.mode == ActivationMode::Toggle && !self.tail_finalizing {
+                self.begin_final_tail();
             }
             return;
         }
@@ -356,8 +721,8 @@ impl Worker {
     }
 
     fn on_released(&mut self) {
-        if self.recording && self.mode == ActivationMode::PushToTalk {
-            self.stop_recording();
+        if self.recording && self.mode == ActivationMode::PushToTalk && !self.tail_finalizing {
+            self.begin_final_tail();
         }
     }
 
@@ -368,19 +733,42 @@ impl Worker {
             return;
         }
         self.recording = false;
+        self.tail_finalizing = false;
         self.stream = None;
+        let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
         let _ = self.session.cancel();
         self.dispatch(self.payload("state-transition", "cancelled"));
     }
 
-    fn on_frame(&mut self, samples: &[i16], format: CapturedAudioFormat) {
+    fn on_frame(
+        &mut self,
+        samples: &[i16],
+        format: CapturedAudioFormat,
+        enqueue_elapsed: Duration,
+    ) {
         if !self.recording {
             return;
         }
+        if self.callback_enqueue_samples.len() == 128 {
+            self.callback_enqueue_samples.pop_front();
+        }
+        self.callback_enqueue_samples.push_back(enqueue_elapsed);
+        self.callback_enqueue_p95 = duration_percentile(&self.callback_enqueue_samples, 0.95);
+        self.dropped_capture_frames = self.ingress_diagnostics.dropped_frames.load(Ordering::Relaxed);
         let canonical = match normalize_to_canonical_audio(SegmentId(0), samples, format) {
             Ok(segment) => segment,
             Err(_) => return,
         };
+        if let Some(tx) = self.realtime_tx.clone() {
+            let command = RealtimeCaptureCommand::Frame {
+                samples: samples.to_vec(),
+                format,
+                capture_time: self.buffer.total_recorded_duration(),
+            };
+            if let Err(error) = tx.try_send(command) {
+                self.handle_realtime_send_error(error);
+            }
+        }
         self.buffer.push_samples(&canonical.pcm_i16);
 
         let now = Instant::now();
@@ -396,7 +784,9 @@ impl Worker {
         }
 
         if self.buffer.has_reached_max_recording() {
-            self.stop_recording();
+            if !self.tail_finalizing {
+                self.begin_final_tail();
+            }
         }
     }
 
@@ -410,26 +800,73 @@ impl Worker {
         self.next_session_id += 1;
         self.session.set_activation_mode(self.mode);
         self.buffer = BoundedAudioBuffer::new(to_capture_limits(&settings.capture_limits));
+        self.realtime_degraded = None;
+        self.callback_enqueue_samples.clear();
+        self.callback_enqueue_p95 = None;
+        self.dropped_capture_frames = 0;
+        self.ingress_diagnostics
+            .dropped_frames
+            .store(0, Ordering::Relaxed);
+        let gen = self.recognition_gen.load(Ordering::SeqCst);
+        self.realtime_tx = Some(spawn_realtime_recognition(
+            self.app.clone(),
+            gen,
+            Arc::clone(&self.recognition_gen),
+        ));
 
-        match open_input_stream(self.frame_tx.clone()) {
+        match open_input_stream(
+            self.frame_tx.clone(),
+            Arc::clone(&self.ingress_diagnostics),
+        ) {
             Ok(stream) => {
                 self.stream = Some(stream);
                 let _ = VoiceCaptureSession::start(&mut self.session);
                 self.recording = true;
+                self.tail_finalizing = false;
                 self.last_level = Instant::now();
                 let mut payload = self.payload("state-transition", "recording");
                 payload.endpoint_host = Some(self.endpoint_host.clone());
                 self.dispatch(payload);
             }
-            Err(code) => self.dispatch_failure(code),
+            Err(code) => {
+                let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
+                self.dispatch_failure(code);
+            }
         }
     }
 
-    fn stop_recording(&mut self) {
+    fn begin_final_tail(&mut self) {
+        if !self.recording || self.tail_finalizing {
+            return;
+        }
+        self.tail_finalizing = true;
+        let _ = self.session.begin_final_tail();
+        self.dispatch(self.payload("state-transition", "tail-finalizing"));
+        let tx = self.control_tx.clone();
+        let session_id = self.current_session_id();
+        std::thread::spawn(move || {
+            std::thread::sleep(DEFAULT_FINAL_CAPTURE_TAIL);
+            let _ = tx.send(CaptureCommand::TailElapsed { session_id });
+        });
+    }
+
+    fn current_session_id(&self) -> u64 {
+        self.next_session_id.saturating_sub(1)
+    }
+
+    fn on_tail_elapsed(&mut self, session_id: u64) {
+        if session_id != self.current_session_id() || !self.tail_finalizing {
+            return;
+        }
+        self.finish_recording();
+    }
+
+    fn finish_recording(&mut self) {
         if !self.recording {
             return;
         }
         self.recording = false;
+        self.tail_finalizing = false;
         self.stream = None;
 
         let total = self.buffer.total_recorded_duration();
@@ -442,28 +879,65 @@ impl Worker {
 
         let activity = self.vad.detect(&segment);
         if activity.is_speech {
-            let _ = self.session.stop();
+            let _ = self.session.finish_final_tail();
             self.dispatch(self.payload("state-transition", "recognizing"));
-            // Core bookkeeping; the HUD success/failure is driven by the
-            // recognition thread, not by this completion.
-            let _ = self.session.complete();
-            let gen = self.recognition_gen.load(Ordering::SeqCst);
-            spawn_recognition(
-                self.app.clone(),
-                segment,
-                gen,
-                Arc::clone(&self.recognition_gen),
-            );
+            if self.realtime_tx.is_some()
+                && self.realtime_degraded.is_none()
+                && self.send_realtime_control(RealtimeCaptureCommand::Commit)
+            {
+                // The realtime worker owns final handling from here.
+            } else {
+                if let Some(code) = self.realtime_degraded {
+                    self.dispatch_downgraded(code);
+                }
+                let gen = self.recognition_gen.load(Ordering::SeqCst);
+                spawn_recognition(
+                    self.app.clone(),
+                    segment,
+                    gen,
+                    Arc::clone(&self.recognition_gen),
+                );
+            }
         } else {
+            let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
             let _ = self.session.complete_silence_only();
             self.dispatch(self.payload("state-transition", terminal_hud_state(false)));
         }
+    }
+
+    fn send_realtime_control(&mut self, command: RealtimeCaptureCommand) -> bool {
+        if let Some(tx) = self.realtime_tx.take() {
+            if let Err(error) = tx.try_send(command) {
+                self.handle_realtime_send_error(error);
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_realtime_send_error(&mut self, error: TrySendError<RealtimeCaptureCommand>) {
+        self.realtime_degraded = Some(match error {
+            TrySendError::Full(_) => StableErrorCode::RealtimeBackpressure,
+            TrySendError::Disconnected(_) => StableErrorCode::RealtimeUnavailable,
+        });
+        self.realtime_tx = None;
     }
 
     fn dispatch_failure(&mut self, code: StableErrorCode) {
         let mut payload = self.payload("diagnostics", "failed-with-text");
         payload.error_code = Some(format!("{code:?}"));
         payload.message = Some(connection_message(code).to_owned());
+        self.dispatch(payload);
+    }
+
+    fn dispatch_downgraded(&mut self, code: StableErrorCode) {
+        let mut payload = self.payload("diagnostics", "recognizing");
+        payload.error_code = Some(format!("{code:?}"));
+        payload.message = Some(format!(
+            "{} 已改用非 optimized 辨識路徑。",
+            connection_message(code)
+        ));
         self.dispatch(payload);
     }
 
@@ -489,7 +963,10 @@ impl Worker {
 }
 
 /// Open the default input device and start a stream that forwards i16 frames.
-fn open_input_stream(tx: Sender<CaptureCommand>) -> Result<cpal::Stream, StableErrorCode> {
+fn open_input_stream(
+    tx: SyncSender<CaptureFrame>,
+    ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
+) -> Result<cpal::Stream, StableErrorCode> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -506,11 +983,11 @@ fn open_input_stream(tx: Sender<CaptureCommand>) -> Result<cpal::Stream, StableE
     let config: cpal::StreamConfig = supported.into();
 
     let stream = match sample_format {
-        SampleFormat::I16 => build_stream::<i16>(&device, &config, format, tx),
-        SampleFormat::I32 => build_stream::<i32>(&device, &config, format, tx),
-        SampleFormat::I8 => build_stream::<i8>(&device, &config, format, tx),
-        SampleFormat::U16 => build_stream::<u16>(&device, &config, format, tx),
-        SampleFormat::F32 => build_stream::<f32>(&device, &config, format, tx),
+        SampleFormat::I16 => build_stream::<i16>(&device, &config, format, tx, ingress_diagnostics),
+        SampleFormat::I32 => build_stream::<i32>(&device, &config, format, tx, ingress_diagnostics),
+        SampleFormat::I8 => build_stream::<i8>(&device, &config, format, tx, ingress_diagnostics),
+        SampleFormat::U16 => build_stream::<u16>(&device, &config, format, tx, ingress_diagnostics),
+        SampleFormat::F32 => build_stream::<f32>(&device, &config, format, tx, ingress_diagnostics),
         _ => return Err(StableErrorCode::UnsupportedAudioFormat),
     }
     // A build failure on first capture is most often a denied microphone TCC grant.
@@ -526,7 +1003,8 @@ fn build_stream<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     format: CapturedAudioFormat,
-    tx: Sender<CaptureCommand>,
+    tx: SyncSender<CaptureFrame>,
+    ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     T: SizedSample,
@@ -535,8 +1013,18 @@ where
     device.build_input_stream::<T, _, _>(
         config,
         move |data: &[T], _| {
+            let started = Instant::now();
             let samples: Vec<i16> = data.iter().map(|&s| i16::from_sample(s)).collect();
-            let _ = tx.send(CaptureCommand::Frame { samples, format });
+            let frame = CaptureFrame {
+                samples,
+                format,
+                enqueue_elapsed: started.elapsed(),
+            };
+            if let Err(TrySendError::Full(_)) = tx.try_send(frame) {
+                ingress_diagnostics
+                    .dropped_frames
+                    .fetch_add(1, Ordering::Relaxed);
+            }
         },
         |err| eprintln!("[capture] input stream error: {err}"),
         None,
@@ -562,6 +1050,38 @@ mod tests {
     fn terminal_state_maps_capture_vs_silence() {
         assert_eq!(terminal_hud_state(true), "success");
         assert_eq!(terminal_hud_state(false), "empty");
+    }
+
+    #[test]
+    fn duration_percentile_reports_upper_tail() {
+        let samples = VecDeque::from([
+            Duration::from_micros(10),
+            Duration::from_micros(20),
+            Duration::from_micros(30),
+            Duration::from_micros(40),
+        ]);
+        assert_eq!(
+            duration_percentile(&samples, 0.95),
+            Some(Duration::from_micros(40))
+        );
+    }
+
+    #[test]
+    fn realtime_queue_capacity_is_bounded_for_cold_start() {
+        assert!(REALTIME_QUEUE_CAPACITY > 0);
+        assert!(REALTIME_QUEUE_CAPACITY <= 128);
+    }
+
+    #[test]
+    fn capture_frame_queue_capacity_is_bounded() {
+        assert!(CAPTURE_FRAME_QUEUE_CAPACITY > 0);
+        assert!(CAPTURE_FRAME_QUEUE_CAPACITY <= 256);
+    }
+
+    #[test]
+    fn partial_cadence_is_bounded_for_hud_smoothness() {
+        assert!(PARTIAL_CADENCE >= Duration::from_millis(80));
+        assert!(PARTIAL_CADENCE <= Duration::from_millis(120));
     }
 
     #[test]

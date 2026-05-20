@@ -26,6 +26,7 @@ impl<'a> VoiceInputPipeline<'a> {
         session.set_activation_mode(self.settings.activation_mode);
         session.start()?;
         session.stop()?;
+        session.finish_final_tail()?;
 
         let options = RecognitionOptions {
             language_preference: self.settings.language,

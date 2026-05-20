@@ -5,12 +5,18 @@
 //! later tasks.
 
 use std::io::{BufRead, BufReader};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use nyvox_core::audio::samples_to_duration;
-use nyvox_core::engine::{EncodedUploadPayload, SpeechRecognitionEngine, UploadAudioEncoder};
+use nyvox_core::engine::{
+    EncodedUploadPayload, RealtimeRecognitionContract, RealtimeRecognitionEngine,
+    RealtimeRecognitionOptions, RealtimeSessionDiagnostics, RealtimeTranscriptionSession,
+    RealtimeTranscriptEvent, SpeechRecognitionEngine, UploadAudioEncoder,
+};
 use nyvox_core::types::{
     AudioSegment, LanguagePreference, RecognitionOptions, RecognitionRequestId, RecognizedLanguage,
     StableErrorCode, TimingMetrics, TranscriptFinality, TranscriptResult, UploadEncoderKind,
@@ -20,6 +26,10 @@ use reqwest::blocking::{multipart, Client};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::StatusCode;
 use serde::Deserialize;
+use serde_json::json;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{connect, Message, WebSocket};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com";
 const DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
@@ -30,6 +40,7 @@ pub struct OpenAiCompatibleConfig {
     pub base_url: String,
     pub api_key: Option<String>,
     pub model: String,
+    pub realtime_model: Option<String>,
     pub timeout: Duration,
     pub language: LanguagePreference,
     pub prompt: Option<String>,
@@ -60,6 +71,39 @@ impl OpenAiCompatibleConfig {
         } else {
             Ok(format!("{base}/v1/audio/transcriptions"))
         }
+    }
+
+    pub fn realtime_url(&self) -> Result<String, StableErrorCode> {
+        let base = self.base_url.trim();
+        if base.is_empty() {
+            return Err(StableErrorCode::ConfigurationMissing);
+        }
+
+        let mut base = base.trim_end_matches('/').to_owned();
+        if base.ends_with("/audio/transcriptions") {
+            base.truncate(base.len() - "/audio/transcriptions".len());
+        }
+        if !base.ends_with("/v1") {
+            base.push_str("/v1");
+        }
+        let realtime = if let Some(rest) = base.strip_prefix("https://") {
+            format!("wss://{rest}/realtime?intent=transcription")
+        } else if let Some(rest) = base.strip_prefix("http://") {
+            format!("ws://{rest}/realtime?intent=transcription")
+        } else {
+            format!("wss://{base}/realtime?intent=transcription")
+        };
+        Ok(realtime)
+    }
+
+    pub fn realtime_model(&self, options: &RecognitionOptions) -> Result<String, StableErrorCode> {
+        self.realtime_model
+            .as_ref()
+            .or(options.model.as_ref())
+            .unwrap_or(&self.model)
+            .trim()
+            .to_owned()
+            .pipe_non_empty()
     }
 
     fn api_key(&self) -> Result<&str, StableErrorCode> {
@@ -120,12 +164,27 @@ impl Default for OpenAiCompatibleConfig {
             base_url: DEFAULT_BASE_URL.to_owned(),
             api_key: None,
             model: DEFAULT_MODEL.to_owned(),
+            realtime_model: None,
             timeout: DEFAULT_TIMEOUT,
             language: LanguagePreference::MixedTraditionalChineseEnglish,
             prompt: None,
             headers: Vec::new(),
             upload_encoder: UploadEncoderKind::WavPcm16,
             retry: RecognitionRetryConfig::default(),
+        }
+    }
+}
+
+trait NonEmptyString {
+    fn pipe_non_empty(self) -> Result<String, StableErrorCode>;
+}
+
+impl NonEmptyString for String {
+    fn pipe_non_empty(self) -> Result<String, StableErrorCode> {
+        if self.is_empty() {
+            Err(StableErrorCode::ConfigurationMissing)
+        } else {
+            Ok(self)
         }
     }
 }
@@ -571,6 +630,41 @@ impl OpenAiCompatibleEngine {
         }
     }
 
+    pub fn transcribe_stream_required(
+        &self,
+        audio: &AudioSegment,
+        options: &RecognitionOptions,
+        partial: &mut dyn FnMut(TranscriptResult),
+    ) -> Result<TranscriptResult, StableErrorCode> {
+        self.reset_diagnostics();
+        if !options.partial_transcripts {
+            return Err(StableErrorCode::RealtimeUnavailable);
+        }
+
+        let max_retries = self.config.retry.sse_max_retries;
+        let mut attempt = 0_u8;
+        loop {
+            match self.transcribe_stream_once(audio, options, partial) {
+                Ok(result) => return Ok(result),
+                Err(StreamFailure::DowngradeToBatch | StreamFailure::AfterPartials) => {
+                    return Err(StableErrorCode::StreamingFailed);
+                }
+                Err(StreamFailure::Failed(failure))
+                    if should_retry(failure.code) && attempt < max_retries =>
+                {
+                    attempt += 1;
+                    let (wait, hinted) = self.retry_wait_for(attempt, &failure);
+                    if failure.code == StableErrorCode::ProviderRateLimited {
+                        self.record_rate_limit_wait(wait, hinted);
+                    }
+                    self.record_retry_attempt(attempt, failure.code, wait);
+                    sleep_for_retry(wait);
+                }
+                Err(StreamFailure::Failed(failure)) => return Err(failure.code),
+            }
+        }
+    }
+
     fn retry_wait_for(&self, attempt: u8, failure: &ProviderFailure) -> (Duration, bool) {
         if failure.code == StableErrorCode::ProviderRateLimited {
             if let Some(wait) = failure.retry_after {
@@ -710,6 +804,338 @@ impl SpeechRecognitionEngine for OpenAiCompatibleEngine {
                 Err(StreamFailure::Failed(failure)) => return Err(failure.code),
             }
         }
+    }
+}
+
+impl RealtimeRecognitionEngine for OpenAiCompatibleEngine {
+    fn realtime_contract(&self) -> RealtimeRecognitionContract {
+        RealtimeRecognitionContract::openai_transcription_v1()
+    }
+
+    fn open_realtime_session(
+        &self,
+        options: &RealtimeRecognitionOptions,
+    ) -> Result<Box<dyn RealtimeTranscriptionSession + Send>, StableErrorCode> {
+        let _ = self.config.api_key()?;
+        let _ = self.config.realtime_url()?;
+        if options.realtime_model.trim().is_empty() {
+            return Err(StableErrorCode::ConfigurationMissing);
+        }
+        let mut request = self
+            .config
+            .realtime_url()?
+            .into_client_request()
+            .map_err(|_| StableErrorCode::ConfigurationMissing)?;
+        let api_key = self.config.api_key()?;
+        let headers = request.headers_mut();
+        headers.insert(
+            "authorization",
+            format!("Bearer {api_key}")
+                .parse()
+                .map_err(|_| StableErrorCode::ConfigurationMissing)?,
+        );
+        headers.insert(
+            "openai-beta",
+            "realtime=v1"
+                .parse()
+                .map_err(|_| StableErrorCode::ConfigurationMissing)?,
+        );
+        for (name, value) in &self.config.headers {
+            let name = tungstenite::http::header::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| StableErrorCode::ConfigurationMissing)?;
+            let value = tungstenite::http::HeaderValue::from_str(value)
+                .map_err(|_| StableErrorCode::ConfigurationMissing)?;
+            headers.insert(name, value);
+        }
+
+        let started = Instant::now();
+        let (mut socket, _) = connect(request).map_err(map_tungstenite_error)?;
+        configure_socket_deadlines(&mut socket, self.config.timeout);
+        socket
+            .send(Message::Text(realtime_session_update_json(options)))
+            .map_err(map_tungstenite_error)?;
+
+        Ok(Box::new(OpenAiRealtimeSession {
+            socket,
+            diagnostics: RealtimeSessionDiagnostics {
+                connection_ready: Some(started.elapsed()),
+                manual_commit_used: true,
+                ..RealtimeSessionDiagnostics::default()
+            },
+            opened_at: Instant::now(),
+            committed_at: None,
+            committed_item: None,
+            next_sequence: 1,
+            read_timeout: self.config.timeout,
+        }))
+    }
+}
+
+struct OpenAiRealtimeSession {
+    socket: WebSocket<MaybeTlsStream<TcpStream>>,
+    diagnostics: RealtimeSessionDiagnostics,
+    opened_at: Instant,
+    committed_at: Option<Instant>,
+    committed_item: Option<String>,
+    next_sequence: u64,
+    read_timeout: Duration,
+}
+
+impl RealtimeTranscriptionSession for OpenAiRealtimeSession {
+    fn append_audio(
+        &mut self,
+        frame: nyvox_core::engine::RealtimeAudioFrame,
+    ) -> Result<(), StableErrorCode> {
+        if frame.format.sample_rate_hz != 24_000 || frame.format.channels != 1 {
+            return Err(StableErrorCode::UnsupportedAudioFormat);
+        }
+        let mut bytes = Vec::with_capacity(frame.pcm_i16.len() * 2);
+        for sample in frame.pcm_i16 {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let audio = base64::engine::general_purpose::STANDARD.encode(bytes);
+        self.socket
+            .send(Message::Text(
+                json!({
+                    "type": "input_audio_buffer.append",
+                    "audio": audio
+                })
+                .to_string(),
+            ))
+            .map_err(map_tungstenite_error)?;
+        self.diagnostics.appended_frames += 1;
+        if self.diagnostics.first_audio_append.is_none() {
+            self.diagnostics.first_audio_append = Some(self.opened_at.elapsed());
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<(), StableErrorCode> {
+        self.socket
+            .send(Message::Text(
+                json!({ "type": "input_audio_buffer.commit" }).to_string(),
+            ))
+            .map_err(map_tungstenite_error)?;
+        self.committed_at = Some(Instant::now());
+        self.diagnostics.manual_commit_used = true;
+        Ok(())
+    }
+
+    fn poll_event(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
+        self.read_one_event(timeout, true)
+    }
+
+    fn next_event(&mut self) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
+        self.read_one_event(self.read_timeout, false)
+    }
+
+    fn close(&mut self) -> Result<(), StableErrorCode> {
+        self.socket.close(None).map_err(map_tungstenite_error)
+    }
+
+    fn diagnostics(&self) -> RealtimeSessionDiagnostics {
+        self.diagnostics.clone()
+    }
+}
+
+impl OpenAiRealtimeSession {
+    fn read_one_event(
+        &mut self,
+        timeout: Duration,
+        timeout_is_empty: bool,
+    ) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
+        configure_socket_read_timeout(&mut self.socket, timeout);
+        loop {
+            let message = match self.socket.read() {
+                Ok(message) => message,
+                Err(tungstenite::Error::Io(error))
+                    if timeout_is_empty
+                        && matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                {
+                    return Ok(None)
+                }
+                Err(error) => return Err(map_tungstenite_error(error)),
+            };
+            let text = match message {
+                Message::Text(text) => text,
+                Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {
+                    continue
+                }
+                Message::Close(_) => return Ok(Some(RealtimeTranscriptEvent::Closed)),
+            };
+            if let Some(event) = parse_realtime_event(&text, self)? {
+                return Ok(Some(event));
+            }
+        }
+    }
+}
+
+fn configure_socket_deadlines(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, timeout: Duration) {
+    configure_socket_read_timeout(socket, timeout);
+    configure_socket_write_timeout(socket, timeout);
+}
+
+fn configure_socket_read_timeout(
+    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    timeout: Duration,
+) {
+    match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => {
+            let _ = stream.set_read_timeout(Some(timeout));
+        }
+        MaybeTlsStream::Rustls(stream) => {
+            let _ = stream.sock.set_read_timeout(Some(timeout));
+        }
+        _ => {}
+    }
+}
+
+fn configure_socket_write_timeout(
+    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    timeout: Duration,
+) {
+    match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => {
+            let _ = stream.set_write_timeout(Some(timeout));
+        }
+        MaybeTlsStream::Rustls(stream) => {
+            let _ = stream.sock.set_write_timeout(Some(timeout));
+        }
+        _ => {}
+    }
+}
+
+fn realtime_session_update_json(options: &RealtimeRecognitionOptions) -> String {
+    json!({
+        "type": "session.update",
+        "session": {
+            "type": "transcription",
+            "audio": {
+                "input": {
+                    "format": {
+                        "type": "audio/pcm",
+                        "rate": 24000
+                    },
+                    "transcription": {
+                        "model": options.realtime_model,
+                        "language": language_preference_code(options.language_preference),
+                        "prompt": options.prompt.clone().unwrap_or_default()
+                    },
+                    "turn_detection": null
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
+fn parse_realtime_event(
+    text: &str,
+    session: &mut OpenAiRealtimeSession,
+) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| StableErrorCode::RealtimeProtocolError)?;
+    let event_type = value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    match event_type {
+        "session.created" | "session.updated" | "transcription_session.created" => {
+            let session_id = value
+                .get("session")
+                .and_then(|session| session.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| value.get("id").and_then(serde_json::Value::as_str))
+                .unwrap_or("realtime-session")
+                .to_owned();
+            Ok(Some(RealtimeTranscriptEvent::Ready { session_id }))
+        }
+        "input_audio_buffer.committed" => {
+            let item_id = value
+                .get("item_id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(StableErrorCode::RealtimeProtocolError)?
+                .to_owned();
+            session.committed_item = Some(item_id.clone());
+            if let Some(committed_at) = session.committed_at {
+                session.diagnostics.commit_to_committed = Some(committed_at.elapsed());
+            }
+            Ok(Some(RealtimeTranscriptEvent::Committed { item_id }))
+        }
+        "conversation.item.input_audio_transcription.delta" => {
+            let item_id = value
+                .get("item_id")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned);
+            let text = value
+                .get("delta")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if session.diagnostics.first_delta.is_none() {
+                session.diagnostics.first_delta = Some(session.opened_at.elapsed());
+            }
+            let sequence = session.next_sequence;
+            session.next_sequence += 1;
+            Ok(Some(RealtimeTranscriptEvent::Delta {
+                item_id,
+                text,
+                sequence,
+            }))
+        }
+        "conversation.item.input_audio_transcription.completed" => {
+            let item_id = value
+                .get("item_id")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned);
+            let transcript = value
+                .get("transcript")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if item_id.is_some() && item_id == session.committed_item {
+                session.diagnostics.item_id_matched = true;
+            }
+            if let Some(committed_at) = session.committed_at {
+                session.diagnostics.committed_to_final = Some(committed_at.elapsed());
+            }
+            Ok(Some(RealtimeTranscriptEvent::Completed {
+                item_id,
+                transcript,
+            }))
+        }
+        "error" => Err(StableErrorCode::RealtimeProtocolError),
+        _ => Ok(None),
+    }
+}
+
+fn language_preference_code(language: LanguagePreference) -> Option<&'static str> {
+    match language {
+        LanguagePreference::TraditionalChinese
+        | LanguagePreference::MixedTraditionalChineseEnglish => Some("zh"),
+        LanguagePreference::English => Some("en"),
+        LanguagePreference::Auto => None,
+    }
+}
+
+fn map_tungstenite_error(error: tungstenite::Error) -> StableErrorCode {
+    match error {
+        tungstenite::Error::ConnectionClosed
+        | tungstenite::Error::AlreadyClosed
+        | tungstenite::Error::Io(_) => StableErrorCode::NetworkUnreachable,
+        tungstenite::Error::Http(response) => {
+            map_provider_status(response.status(), "")
+        }
+        tungstenite::Error::Protocol(_) | tungstenite::Error::Utf8 => {
+            StableErrorCode::RealtimeProtocolError
+        }
+        _ => StableErrorCode::RealtimeUnavailable,
     }
 }
 
@@ -1245,6 +1671,48 @@ mod tests {
     }
 
     #[test]
+    fn config_builds_realtime_endpoint_separately_from_transcription_url() {
+        for (base, expected) in [
+            (
+                "https://api.openai.com",
+                "wss://api.openai.com/v1/realtime?intent=transcription",
+            ),
+            (
+                "https://api.openai.com/v1",
+                "wss://api.openai.com/v1/realtime?intent=transcription",
+            ),
+            (
+                "https://api.openai.com/v1/audio/transcriptions",
+                "wss://api.openai.com/v1/realtime?intent=transcription",
+            ),
+            (
+                "http://localhost:8080/v1",
+                "ws://localhost:8080/v1/realtime?intent=transcription",
+            ),
+        ] {
+            let config = OpenAiCompatibleConfig {
+                base_url: base.to_owned(),
+                ..OpenAiCompatibleConfig::default()
+            };
+            assert_eq!(config.realtime_url().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn realtime_model_uses_explicit_mapping_when_present() {
+        let config = OpenAiCompatibleConfig {
+            model: "gpt-4o-mini-transcribe".to_owned(),
+            realtime_model: Some("gpt-realtime-transcribe".to_owned()),
+            ..OpenAiCompatibleConfig::default()
+        };
+
+        assert_eq!(
+            config.realtime_model(&options()).unwrap(),
+            "gpt-realtime-transcribe"
+        );
+    }
+
+    #[test]
     fn wav_encoder_outputs_pcm16_wav_metadata() {
         let encoded = WavPcm16UploadEncoder
             .encode(&one_second_segment())
@@ -1517,6 +1985,31 @@ mod tests {
         assert_eq!(server.requests().len(), 2);
         assert!(server.requests()[0].contains("name=\"stream\""));
         assert!(!server.requests()[1].contains("name=\"stream\""));
+        server.join();
+    }
+
+    #[test]
+    fn required_streaming_rejection_does_not_claim_batch_success() {
+        let server = MockHttpServer::spawn(vec![MockHttpResponse {
+            status: 400,
+            content_type: "application/json",
+            body: r#"{"error":{"message":"stream unsupported"}}"#,
+            retry_after: None,
+        }]);
+        let engine = server.engine();
+        let mut partials = Vec::new();
+
+        assert_eq!(
+            engine.transcribe_stream_required(
+                &one_second_segment(),
+                &streaming_options(),
+                &mut |partial| partials.push(partial),
+            ),
+            Err(StableErrorCode::StreamingFailed)
+        );
+        assert!(partials.is_empty());
+        assert_eq!(server.requests().len(), 1);
+        assert!(server.requests()[0].contains("name=\"stream\""));
         server.join();
     }
 

@@ -17,3 +17,5 @@ nyvox-core.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+base64 = "0.22"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }

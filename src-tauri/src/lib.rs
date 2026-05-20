@@ -7,6 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nyvox_core::diagnostics::{build_diagnostics_snapshot, NetworkDiagnostics, ProviderCapability};
+use nyvox_core::engine::{
+    RealtimeAudioFrame, RealtimeRecognitionEngine, RealtimeRecognitionOptions,
+    RealtimeTranscriptEvent,
+};
 use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::settings::{
     ApiKeyCredential, ApiKeyStore, CredentialSource, PersistentSettingsStore, VoiceInputSettings,
@@ -62,6 +66,9 @@ struct UiDiagnostics {
     credential_present: bool,
     credential_source: &'static str,
     provider_capability: &'static str,
+    optimized_streaming_status: &'static str,
+    realtime_endpoint_host: String,
+    realtime_model: String,
     selected_upload_encoder: &'static str,
     network_reachable: bool,
     last_session_status: &'static str,
@@ -79,6 +86,31 @@ struct ConnectionTestResult {
     error_code: Option<String>,
     message: String,
     warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct RealtimeStreamingTestResult {
+    ok: bool,
+    status: String,
+    endpoint_host: String,
+    realtime_endpoint_host: String,
+    model: String,
+    realtime_model: String,
+    event_counts: RealtimeSmokeEventCounts,
+    item_correlation: bool,
+    first_delta_ms: Option<u128>,
+    final_ms: Option<u128>,
+    budget_misses: Vec<String>,
+    error_code: Option<String>,
+    message: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct RealtimeSmokeEventCounts {
+    ready: u32,
+    committed: u32,
+    delta: u32,
+    completed: u32,
 }
 
 impl ConnectionTestResult {
@@ -140,6 +172,9 @@ pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
         ProviderRateLimited => "被限流（rate limited）：請稍後再試。",
         ProviderQuotaExhausted => "額度用盡：請檢查帳戶用量。",
         ProviderIncompatible => "endpoint 回應與預期不符，請確認 endpoint 與 model。",
+        RealtimeUnavailable => "此 endpoint/model 尚未通過 realtime append/commit 驗證。",
+        RealtimeBackpressure => "realtime 音訊佇列過載，已保留本機音訊。",
+        RealtimeProtocolError => "realtime 協定事件不完整或順序不符。",
         RecognitionTimeout => "逾時：請檢查網路或 endpoint。",
         NetworkUnreachable => "無法連線：請檢查網路或 endpoint URL。",
         StreamingFailed => "辨識串流失敗，請重試或在設定關閉 partial transcripts。",
@@ -418,6 +453,22 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
             None => "missing",
         },
         provider_capability: "batch+sse",
+        optimized_streaming_status: if !snapshot.provider.credential_present
+            || settings.endpoint_base_url.trim().is_empty()
+            || settings.model.trim().is_empty()
+        {
+            "blocked"
+        } else {
+            "not_tested"
+        },
+        realtime_endpoint_host: OpenAiCompatibleConfig {
+            base_url: settings.endpoint_base_url.clone(),
+            ..OpenAiCompatibleConfig::default()
+        }
+        .realtime_url()
+        .map(|url| nyvox_core::diagnostics::sanitize_endpoint_host(&url))
+        .unwrap_or_default(),
+        realtime_model: settings.model.clone(),
         selected_upload_encoder: "wav-pcm16",
         network_reachable: snapshot.network.reachable,
         last_session_status: "none",
@@ -534,6 +585,7 @@ pub(crate) fn build_engine_config(
         base_url: settings.endpoint_base_url.clone(),
         api_key: Some(credential.value.clone()),
         model: settings.model.clone(),
+        realtime_model: Some(settings.model.clone()),
         language: settings.language,
         ..OpenAiCompatibleConfig::default()
     }
@@ -571,6 +623,182 @@ async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
     }
 }
 
+#[tauri::command]
+async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult {
+    let settings = load_settings(&app);
+    let endpoint_host =
+        nyvox_core::diagnostics::sanitize_endpoint_host(&settings.endpoint_base_url);
+    if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
+        return realtime_test_failure(
+            &settings,
+            endpoint_host,
+            StableErrorCode::ConfigurationMissing,
+        );
+    }
+    let Some(credential) = current_credential(&app) else {
+        return realtime_test_failure(&settings, endpoint_host, StableErrorCode::CredentialMissing);
+    };
+
+    let settings_for_probe = settings.clone();
+    let endpoint_host_for_probe = endpoint_host.clone();
+    let probe = tauri::async_runtime::spawn_blocking(move || {
+        let config = build_engine_config(&settings_for_probe, &credential);
+        let realtime_url = config.realtime_url()?;
+        let realtime_endpoint_host = nyvox_core::diagnostics::sanitize_endpoint_host(&realtime_url);
+        let recognition_options = RecognitionOptions {
+            language_preference: settings_for_probe.language,
+            model: None,
+            prompt: None,
+            partial_transcripts: true,
+        };
+        let realtime_model = config.realtime_model(&recognition_options)?;
+        let engine = OpenAiCompatibleEngine::new(config)?;
+        let options = RealtimeRecognitionOptions::from_recognition_options(
+            &recognition_options,
+            settings_for_probe.model.clone(),
+            realtime_model.clone(),
+        );
+        let mut session = engine.open_realtime_session(&options)?;
+        let mut counts = RealtimeSmokeEventCounts::default();
+        let mut committed_item: Option<String> = None;
+        let mut item_correlation = false;
+
+        for index in 0..3 {
+            session.append_audio(RealtimeAudioFrame {
+                pcm_i16: vec![0; 2_400],
+                format: nyvox_core::audio::CapturedAudioFormat {
+                    sample_rate_hz: 24_000,
+                    channels: 1,
+                },
+                capture_time: Duration::from_millis((index + 1) * 100),
+            })?;
+        }
+        session.commit()?;
+
+        for _ in 0..16 {
+            match session.next_event()? {
+                Some(RealtimeTranscriptEvent::Ready { .. }) => counts.ready += 1,
+                Some(RealtimeTranscriptEvent::Committed { item_id }) => {
+                    counts.committed += 1;
+                    committed_item = Some(item_id);
+                }
+                Some(RealtimeTranscriptEvent::Delta { item_id, .. }) => {
+                    counts.delta += 1;
+                    if item_id.is_some() && item_id == committed_item {
+                        item_correlation = true;
+                    }
+                }
+                Some(RealtimeTranscriptEvent::Completed { item_id, .. }) => {
+                    counts.completed += 1;
+                    if item_id.is_some() && item_id == committed_item {
+                        item_correlation = true;
+                    }
+                    break;
+                }
+                Some(RealtimeTranscriptEvent::Closed) => break,
+                None => break,
+            }
+        }
+
+        if counts.committed == 0 || counts.completed == 0 || !item_correlation {
+            return Err(StableErrorCode::RealtimeProtocolError);
+        }
+        let diagnostics = session.diagnostics();
+        let _ = session.close();
+        let budget_misses = realtime_budget_misses(&diagnostics);
+
+        Ok(RealtimeStreamingTestResult {
+            ok: true,
+            status: "verified_realtime".to_owned(),
+            endpoint_host: endpoint_host_for_probe,
+            realtime_endpoint_host,
+            model: settings_for_probe.model,
+            realtime_model,
+            event_counts: counts,
+            item_correlation,
+            first_delta_ms: diagnostics.first_delta.map(|duration| duration.as_millis()),
+            final_ms: diagnostics
+                .committed_to_final
+                .map(|duration| duration.as_millis()),
+            budget_misses,
+            error_code: None,
+            message: "Realtime 串流驗證成功。".to_owned(),
+        })
+    })
+    .await;
+
+    match probe {
+        Ok(Ok(result)) => result,
+        Ok(Err(code)) => realtime_test_failure(&settings, endpoint_host, code),
+        Err(_) => realtime_test_failure(&settings, endpoint_host, StableErrorCode::Internal),
+    }
+}
+
+fn realtime_test_failure(
+    settings: &VoiceInputSettings,
+    endpoint_host: String,
+    code: StableErrorCode,
+) -> RealtimeStreamingTestResult {
+    let realtime_endpoint_host = OpenAiCompatibleConfig {
+        base_url: settings.endpoint_base_url.clone(),
+        ..OpenAiCompatibleConfig::default()
+    }
+    .realtime_url()
+    .map(|url| nyvox_core::diagnostics::sanitize_endpoint_host(&url))
+    .unwrap_or_default();
+
+    RealtimeStreamingTestResult {
+        ok: false,
+        status: match code {
+            StableErrorCode::RealtimeUnavailable => "batch_sse_only",
+            _ => "failed",
+        }
+        .to_owned(),
+        endpoint_host,
+        realtime_endpoint_host,
+        model: settings.model.clone(),
+        realtime_model: settings.model.clone(),
+        event_counts: RealtimeSmokeEventCounts::default(),
+        item_correlation: false,
+        first_delta_ms: None,
+        final_ms: None,
+        budget_misses: Vec::new(),
+        error_code: Some(format!("{code:?}")),
+        message: connection_message(code).to_owned(),
+    }
+}
+
+fn realtime_budget_misses(
+    diagnostics: &nyvox_core::engine::RealtimeSessionDiagnostics,
+) -> Vec<String> {
+    let mut misses = Vec::new();
+    if diagnostics
+        .connection_ready
+        .is_some_and(|duration| duration > Duration::from_millis(1_200))
+    {
+        misses.push("realtime_ready".to_owned());
+    }
+    if diagnostics
+        .first_audio_append
+        .is_some_and(|duration| duration > Duration::from_millis(50))
+    {
+        misses.push("first_audio_append".to_owned());
+    }
+    if diagnostics
+        .first_delta
+        .is_some_and(|duration| duration > Duration::from_millis(700))
+    {
+        misses.push("first_delta".to_owned());
+    }
+    if diagnostics
+        .committed_to_final
+        .is_some_and(|duration| duration > Duration::from_millis(800))
+    {
+        misses.push("commit_to_final".to_owned());
+    }
+    misses
+}
+
 // ---------------------------------------------------------------------------
 // HUD-window commands + lifecycle
 // ---------------------------------------------------------------------------
@@ -593,7 +821,9 @@ enum HudVisibility {
 /// Pure mapping from a HUD state string to a window visibility action.
 fn hud_visibility(hud_state: &str) -> HudVisibility {
     match hud_state {
-        "recording" | "recognizing" | "inserting" | "failed-with-text" => HudVisibility::Show,
+        "recording" | "tail-finalizing" | "recognizing" | "inserting" | "failed-with-text" => {
+            HudVisibility::Show
+        }
         "success" | "cancelled" | "empty" => HudVisibility::HideSoon,
         "idle" => HudVisibility::HideNow,
         _ => HudVisibility::Keep,
@@ -838,6 +1068,7 @@ pub fn run() {
             save_api_key,
             delete_api_key,
             test_recognition_connection,
+            test_realtime_streaming,
             // HUD window
             show_hud,
             hide_hud,
@@ -994,5 +1225,25 @@ mod tests {
         let result: Result<(), StableErrorCode> =
             map_credential_store_error::<(), _>(Err("backend unavailable"));
         assert_eq!(result, Err(StableErrorCode::CredentialStorageUnavailable));
+    }
+
+    #[test]
+    fn realtime_budget_misses_are_privacy_safe_stage_names() {
+        let misses = realtime_budget_misses(&nyvox_core::engine::RealtimeSessionDiagnostics {
+            connection_ready: Some(Duration::from_millis(1_250)),
+            first_audio_append: Some(Duration::from_millis(75)),
+            first_delta: Some(Duration::from_millis(750)),
+            committed_to_final: Some(Duration::from_millis(900)),
+            ..nyvox_core::engine::RealtimeSessionDiagnostics::default()
+        });
+        assert_eq!(
+            misses,
+            vec![
+                "realtime_ready",
+                "first_audio_append",
+                "first_delta",
+                "commit_to_final"
+            ]
+        );
     }
 }

@@ -7,6 +7,8 @@ use crate::types::{
     StableErrorCode,
 };
 
+pub const DEFAULT_FINAL_CAPTURE_TAIL: Duration = Duration::from_millis(1_200);
+
 pub trait VoiceCaptureSession {
     fn state(&self) -> SessionState;
     fn start(&mut self) -> Result<(), StableErrorCode>;
@@ -21,6 +23,7 @@ pub struct CaptureLimits {
     pub max_recording: Duration,
     pub pre_roll: Duration,
     pub post_roll: Duration,
+    pub final_capture_tail: Duration,
     pub audio_level_cadence: Duration,
 }
 
@@ -31,6 +34,7 @@ impl Default for CaptureLimits {
             max_recording: Duration::from_secs(60),
             pre_roll: Duration::from_millis(200),
             post_roll: Duration::from_millis(300),
+            final_capture_tail: DEFAULT_FINAL_CAPTURE_TAIL,
             audio_level_cadence: Duration::from_millis(33),
         }
     }
@@ -128,6 +132,10 @@ impl CoreVoiceCaptureSession {
         self.total_speech_duration
     }
 
+    pub fn final_capture_tail(&self) -> Duration {
+        DEFAULT_FINAL_CAPTURE_TAIL
+    }
+
     pub fn set_activation_mode(&mut self, mode: ActivationMode) {
         self.configured_activation_mode = mode;
     }
@@ -156,7 +164,9 @@ impl CoreVoiceCaptureSession {
 
     pub fn handle_hotkey_released(&mut self) -> Result<(), StableErrorCode> {
         match (self.state, self.active_activation_mode) {
-            (SessionState::Recording, Some(ActivationMode::PushToTalk)) => self.stop(),
+            (SessionState::Recording, Some(ActivationMode::PushToTalk)) => {
+                self.begin_final_tail().map(|_| ())
+            }
             (SessionState::Recording, Some(ActivationMode::Toggle)) => Ok(()),
             _ => Err(StableErrorCode::Internal),
         }
@@ -204,7 +214,12 @@ impl CoreVoiceCaptureSession {
     }
 
     pub fn complete_silence_only(&mut self) -> Result<(), StableErrorCode> {
-        self.expect_state(SessionState::Recording)?;
+        if !matches!(
+            self.state,
+            SessionState::Recording | SessionState::TailFinalizing
+        ) {
+            return Err(StableErrorCode::Internal);
+        }
 
         if self.total_speech_duration > Duration::ZERO {
             return Err(StableErrorCode::Internal);
@@ -222,6 +237,18 @@ impl CoreVoiceCaptureSession {
     pub fn begin_insertion(&mut self) -> Result<(), StableErrorCode> {
         self.expect_state(SessionState::Recognizing)?;
         self.transition(SessionState::Inserting);
+        Ok(())
+    }
+
+    pub fn begin_final_tail(&mut self) -> Result<Duration, StableErrorCode> {
+        self.expect_state(SessionState::Recording)?;
+        self.transition(SessionState::TailFinalizing);
+        Ok(DEFAULT_FINAL_CAPTURE_TAIL)
+    }
+
+    pub fn finish_final_tail(&mut self) -> Result<(), StableErrorCode> {
+        self.expect_state(SessionState::TailFinalizing)?;
+        self.transition(SessionState::Recognizing);
         Ok(())
     }
 
@@ -346,8 +373,7 @@ impl VoiceCaptureSession for CoreVoiceCaptureSession {
     }
 
     fn stop(&mut self) -> Result<(), StableErrorCode> {
-        self.expect_state(SessionState::Recording)?;
-        self.transition(SessionState::Recognizing);
+        self.begin_final_tail()?;
         Ok(())
     }
 
@@ -355,6 +381,7 @@ impl VoiceCaptureSession for CoreVoiceCaptureSession {
         match self.state {
             SessionState::Starting
             | SessionState::Recording
+            | SessionState::TailFinalizing
             | SessionState::Recognizing
             | SessionState::Inserting => {
                 self.transition(SessionState::Cancelled);
@@ -457,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn push_to_talk_press_starts_and_release_stops() {
+    fn push_to_talk_press_starts_and_release_stops_after_tail() {
         let mut session = CoreVoiceCaptureSession::default();
 
         session.handle_hotkey_pressed().unwrap();
@@ -468,6 +495,9 @@ mod tests {
         );
 
         session.handle_hotkey_released().unwrap();
+        assert_eq!(session.state(), SessionState::TailFinalizing);
+        assert_eq!(session.final_capture_tail(), DEFAULT_FINAL_CAPTURE_TAIL);
+        session.finish_final_tail().unwrap();
         assert_eq!(session.state(), SessionState::Recognizing);
     }
 
@@ -487,6 +517,8 @@ mod tests {
         assert_eq!(session.state(), SessionState::Recording);
 
         session.handle_hotkey_pressed().unwrap();
+        assert_eq!(session.state(), SessionState::TailFinalizing);
+        session.finish_final_tail().unwrap();
         assert_eq!(session.state(), SessionState::Recognizing);
     }
 
@@ -504,6 +536,8 @@ mod tests {
         );
 
         session.handle_hotkey_released().unwrap();
+        assert_eq!(session.state(), SessionState::TailFinalizing);
+        session.finish_final_tail().unwrap();
         assert_eq!(session.state(), SessionState::Recognizing);
     }
 
@@ -537,6 +571,8 @@ mod tests {
         assert_eq!(session.state(), SessionState::Recording);
 
         session.handle_hotkey_pressed().unwrap();
+        assert_eq!(session.state(), SessionState::TailFinalizing);
+        session.finish_final_tail().unwrap();
         assert_eq!(session.state(), SessionState::Recognizing);
     }
 
@@ -592,12 +628,14 @@ mod tests {
     }
 
     #[test]
-    fn stop_moves_recording_to_recognizing() {
+    fn stop_moves_recording_to_tail_then_recognizing() {
         let mut session = CoreVoiceCaptureSession::default();
 
         session.start().unwrap();
         session.stop().unwrap();
 
+        assert_eq!(session.state(), SessionState::TailFinalizing);
+        session.finish_final_tail().unwrap();
         assert_eq!(session.state(), SessionState::Recognizing);
     }
 
@@ -617,6 +655,7 @@ mod tests {
 
         session.start().unwrap();
         session.stop().unwrap();
+        session.finish_final_tail().unwrap();
         session.begin_insertion().unwrap();
         session.complete().unwrap();
 

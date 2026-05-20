@@ -1,5 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ConnectionTestResult, UiDiagnostics, UiSettings } from "./types";
+import type {
+  ConnectionTestResult,
+  RealtimeStreamingTestResult,
+  UiDiagnostics,
+  UiSettings,
+} from "./types";
 
 export function getSettings(): Promise<UiSettings> {
   return invoke<UiSettings>("get_voice_input_settings");
@@ -62,6 +67,10 @@ export function deleteApiKey(): Promise<void> {
 // Probes the saved endpoint/model/key. Reflects persisted settings, so save first.
 export function testRecognitionConnection(): Promise<ConnectionTestResult> {
   return invoke<ConnectionTestResult>("test_recognition_connection");
+}
+
+export function testRealtimeStreaming(): Promise<RealtimeStreamingTestResult> {
+  return invoke<RealtimeStreamingTestResult>("test_realtime_streaming");
 }
 
 export function cancelActiveSession(): Promise<void> {

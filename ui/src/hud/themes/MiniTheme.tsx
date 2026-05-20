@@ -17,8 +17,10 @@ function Pill(props: { view: HudView; onCancel: () => void }) {
         <div className="hud-line">
           {view.state === "success" ? (view.message || "完成") : label(view.state)}
         </div>
-        {view.state === "recognizing" && (
-          <div className="hud-partial">{view.partial || "辨識中…"}</div>
+        {(view.state === "tail-finalizing" || view.state === "recognizing") && (
+          <div className="hud-partial">
+            {view.partial || (view.state === "tail-finalizing" ? "收尾中…" : "辨識中…")}
+          </div>
         )}
         {view.state === "success" && view.finalText && (
           <div className="hud-final">{view.finalText}</div>
@@ -27,7 +29,9 @@ function Pill(props: { view: HudView; onCancel: () => void }) {
           <div className="hud-host">{view.endpointHost}</div>
         )}
       </div>
-      {(view.state === "recording" || view.state === "recognizing") && (
+      {(view.state === "recording" ||
+        view.state === "tail-finalizing" ||
+        view.state === "recognizing") && (
         <button className="hud-cancel" onClick={onCancel} aria-label="Cancel">
           x
         </button>
@@ -89,7 +93,11 @@ function StateGlyph(props: { state: HudState; levels: number[] }) {
       </div>
     );
   }
-  if (props.state === "recognizing" || props.state === "inserting") {
+  if (
+    props.state === "tail-finalizing" ||
+    props.state === "recognizing" ||
+    props.state === "inserting"
+  ) {
     return <div className="hud-spinner" aria-hidden />;
   }
   if (props.state === "success") {
@@ -105,6 +113,8 @@ function label(state: HudState): string {
   switch (state) {
     case "recording":
       return "錄音中";
+    case "tail-finalizing":
+      return "收尾中";
     case "recognizing":
       return "辨識中";
     case "inserting":
