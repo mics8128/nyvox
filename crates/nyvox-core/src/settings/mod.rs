@@ -14,6 +14,7 @@ const ENV_API_KEY: &str = "NYVOX_API_KEY";
 pub struct VoiceInputSettings {
     pub activation_mode: ActivationMode,
     pub hotkey: String,
+    pub hotkey_binding: HotkeyBinding,
     pub language: LanguagePreference,
     pub endpoint_base_url: String,
     pub model: String,
@@ -35,6 +36,23 @@ impl VoiceInputSettings {
         if settings.hotkey.trim().is_empty() {
             issues.push(SettingsValidationIssue::InvalidHotkey);
             settings.hotkey = defaults.hotkey;
+        }
+        match HotkeyBinding::parse(&settings.hotkey_binding.normalized) {
+            Ok(binding) => {
+                settings.hotkey_binding = binding;
+                settings.hotkey = settings.hotkey_binding.normalized.clone();
+            }
+            Err(_) => match HotkeyBinding::parse(&settings.hotkey) {
+                Ok(binding) => {
+                    settings.hotkey_binding = binding;
+                    settings.hotkey = settings.hotkey_binding.normalized.clone();
+                }
+                Err(_) => {
+                    issues.push(SettingsValidationIssue::InvalidHotkey);
+                    settings.hotkey_binding = defaults.hotkey_binding;
+                    settings.hotkey = settings.hotkey_binding.normalized.clone();
+                }
+            },
         }
 
         if settings.endpoint_base_url.trim().is_empty() {
@@ -68,6 +86,7 @@ impl Default for VoiceInputSettings {
         Self {
             activation_mode: ActivationMode::PushToTalk,
             hotkey: DEFAULT_HOTKEY.to_owned(),
+            hotkey_binding: HotkeyBinding::default(),
             language: LanguagePreference::MixedTraditionalChineseEnglish,
             endpoint_base_url: DEFAULT_ENDPOINT_BASE_URL.to_owned(),
             model: DEFAULT_MODEL.to_owned(),
@@ -111,6 +130,146 @@ pub enum ActivationMode {
 pub enum RecognitionBackendSelection {
     OpenAiCompatible,
     LocalFuture,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeyBinding {
+    pub normalized: String,
+    pub display_label: String,
+    pub backend_preference: HotkeyBackendPreference,
+    pub keys: Vec<HotkeyKey>,
+    pub custom_combination: bool,
+}
+
+impl HotkeyBinding {
+    pub fn parse(input: &str) -> Result<Self, HotkeyBindingError> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(HotkeyBindingError::Empty);
+        }
+
+        let custom_combination = trimmed.contains('&');
+        let raw_parts = if custom_combination {
+            trimmed.split('&').collect::<Vec<_>>()
+        } else {
+            trimmed.split('+').collect::<Vec<_>>()
+        };
+        if raw_parts.len() < 2 && custom_combination {
+            return Err(HotkeyBindingError::Invalid);
+        }
+
+        let mut keys = Vec::new();
+        for raw in raw_parts {
+            let key = HotkeyKey::parse(raw.trim())?;
+            if keys.iter().any(|existing: &HotkeyKey| existing == &key) {
+                return Err(HotkeyBindingError::DuplicateKey);
+            }
+            keys.push(key);
+        }
+        if keys.is_empty() {
+            return Err(HotkeyBindingError::Empty);
+        }
+
+        let separator = if custom_combination { " & " } else { "+" };
+        let normalized = keys
+            .iter()
+            .map(|key| key.token.as_str())
+            .collect::<Vec<_>>()
+            .join(separator);
+        let backend_preference = if custom_combination
+            || keys.iter().any(|key| key.requires_low_level_backend())
+            || (keys.len() == 1 && keys[0].is_modifier())
+        {
+            HotkeyBackendPreference::LowLevel
+        } else {
+            HotkeyBackendPreference::Auto
+        };
+
+        Ok(Self {
+            display_label: normalized.clone(),
+            normalized,
+            backend_preference,
+            keys,
+            custom_combination,
+        })
+    }
+
+    pub fn default_binding() -> Self {
+        Self::parse(DEFAULT_HOTKEY).expect("default hotkey parses")
+    }
+
+    pub fn backend_label(&self) -> &'static str {
+        match self.backend_preference {
+            HotkeyBackendPreference::Auto => "auto",
+            HotkeyBackendPreference::StandardShortcut => "standard-shortcut",
+            HotkeyBackendPreference::LowLevel => "low-level",
+        }
+    }
+}
+
+impl Default for HotkeyBinding {
+    fn default() -> Self {
+        Self::default_binding()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HotkeyBackendPreference {
+    Auto,
+    StandardShortcut,
+    LowLevel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeyKey {
+    pub token: String,
+    pub kind: HotkeyKeyKind,
+}
+
+impl HotkeyKey {
+    fn parse(input: &str) -> Result<Self, HotkeyBindingError> {
+        let token = normalize_hotkey_token(input)?;
+        let kind = if let Some(hex) = token.strip_prefix("vk") {
+            HotkeyKeyKind::VirtualKey(parse_hex_u16(hex)?)
+        } else if let Some(hex) = token.strip_prefix("sc") {
+            HotkeyKeyKind::ScanCode(parse_hex_u16(hex)?)
+        } else {
+            HotkeyKeyKind::Named(token.clone())
+        };
+        Ok(Self { token, kind })
+    }
+
+    pub fn requires_low_level_backend(&self) -> bool {
+        match &self.kind {
+            HotkeyKeyKind::VirtualKey(_) | HotkeyKeyKind::ScanCode(_) => true,
+            HotkeyKeyKind::Named(token) => {
+                is_side_specific_modifier(token)
+                    || is_media_key(token)
+                    || token == "AppsKey"
+                    || token == "CapsLock"
+                    || function_key_number(token).is_some_and(|n| n > 12)
+            }
+        }
+    }
+
+    fn is_modifier(&self) -> bool {
+        matches!(&self.kind, HotkeyKeyKind::Named(token) if is_modifier_token(token))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HotkeyKeyKind {
+    Named(String),
+    VirtualKey(u16),
+    ScanCode(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HotkeyBindingError {
+    Empty,
+    Invalid,
+    InvalidHexToken,
+    DuplicateKey,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +324,7 @@ impl PersistentSettingsStore {
 struct SettingsFile {
     activation_mode: String,
     hotkey: String,
+    hotkey_binding: String,
     language: String,
     endpoint_base_url: String,
     model: String,
@@ -184,7 +344,10 @@ impl SettingsFile {
     fn into_settings(self) -> VoiceInputSettings {
         VoiceInputSettings {
             activation_mode: parse_activation_mode(&self.activation_mode),
-            hotkey: self.hotkey,
+            hotkey: self.hotkey.clone(),
+            hotkey_binding: HotkeyBinding::parse(&self.hotkey_binding)
+                .or_else(|_| HotkeyBinding::parse(&self.hotkey))
+                .unwrap_or_default(),
             language: parse_language(&self.language),
             endpoint_base_url: self.endpoint_base_url,
             model: self.model,
@@ -209,6 +372,7 @@ impl SettingsFile {
                 "{{\n",
                 "  \"activation_mode\": \"{}\",\n",
                 "  \"hotkey\": \"{}\",\n",
+                "  \"hotkey_binding\": \"{}\",\n",
                 "  \"language\": \"{}\",\n",
                 "  \"endpoint_base_url\": \"{}\",\n",
                 "  \"model\": \"{}\",\n",
@@ -226,6 +390,7 @@ impl SettingsFile {
             ),
             escape_json(&self.activation_mode),
             escape_json(&self.hotkey),
+            escape_json(&self.hotkey_binding),
             escape_json(&self.language),
             escape_json(&self.endpoint_base_url),
             escape_json(&self.model),
@@ -246,6 +411,8 @@ impl SettingsFile {
         Some(Self {
             activation_mode: json_string(input, "activation_mode")?,
             hotkey: json_string(input, "hotkey")?,
+            hotkey_binding: json_string(input, "hotkey_binding")
+                .or_else(|| json_string(input, "hotkey"))?,
             language: json_string(input, "language")?,
             endpoint_base_url: json_string(input, "endpoint_base_url")?,
             model: json_string(input, "model")?,
@@ -272,6 +439,7 @@ impl From<&VoiceInputSettings> for SettingsFile {
             }
             .to_owned(),
             hotkey: settings.hotkey.clone(),
+            hotkey_binding: settings.hotkey_binding.normalized.clone(),
             language: match settings.language {
                 LanguagePreference::TraditionalChinese => "zh-TW",
                 LanguagePreference::English => "en",
@@ -383,6 +551,127 @@ fn parse_output_mode(value: &str) -> OutputMode {
     }
 }
 
+fn normalize_hotkey_token(input: &str) -> Result<String, HotkeyBindingError> {
+    let token = input.trim();
+    if token.is_empty() || token.contains(char::is_whitespace) {
+        return Err(HotkeyBindingError::Invalid);
+    }
+    let lower = token.to_ascii_lowercase();
+    if lower.starts_with("vk") && lower.len() > 2 {
+        let value = parse_hex_u16(&lower[2..])?;
+        return Ok(format!("vk{value:02X}"));
+    }
+    if lower.starts_with("sc") && lower.len() > 2 {
+        let value = parse_hex_u16(&lower[2..])?;
+        return Ok(format!("sc{value:03X}"));
+    }
+
+    let normalized = match lower.as_str() {
+        "cmdorctrl" | "commandorcontrol" | "mod" => "CmdOrCtrl",
+        "ctrl" | "control" => "Control",
+        "shift" => "Shift",
+        "alt" | "option" => "Alt",
+        "super" | "win" | "windows" | "meta" => "Super",
+        "space" | "spacebar" => "Space",
+        "enter" | "return" => "Enter",
+        "esc" | "escape" => "Escape",
+        "capslock" | "caps" => "CapsLock",
+        "tab" => "Tab",
+        "backspace" | "bs" => "Backspace",
+        "delete" | "del" => "Delete",
+        "insert" | "ins" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" | "pgup" => "PageUp",
+        "pagedown" | "pgdn" => "PageDown",
+        "up" | "uparrow" => "Up",
+        "down" | "downarrow" => "Down",
+        "left" | "leftarrow" => "Left",
+        "right" | "rightarrow" => "Right",
+        "appskey" | "menu" => "AppsKey",
+        "lcontrol" | "lctrl" => "LControl",
+        "rcontrol" | "rctrl" => "RControl",
+        "lshift" => "LShift",
+        "rshift" => "RShift",
+        "lalt" => "LAlt",
+        "ralt" => "RAlt",
+        "lsuper" | "lwin" => "LSuper",
+        "rsuper" | "rwin" => "RSuper",
+        "media_play_pause" | "mediaplaypause" => "Media_Play_Pause",
+        "media_stop" | "mediastop" => "Media_Stop",
+        "media_next" | "medianext" | "media_next_track" => "Media_Next",
+        "media_prev" | "mediaprev" | "media_previous_track" => "Media_Prev",
+        "volume_mute" | "volumemute" => "Volume_Mute",
+        "volume_up" | "volumeup" => "Volume_Up",
+        "volume_down" | "volumedown" => "Volume_Down",
+        _ => {
+            if let Some(number) = lower.strip_prefix('f').and_then(|v| v.parse::<u8>().ok()) {
+                if (1..=24).contains(&number) {
+                    return Ok(format!("F{number}"));
+                }
+            }
+            if lower.len() == 1 {
+                let ch = lower.chars().next().expect("single char");
+                if ch.is_ascii_alphanumeric() {
+                    return Ok(ch.to_ascii_uppercase().to_string());
+                }
+            }
+            return Err(HotkeyBindingError::Invalid);
+        }
+    };
+    Ok(normalized.to_owned())
+}
+
+fn parse_hex_u16(input: &str) -> Result<u16, HotkeyBindingError> {
+    if input.is_empty() || input.len() > 4 || !input.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(HotkeyBindingError::InvalidHexToken);
+    }
+    u16::from_str_radix(input, 16).map_err(|_| HotkeyBindingError::InvalidHexToken)
+}
+
+fn is_side_specific_modifier(token: &str) -> bool {
+    matches!(
+        token,
+        "LControl" | "RControl" | "LShift" | "RShift" | "LAlt" | "RAlt" | "LSuper" | "RSuper"
+    )
+}
+
+fn is_modifier_token(token: &str) -> bool {
+    matches!(
+        token,
+        "Control"
+            | "Shift"
+            | "Alt"
+            | "Super"
+            | "CmdOrCtrl"
+            | "LControl"
+            | "RControl"
+            | "LShift"
+            | "RShift"
+            | "LAlt"
+            | "RAlt"
+            | "LSuper"
+            | "RSuper"
+    )
+}
+
+fn is_media_key(token: &str) -> bool {
+    matches!(
+        token,
+        "Media_Play_Pause"
+            | "Media_Stop"
+            | "Media_Next"
+            | "Media_Prev"
+            | "Volume_Mute"
+            | "Volume_Up"
+            | "Volume_Down"
+    )
+}
+
+fn function_key_number(token: &str) -> Option<u8> {
+    token.strip_prefix('F')?.parse().ok()
+}
+
 fn json_string(input: &str, key: &str) -> Option<String> {
     let marker = format!("\"{key}\"");
     let after_key = input.split(&marker).nth(1)?;
@@ -455,6 +744,7 @@ mod tests {
         let settings = VoiceInputSettings::default();
 
         assert_eq!(settings.activation_mode, ActivationMode::PushToTalk);
+        assert_eq!(settings.hotkey_binding.normalized, DEFAULT_HOTKEY);
         assert_eq!(settings.endpoint_base_url, DEFAULT_ENDPOINT_BASE_URL);
         assert_eq!(settings.model, DEFAULT_MODEL);
         assert!(settings.partial_transcripts);
@@ -481,6 +771,7 @@ mod tests {
 
         let loaded = store.load().unwrap().settings;
         assert_eq!(loaded.activation_mode, ActivationMode::Toggle);
+        assert_eq!(loaded.hotkey_binding.normalized, DEFAULT_HOTKEY);
         assert!(loaded.onboarding_complete);
         assert!(loaded.onboarding_dismissed);
         assert!(loaded.remote_disclosure_acknowledged);
@@ -506,6 +797,7 @@ mod tests {
         .validate();
 
         assert_eq!(result.settings.hotkey, DEFAULT_HOTKEY);
+        assert_eq!(result.settings.hotkey_binding.normalized, DEFAULT_HOTKEY);
         assert_eq!(result.settings.endpoint_base_url, DEFAULT_ENDPOINT_BASE_URL);
         assert_eq!(result.settings.model, DEFAULT_MODEL);
         assert_eq!(result.settings.output_mode, OutputMode::AutoInsert);
@@ -523,6 +815,76 @@ mod tests {
             KeychainUnavailableStore.save_api_key("sk-test"),
             Err(StableErrorCode::CredentialStorageUnavailable)
         );
+    }
+
+    #[test]
+    fn hotkey_binding_normalizes_standard_chord() {
+        let binding = HotkeyBinding::parse("ctrl + shift + space").unwrap();
+
+        assert_eq!(binding.normalized, "Control+Shift+Space");
+        assert_eq!(binding.backend_preference, HotkeyBackendPreference::Auto);
+        assert!(!binding.custom_combination);
+    }
+
+    #[test]
+    fn hotkey_binding_supports_special_and_side_specific_keys() {
+        let bare = HotkeyBinding::parse("RControl").unwrap();
+        let win = HotkeyBinding::parse("Win").unwrap();
+        let f13 = HotkeyBinding::parse("F13").unwrap();
+        let caps = HotkeyBinding::parse("CapsLock+A").unwrap();
+        let side = HotkeyBinding::parse("LControl & Space").unwrap();
+
+        assert_eq!(bare.normalized, "RControl");
+        assert_eq!(bare.backend_preference, HotkeyBackendPreference::LowLevel);
+        assert_eq!(win.normalized, "Super");
+        assert_eq!(win.backend_preference, HotkeyBackendPreference::LowLevel);
+        assert_eq!(f13.normalized, "F13");
+        assert_eq!(f13.backend_preference, HotkeyBackendPreference::LowLevel);
+        assert_eq!(caps.normalized, "CapsLock+A");
+        assert_eq!(caps.backend_preference, HotkeyBackendPreference::LowLevel);
+        assert_eq!(side.normalized, "LControl & Space");
+        assert!(side.custom_combination);
+        assert_eq!(side.backend_preference, HotkeyBackendPreference::LowLevel);
+    }
+
+    #[test]
+    fn hotkey_binding_supports_vk_and_scan_code_tokens() {
+        let vk = HotkeyBinding::parse("vkff").unwrap();
+        let sc = HotkeyBinding::parse("sc123").unwrap();
+
+        assert_eq!(vk.normalized, "vkFF");
+        assert_eq!(sc.normalized, "sc123");
+        assert_eq!(vk.keys[0].kind, HotkeyKeyKind::VirtualKey(0xFF));
+        assert_eq!(sc.keys[0].kind, HotkeyKeyKind::ScanCode(0x123));
+    }
+
+    #[test]
+    fn settings_file_migrates_legacy_hotkey_to_binding() {
+        let raw = r#"{
+  "activation_mode": "push-to-talk",
+  "hotkey": "Ctrl+Shift+Space",
+  "language": "mixed-zh-en",
+  "endpoint_base_url": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini-transcribe",
+  "backend": "openai-compatible",
+  "partial_transcripts": true,
+  "output_mode": "auto-insert",
+  "onboarding_complete": false,
+  "remote_disclosure_acknowledged": false,
+  "min_recording_ms": 300,
+  "max_recording_ms": 60000,
+  "pre_roll_ms": 200,
+  "post_roll_ms": 300
+}"#;
+
+        let settings = SettingsFile::from_json(raw)
+            .unwrap()
+            .into_settings()
+            .validate()
+            .settings;
+
+        assert_eq!(settings.hotkey_binding.normalized, "Control+Shift+Space");
+        assert_eq!(settings.hotkey, "Control+Shift+Space");
     }
 
     #[test]

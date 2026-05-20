@@ -128,6 +128,23 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
           </Field>
         </Card>
       )}
+
+      <Card title="Hotkey">
+        <Field label="Registered">{boolBadge(d.hotkey_registered)}</Field>
+        <Field label="Backend">
+          <code>{d.hotkey_backend}</code>
+        </Field>
+        <Field label="Configured">
+          <code>{d.hotkey_configured_binding}</code>
+        </Field>
+        <Field label="Binding">
+          <code>{d.hotkey_binding}</code>
+        </Field>
+        <Field label="Fallback active">{boolBadge(d.hotkey_fallback_active)}</Field>
+        <Field label="Remediation">
+          <code>{d.hotkey_remediation}</code>
+        </Field>
+      </Card>
     </>
   );
 }

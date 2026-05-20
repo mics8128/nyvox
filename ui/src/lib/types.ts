@@ -3,6 +3,9 @@
 export type UiSettings = {
   activation_mode: string;
   hotkey: string;
+  hotkey_binding: string;
+  hotkey_binding_label: string;
+  hotkey_backend_preference: string;
   endpoint_base_url: string;
   endpoint_host: string;
   model: string;
@@ -39,6 +42,12 @@ export type UiDiagnostics = {
   windows_native_insertion_backend: string;
   windows_native_insertion_remediation: string;
   windows_native_insertion_clipboard_free_auto_insert: boolean;
+  hotkey_backend: string;
+  hotkey_configured_binding: string;
+  hotkey_binding: string;
+  hotkey_registered: boolean;
+  hotkey_fallback_active: boolean;
+  hotkey_remediation: string;
 };
 
 // HUD lifecycle states derived from core session events. `failed-with-text`

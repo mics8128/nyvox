@@ -73,7 +73,15 @@ export function SettingsShell(props: {
             }}
           />
         )}
-        {selected === "input" && <InputSection settings={settings} />}
+        {selected === "input" && (
+          <InputSection
+            settings={settings}
+            onSettingsChange={(updated) => {
+              onSettingsChanged(updated);
+              onReloadDiagnostics();
+            }}
+          />
+        )}
         {selected === "output" && <OutputSection settings={settings} />}
         {selected === "privacy" && (
           <PrivacySection settings={settings} diagnostics={diagnostics} />
