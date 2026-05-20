@@ -1980,6 +1980,16 @@ impl SseTranscriptState {
             return Ok(());
         }
 
+        // OpenAI's /v1/audio/transcriptions SSE sends only `data:` lines and puts
+        // the event type inside the JSON ("type"), not in `event:` lines. Fall back
+        // to the JSON type when no `event:` line was present so deltas/done are
+        // actually parsed (otherwise every stream completed with empty text).
+        let event = if event.is_empty() {
+            sse_event_type(&data).unwrap_or_default()
+        } else {
+            event
+        };
+
         if event == "transcript.text.delta" {
             if self.completed {
                 self.ordering_diagnostics.events_after_completed_ignored += 1;
@@ -2092,6 +2102,17 @@ impl SseTranscriptState {
 struct SseTextEvent {
     text: String,
     upstream_sequence: Option<u64>,
+}
+
+/// The event type carried inside an OpenAI transcription SSE `data:` JSON
+/// payload (e.g. `transcript.text.delta` / `transcript.text.done`), used when the
+/// stream omits `event:` lines (which OpenAI's transcription endpoint does).
+fn sse_event_type(data: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(data.trim())
+        .ok()?
+        .get("type")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn extract_sse_text_event(data: &str) -> Result<SseTextEvent, StableErrorCode> {
@@ -2749,6 +2770,39 @@ mod tests {
                 Err(expected)
             );
         }
+    }
+
+    #[test]
+    fn sse_parses_openai_data_only_stream_without_event_lines() {
+        // OpenAI's transcription SSE has no `event:` lines; the type is in the
+        // JSON. The parser must route on the JSON type, otherwise every stream
+        // "completes" with empty text and surfaces as StreamingFailed.
+        let mut state = SseTranscriptState::new(
+            "gpt-4o-mini-transcribe".to_owned(),
+            LanguagePreference::MixedTraditionalChineseEnglish,
+            std::time::Instant::now(),
+        );
+        let mut partials = 0u32;
+        let mut on_partial = |_t: TranscriptResult| partials += 1;
+        for line in [
+            "data: {\"type\":\"transcript.text.delta\",\"delta\":\"今\"}",
+            "",
+            "data: {\"type\":\"transcript.text.delta\",\"delta\":\"天\"}",
+            "",
+            "data: {\"type\":\"transcript.text.done\",\"text\":\"今天\"}",
+            "",
+            "data: [DONE]",
+            "",
+        ] {
+            state.ingest_line(line, &mut on_partial).unwrap();
+        }
+        state.flush_event(&mut on_partial).unwrap();
+
+        let result = state
+            .into_final_result(Duration::ZERO, Duration::ZERO)
+            .expect("data-only SSE should complete");
+        assert_eq!(result.text, "今天");
+        assert_eq!(partials, 2);
     }
 
     #[test]

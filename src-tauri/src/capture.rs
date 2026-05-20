@@ -326,12 +326,20 @@ fn run_recognition(
         let app_cb = app.clone();
         let rg_cb = recognition_gen.clone();
         let last = &mut last_partial;
-        engine.transcribe_stream_required(&segment, &options, &mut move |tr: TranscriptResult| {
-            if rg_cb.load(Ordering::SeqCst) == gen {
-                *last = tr.text.clone();
-                emit_partial(&app_cb, tr.text);
-            }
-        })
+        let streamed =
+            engine.transcribe_stream_required(&segment, &options, &mut move |tr: TranscriptResult| {
+                if rg_cb.load(Ordering::SeqCst) == gen {
+                    *last = tr.text.clone();
+                    emit_partial(&app_cb, tr.text);
+                }
+            });
+        // If the SSE stream fails despite a reachable provider, recover over the
+        // plain batch path (a single clean result) instead of surfacing a hard
+        // StreamingFailed — the user keeps the transcription.
+        match streamed {
+            Err(StableErrorCode::StreamingFailed) => engine.transcribe_batch(&segment, &options),
+            other => other,
+        }
     } else {
         engine.transcribe_batch(&segment, &options)
     };
