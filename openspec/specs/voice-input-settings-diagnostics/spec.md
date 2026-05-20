@@ -27,29 +27,33 @@ The system SHALL provide persistent settings for hotkey behavior, language profi
 - **THEN** the system persists completion and acknowledgement state without storing API keys in plain settings
 
 ### Requirement: API key storage
-The system SHALL store API keys in the macOS Keychain via the platform keyring integration and SHALL never persist keys to plain configuration files.
+The system SHALL store API keys through the OS-backed platform credential integration in release builds and SHALL never persist keys to plain configuration files.
 
-#### Scenario: Keychain available
+#### Scenario: macOS Keychain available
 - **WHEN** the user saves an API key on macOS and the system keychain is reachable
 - **THEN** the key is written to the keychain under a Nyvox-scoped service identifier and excluded from any exported config or diagnostics file
 
-#### Scenario: Keychain unavailable
-- **WHEN** the system keychain is not reachable
-- **THEN** the system refuses to persist the API key, surfaces a stable storage error, and prompts the user to resolve the keychain issue
+#### Scenario: Windows credential store available
+- **WHEN** the user saves an API key on Windows and the OS-backed credential store is reachable
+- **THEN** the key is written through the platform credential integration under a Nyvox-scoped service identifier and excluded from any exported config or diagnostics file
 
-#### Scenario: Environment variable override for development
-- **WHEN** an explicit development environment variable provides an API key at startup
-- **THEN** the system uses that key for the session and displays a credential-source indicator in the UI without writing the key to disk
+#### Scenario: Platform credential store unavailable
+- **WHEN** the release platform credential store is not reachable
+- **THEN** the system refuses to persist the API key, surfaces a stable storage error, and prompts the user to resolve the credential storage issue
+
+#### Scenario: Development credential source
+- **WHEN** an explicit development credential source provides an API key at startup or in a debug build
+- **THEN** the system uses that key for the session and displays a credential-source indicator in the UI without writing the key to plain release settings
 
 ### Requirement: Permission diagnostics
-The system SHALL report the actual operating-system permission state for microphone, Accessibility, and Input Monitoring (re-queried from the platform, never a hardcoded ready state), and SHALL provide an in-application flow to grant each missing permission and to recover when a granted permission is not yet effective for the running process.
+The system SHALL report the actual platform readiness state for microphone access, hotkey delivery, and text insertion readiness (re-queried from the platform, never a hardcoded ready state), and SHALL provide an in-application flow to grant or remediate each missing capability.
 
-#### Scenario: Permission healthy
-- **WHEN** microphone, Accessibility, and Input Monitoring permissions are available
+#### Scenario: macOS permission healthy
+- **WHEN** microphone, Accessibility, and Input Monitoring permissions are available on macOS
 - **THEN** diagnostics report the voice input system as ready
 
-#### Scenario: Permission blocked
-- **WHEN** any required permission is missing or blocked by the operating system
+#### Scenario: macOS permission blocked
+- **WHEN** any required macOS permission is missing or blocked by the operating system
 - **THEN** diagnostics report the specific blocked permission by re-querying the platform and provide a remediation pointer to the relevant System Settings pane
 
 #### Scenario: User requests a missing permission
@@ -63,6 +67,14 @@ The system SHALL report the actual operating-system permission state for microph
 #### Scenario: Accessibility granted but not yet effective
 - **WHEN** Accessibility has been granted but text insertion (event posting) is still not effective for the running process
 - **THEN** the system detects this stale state and offers the user a relaunch action so the grant takes effect
+
+#### Scenario: Windows readiness healthy
+- **WHEN** microphone access, input device availability, hotkey registration, and insertion support are available on Windows
+- **THEN** diagnostics report the voice input system as ready
+
+#### Scenario: Windows readiness blocked
+- **WHEN** microphone access, input device availability, hotkey registration, or insertion support is blocked on Windows
+- **THEN** diagnostics report the specific blocked capability and provide Windows-appropriate remediation guidance without showing macOS System Settings links
 
 ### Requirement: Endpoint and model diagnostics
 The system SHALL expose recognition backend status, including configured endpoint host, selected model, credential presence, provider capability classification, selected upload encoder, accepted upload format metadata where available, and provider compatibility.

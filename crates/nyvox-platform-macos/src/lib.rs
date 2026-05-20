@@ -3,11 +3,12 @@
 //! This crate owns macOS-specific readiness, insertion, permission, and input
 //! integration. Feature implementation still lands task-by-task.
 
+#[cfg(target_os = "macos")]
 use std::time::Instant;
 
-use nyvox_core::insertion::{
-    InsertionRequest, InsertionResult, InsertionStatus, TextInsertionAdapter,
-};
+#[cfg(target_os = "macos")]
+use nyvox_core::insertion::InsertionStatus;
+use nyvox_core::insertion::{InsertionRequest, InsertionResult, TextInsertionAdapter};
 use nyvox_core::session::{ReadinessReport, SessionReadinessProbe};
 use nyvox_core::types::StableErrorCode;
 

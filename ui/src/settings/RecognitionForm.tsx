@@ -4,7 +4,8 @@ import type { ConnectionTestResult, UiSettings } from "../lib/types";
 
 // Editable OpenAI-compatible recognition setup. Used in both the onboarding
 // wizard and the Recognition settings section. The API key is written to the
-// Keychain by the backend; it is never prefilled or read back into JS.
+// platform credential store by the backend; it is never prefilled or read back
+// into JS.
 export function RecognitionForm(props: {
   settings: UiSettings;
   credentialPresent: boolean;
@@ -104,7 +105,9 @@ export function RecognitionForm(props: {
           autoComplete="off"
         />
       </label>
-      <p className="form-hint">API key 會存進 macOS Keychain，不會離開本機，也不會顯示回畫面。</p>
+      <p className="form-hint">
+        API key 會存進 {settings.credential_store_label}，不會離開本機，也不會顯示回畫面。
+      </p>
 
       <div className="form-actions">
         <button className="primary" onClick={save} disabled={busy}>

@@ -2084,6 +2084,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyvox-platform-windows"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "nyvox-core",
+ "windows",
+]
+
+[[package]]
 name = "nyvox-tauri"
 version = "0.1.0"
 dependencies = [
@@ -2091,6 +2100,7 @@ dependencies = [
  "nyvox-core",
  "nyvox-engine-openai",
  "nyvox-platform-macos",
+ "nyvox-platform-windows",
  "serde",
  "tauri",
  "tauri-build",

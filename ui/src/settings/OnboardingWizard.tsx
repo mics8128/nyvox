@@ -91,7 +91,7 @@ export function OnboardingWizard(props: {
           {step.id === "disclosure" && (
             <DisclosureStep
               host={settings.endpoint_host}
-              retention={settings.raw_audio_retention}
+              credentialStoreLabel={settings.credential_store_label}
               acknowledged={acknowledged}
               onToggle={setAcknowledged}
             />
@@ -109,6 +109,7 @@ export function OnboardingWizard(props: {
           {step.id === "permissions" && (
             <PermissionsStep
               diagnostics={diagnostics}
+              platform={settings.platform}
               onReloadDiagnostics={onReloadDiagnostics}
             />
           )}
@@ -145,7 +146,7 @@ export function OnboardingWizard(props: {
 
 function DisclosureStep(props: {
   host: string;
-  retention: string;
+  credentialStoreLabel: string;
   acknowledged: boolean;
   onToggle: (v: boolean) => void;
 }) {
@@ -154,7 +155,7 @@ function DisclosureStep(props: {
       <h1>隱私與資料流向</h1>
       <p>
         Nyvox 會將音訊傳送至 <strong>{props.host || "（尚未設定）"}</strong> 進行辨識。
-        API key 安全儲存於本機 Keychain，音訊在辨識完成後即丟棄，且診斷資訊不會包含任何敏感內容。
+        API key 安全儲存於 {props.credentialStoreLabel}，音訊在辨識完成後即丟棄，且診斷資訊不會包含任何敏感內容。
       </p>
       <label className="check">
         <input
@@ -185,9 +186,10 @@ function RecognitionStep(props: {
 
 function PermissionsStep(props: {
   diagnostics: Loadable<UiDiagnostics>;
+  platform: string;
   onReloadDiagnostics: () => void;
 }) {
-  const { diagnostics, onReloadDiagnostics } = props;
+  const { diagnostics, platform, onReloadDiagnostics } = props;
   const [needsRelaunch, setNeedsRelaunch] = useState(false);
   const [lastGood, setLastGood] = useState<UiDiagnostics | null>(null);
 
@@ -205,12 +207,14 @@ function PermissionsStep(props: {
     if (!hasData || allReady) return;
     const id = setInterval(() => {
       onReloadDiagnostics();
-      accessibilityNeedsRelaunch()
-        .then(setNeedsRelaunch)
-        .catch(() => {});
+      if (platform === "macos") {
+        accessibilityNeedsRelaunch()
+          .then(setNeedsRelaunch)
+          .catch(() => {});
+      }
     }, 1200);
     return () => clearInterval(id);
-  }, [hasData, allReady, onReloadDiagnostics]);
+  }, [hasData, allReady, platform, onReloadDiagnostics]);
 
   if (!d) {
     return (
@@ -229,13 +233,13 @@ function PermissionsStep(props: {
       why: "用於錄製您的語音音訊。",
     },
     {
-      label: "輔助功能 (Accessibility)",
+      label: d.accessibility_label,
       kind: "accessibility",
       ready: d.accessibility_ready,
       why: "用於將辨識後的文字輸入至目前的應用程式。",
     },
     {
-      label: "輸入監控 (Input Monitoring)",
+      label: d.input_monitoring_label,
       kind: "input-monitoring",
       ready: d.input_monitoring_ready,
       why: "用於偵測全域快捷鍵以啟動錄音。",
@@ -246,7 +250,7 @@ function PermissionsStep(props: {
     <div className="step">
       <h1>授權必要權限</h1>
       <p>
-        請啟用以下權限。點擊「開啟設定」後，在系統設定中開啟 <strong>Nyvox</strong> 的開關即可。
+        請啟用以下權限。點擊「開啟設定」後，在系統設定中允許 <strong>Nyvox</strong> 即可。
       </p>
       <div className="perm-list">
         {rows.map((r) => (
