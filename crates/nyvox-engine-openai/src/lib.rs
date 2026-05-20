@@ -1842,7 +1842,7 @@ impl UploadAudioEncoder for WavPcm16UploadEncoder {
         let normalized = peak_normalized(&audio.pcm_i16);
         let samples: &[i16] = normalized.as_deref().unwrap_or(&audio.pcm_i16);
 
-        let data_bytes = samples.len() * std::mem::size_of::<i16>();
+        let data_bytes = std::mem::size_of_val(samples);
         let riff_size = 36usize
             .checked_add(data_bytes)
             .ok_or(StableErrorCode::EncoderFailure)?;

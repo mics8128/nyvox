@@ -361,10 +361,20 @@ mod platform {
 
     #[cfg(test)]
     mod tests {
+        use std::sync::{Mutex, MutexGuard, OnceLock};
+
         use super::*;
+
+        fn clipboard_test_lock() -> MutexGuard<'static, ()> {
+            static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+            LOCK.get_or_init(|| Mutex::new(()))
+                .lock()
+                .expect("clipboard diagnostics test lock")
+        }
 
         #[test]
         fn clipboard_diagnostics_record_save_restore_success_and_reset() {
+            let _lock = clipboard_test_lock();
             reset_clipboard_diagnostics();
 
             record_clipboard_snapshot_saved();
@@ -385,6 +395,7 @@ mod platform {
 
         #[test]
         fn clipboard_diagnostics_record_restore_after_paste_failure() {
+            let _lock = clipboard_test_lock();
             reset_clipboard_diagnostics();
 
             record_clipboard_snapshot_saved();
@@ -397,6 +408,7 @@ mod platform {
 
         #[test]
         fn non_pasteboard_path_leaves_clipboard_diagnostics_untouched() {
+            let _lock = clipboard_test_lock();
             reset_clipboard_diagnostics();
 
             assert_eq!(

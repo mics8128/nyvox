@@ -382,19 +382,10 @@ impl CaptureChannel {
 #[derive(Default)]
 struct HotkeyStatus(Mutex<HotkeyStatusState>);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct HotkeyStatusState {
     failure: Option<String>,
     diagnostics: hotkey::HotkeyDiagnostics,
-}
-
-impl Default for HotkeyStatusState {
-    fn default() -> Self {
-        Self {
-            failure: None,
-            diagnostics: hotkey::HotkeyDiagnostics::default(),
-        }
-    }
 }
 
 impl HotkeyStatus {

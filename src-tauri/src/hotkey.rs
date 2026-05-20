@@ -200,7 +200,7 @@ fn is_supported_media_key(token: &str) -> bool {
 }
 
 fn contains_token(tokens: &[&str], expected: &str) -> bool {
-    tokens.iter().any(|token| *token == expected)
+    tokens.contains(&expected)
 }
 
 fn contains_any(tokens: &[&str], expected: &[&str]) -> bool {
