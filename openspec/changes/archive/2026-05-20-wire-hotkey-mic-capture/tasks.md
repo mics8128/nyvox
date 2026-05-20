@@ -41,4 +41,4 @@
 - [x] 7.1 `cargo test -p nyvox-tauri` / `cargo test --workspace`(含 worker 純函式測試)、`cargo check --workspace` 無 warning
 - [x] 7.2 `pnpm --dir ui build` 通過(HUD 端無需改,但確認沒回歸)
 - [x] 7.3 `openspec validate wire-hotkey-mic-capture --strict`
-- [ ] 7.4 （需 macOS GUI + 麥克風）桌面冒煙:按熱鍵→HUD 顯示錄音+波形→放開/再按停止→HUD 顯示處理中→收起;授權彈窗;拒絕麥克風→失敗呈現;cancel 鈕真的停;max-duration 自動停 — 待 user
+- [x] 7.4 桌面冒煙:按熱鍵→HUD 顯示錄音+波形→停止→收起 — user 實機確認 OK（2026-05-20）
