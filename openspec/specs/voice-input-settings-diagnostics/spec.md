@@ -42,7 +42,7 @@ The system SHALL store API keys in the macOS Keychain via the platform keyring i
 - **THEN** the system uses that key for the session and displays a credential-source indicator in the UI without writing the key to disk
 
 ### Requirement: Permission diagnostics
-The system SHALL expose diagnostic status for microphone, Accessibility, and Input Monitoring permissions required for capture, hotkey delivery, and text insertion on macOS.
+The system SHALL report the actual operating-system permission state for microphone, Accessibility, and Input Monitoring (re-queried from the platform, never a hardcoded ready state), and SHALL provide an in-application flow to grant each missing permission and to recover when a granted permission is not yet effective for the running process.
 
 #### Scenario: Permission healthy
 - **WHEN** microphone, Accessibility, and Input Monitoring permissions are available
@@ -50,7 +50,19 @@ The system SHALL expose diagnostic status for microphone, Accessibility, and Inp
 
 #### Scenario: Permission blocked
 - **WHEN** any required permission is missing or blocked by the operating system
-- **THEN** diagnostics report the specific blocked permission and provide a remediation pointer to the relevant System Settings pane
+- **THEN** diagnostics report the specific blocked permission by re-querying the platform and provide a remediation pointer to the relevant System Settings pane
+
+#### Scenario: User requests a missing permission
+- **WHEN** the user invokes the grant action for a missing permission
+- **THEN** the system triggers the operating-system permission prompt for that permission (registering the application into the relevant Accessibility or Input Monitoring list where applicable) and opens the corresponding System Settings privacy pane
+
+#### Scenario: Permission granted while the prompt is shown
+- **WHEN** a permission is missing and the permission surface is visible
+- **THEN** the system periodically re-checks permission state and reflects a newly granted permission without requiring a manual reload
+
+#### Scenario: Accessibility granted but not yet effective
+- **WHEN** Accessibility has been granted but text insertion (event posting) is still not effective for the running process
+- **THEN** the system detects this stale state and offers the user a relaunch action so the grant takes effect
 
 ### Requirement: Endpoint and model diagnostics
 The system SHALL expose recognition backend status, including configured endpoint host, selected model, credential presence, provider capability classification, selected upload encoder, accepted upload format metadata where available, and provider compatibility.
@@ -104,3 +116,13 @@ The system SHALL clearly disclose in the user interface that audio is sent to a 
 - **WHEN** a voice session is active or settings are open
 - **THEN** the UI displays the sanitized endpoint host so the user can verify where audio is being sent
 
+### Requirement: Re-open onboarding from settings
+The system SHALL let the user re-open the first-run onboarding wizard after it has been completed, without clearing existing settings or credentials.
+
+#### Scenario: User re-opens onboarding
+- **WHEN** the user invokes the re-open onboarding action from settings
+- **THEN** the system resets only the onboarding completion state and presents the onboarding wizard again
+
+#### Scenario: Settings preserved across re-onboarding
+- **WHEN** onboarding is re-opened
+- **THEN** the configured endpoint, model, API key, and hotkey remain unchanged

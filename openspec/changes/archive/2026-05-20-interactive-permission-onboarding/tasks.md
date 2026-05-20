@@ -32,4 +32,4 @@
 - [x] 6.1 `cargo check --workspace` 無 warning、`cargo test --workspace` 全綠
 - [x] 6.2 `pnpm --dir ui build` 通過
 - [x] 6.3 `openspec validate interactive-permission-onboarding --strict`
-- [ ] 6.4 桌面冒煙(需 macOS GUI):缺無障礙 → onboarding 顯示紅 → 按「開啟設定」跳系統 prompt + 面板 → 打開開關 → UI 自動轉綠 / 必要時重啟;General「重新執行設定精靈」可重開且設定保留 — 待 user
+- [x] 6.4 桌面冒煙(需 macOS GUI):缺無障礙 → onboarding 顯示紅 → 按「開啟設定」跳系統 prompt + 面板 → 打開開關 → UI 自動轉綠 / 必要時重啟;General「重新執行設定精靈」可重開且設定保留 — user verified OK
