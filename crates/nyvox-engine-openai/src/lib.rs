@@ -950,7 +950,25 @@ impl OpenAiRealtimeSession {
         timeout: Duration,
         timeout_is_empty: bool,
     ) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
+        if timeout_is_empty && timeout.is_zero() {
+            set_socket_nonblocking(&mut self.socket, true)?;
+            let result = self.read_one_event_from_socket(true);
+            let restore_result = set_socket_nonblocking(&mut self.socket, false);
+            return match (result, restore_result) {
+                (Ok(event), Ok(())) => Ok(event),
+                (Err(code), _) => Err(code),
+                (Ok(_), Err(code)) => Err(code),
+            };
+        }
+
         configure_socket_read_timeout(&mut self.socket, timeout);
+        self.read_one_event_from_socket(timeout_is_empty)
+    }
+
+    fn read_one_event_from_socket(
+        &mut self,
+        timeout_is_empty: bool,
+    ) -> Result<Option<RealtimeTranscriptEvent>, StableErrorCode> {
         loop {
             let message = match self.socket.read() {
                 Ok(message) => message,
@@ -976,6 +994,22 @@ impl OpenAiRealtimeSession {
                 return Ok(Some(event));
             }
         }
+    }
+}
+
+fn set_socket_nonblocking(
+    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    nonblocking: bool,
+) -> Result<(), StableErrorCode> {
+    match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => stream
+            .set_nonblocking(nonblocking)
+            .map_err(|_| StableErrorCode::NetworkUnreachable),
+        MaybeTlsStream::Rustls(stream) => stream
+            .sock
+            .set_nonblocking(nonblocking)
+            .map_err(|_| StableErrorCode::NetworkUnreachable),
+        _ => Ok(()),
     }
 }
 

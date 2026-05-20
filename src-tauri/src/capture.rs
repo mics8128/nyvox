@@ -407,7 +407,7 @@ fn run_realtime_recognition(
                     return;
                 }
                 loop {
-                    match session.poll_event(Duration::from_millis(1)) {
+                    match session.poll_event(Duration::ZERO) {
                         Ok(Some(event)) => match handle_realtime_event(
                             &app,
                             &settings,
