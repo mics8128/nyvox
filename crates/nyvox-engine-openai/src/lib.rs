@@ -1806,11 +1806,43 @@ fn map_tungstenite_error(error: tungstenite::Error) -> StableErrorCode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WavPcm16UploadEncoder;
 
+/// Peak-normalization target for the uploaded file (~-3 dBFS), the gain ceiling
+/// (so a quiet take is lifted without blowing up background noise), and the floor
+/// below which a segment is treated as silence and left untouched.
+const UPLOAD_TARGET_PEAK: f32 = 0.71 * i16::MAX as f32;
+const UPLOAD_MAX_GAIN: f32 = 8.0;
+const UPLOAD_SILENCE_PEAK: u16 = 64;
+
+/// Lift a quiet segment toward [`UPLOAD_TARGET_PEAK`] before upload so low input
+/// volume still transcribes well. Peak-based with a gain ceiling, so it never
+/// clips and never amplifies a silent/near-silent buffer. Returns `None` when no
+/// change is needed (already loud enough, or essentially silent).
+fn peak_normalized(pcm: &[i16]) -> Option<Vec<i16>> {
+    let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    if peak < UPLOAD_SILENCE_PEAK || peak as f32 >= UPLOAD_TARGET_PEAK {
+        return None;
+    }
+    let gain = (UPLOAD_TARGET_PEAK / peak as f32).min(UPLOAD_MAX_GAIN);
+    if gain <= 1.0 {
+        return None;
+    }
+    rec_log!("upload gain x{gain:.2} (peak {peak} -> ~{UPLOAD_TARGET_PEAK:.0})");
+    Some(
+        pcm.iter()
+            .map(|&s| (s as f32 * gain).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16)
+            .collect(),
+    )
+}
+
 impl UploadAudioEncoder for WavPcm16UploadEncoder {
     fn encode(&self, audio: &AudioSegment) -> Result<EncodedUploadPayload, StableErrorCode> {
         validate_canonical_audio(audio)?;
 
-        let data_bytes = audio.pcm_i16.len() * std::mem::size_of::<i16>();
+        // Auto-lift low-volume takes before writing the file that gets uploaded.
+        let normalized = peak_normalized(&audio.pcm_i16);
+        let samples: &[i16] = normalized.as_deref().unwrap_or(&audio.pcm_i16);
+
+        let data_bytes = samples.len() * std::mem::size_of::<i16>();
         let riff_size = 36usize
             .checked_add(data_bytes)
             .ok_or(StableErrorCode::EncoderFailure)?;
@@ -1835,7 +1867,7 @@ impl UploadAudioEncoder for WavPcm16UploadEncoder {
         bytes.extend_from_slice(&16u16.to_le_bytes());
         bytes.extend_from_slice(b"data");
         bytes.extend_from_slice(&data_size.to_le_bytes());
-        for sample in &audio.pcm_i16 {
+        for sample in samples {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
 
@@ -2734,6 +2766,22 @@ mod tests {
         assert_eq!(encoded.metadata.extension, "wav");
         assert_eq!(encoded.metadata.encoded_size_bytes, 32_044);
         assert_eq!(encoded.metadata.duration, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn peak_normalize_lifts_quiet_caps_gain_and_leaves_loud_or_silent() {
+        // Quiet but real speech is lifted to ~target without clipping (gain ~4.6x).
+        let quiet = peak_normalized(&[5000, -5000, 2500]).expect("quiet should be lifted");
+        assert_eq!(quiet.len(), 3);
+        let lifted_peak = quiet.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        assert!(lifted_peak <= i16::MAX as u16);
+        assert!((lifted_peak as f32 - UPLOAD_TARGET_PEAK).abs() <= 2.0);
+        // Very quiet input is gain-capped (not lifted all the way to target).
+        let very_quiet = peak_normalized(&[100, -100]).expect("should still lift, capped");
+        assert_eq!(very_quiet[0], (100.0 * UPLOAD_MAX_GAIN) as i16);
+        // Already-loud and near-silent buffers are left untouched.
+        assert!(peak_normalized(&[i16::MAX, i16::MIN]).is_none());
+        assert!(peak_normalized(&[0, 10, -20]).is_none());
     }
 
     #[test]

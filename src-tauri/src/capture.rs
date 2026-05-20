@@ -1167,6 +1167,21 @@ impl Worker {
     fn begin_recording(&mut self) {
         // A new session invalidates any recognition still running from a prior one.
         self.recognition_gen.fetch_add(1, Ordering::SeqCst);
+
+        // Start the microphone warming up FIRST. CoreAudio input-unit startup is
+        // the dominant onset latency, so the settings load + session setup below
+        // run *while* the device warms up instead of delaying it. Frames captured
+        // during warmup queue on `frame_tx` and are drained (into the buffer made
+        // ready before this returns) by the worker loop after this call.
+        let stream = match open_input_stream(self.frame_tx.clone(), Arc::clone(&self.ingress_diagnostics))
+        {
+            Ok(stream) => stream,
+            Err(code) => {
+                self.dispatch_failure(code);
+                return;
+            }
+        };
+
         let settings = load_settings(&self.app);
         self.mode = settings.activation_mode;
         self.endpoint_host = sanitize_endpoint_host(&settings.endpoint_base_url);
@@ -1207,22 +1222,14 @@ impl Worker {
             None
         };
 
-        match open_input_stream(self.frame_tx.clone(), Arc::clone(&self.ingress_diagnostics)) {
-            Ok(stream) => {
-                self.stream = Some(stream);
-                let _ = VoiceCaptureSession::start(&mut self.session);
-                self.recording = true;
-                self.tail_finalizing = false;
-                self.last_level = Instant::now();
-                let mut payload = self.payload("state-transition", "recording");
-                payload.endpoint_host = Some(self.endpoint_host.clone());
-                self.dispatch(payload);
-            }
-            Err(code) => {
-                let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
-                self.dispatch_failure(code);
-            }
-        }
+        self.stream = Some(stream);
+        let _ = VoiceCaptureSession::start(&mut self.session);
+        self.recording = true;
+        self.tail_finalizing = false;
+        self.last_level = Instant::now();
+        let mut payload = self.payload("state-transition", "recording");
+        payload.endpoint_host = Some(self.endpoint_host.clone());
+        self.dispatch(payload);
     }
 
     fn begin_final_tail(&mut self) {
