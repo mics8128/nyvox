@@ -15,9 +15,9 @@ The system SHALL select the recognition path for a session from the persisted en
 - **WHEN** the profile proves both batch+SSE and realtime and the user has expressed no preference
 - **THEN** the system defaults to the batch+SSE path
 
-#### Scenario: Unknown or stale profile
+#### Scenario: Unknown or stale profile uses the robust batch path
 - **WHEN** a session starts and no fresh profile exists for the current endpoint and model
-- **THEN** the system re-resolves capability (catalog lookup or behavioral probe) before driving the session, falling back to the batch path if realtime cannot be proven
+- **THEN** the system uses the robust batch path for that session rather than forcing the fragile realtime path, and capability is re-resolved on the next connect rather than inline at session start
 
 ### Requirement: Realtime transport failure falls back to batch recognition
 The system SHALL recover from a realtime recognition transport failure by recognizing the already-buffered audio over the batch path whenever a batch path is available and the failure is recoverable. When the primary model has no batch path, the system SHALL use the configured batch-fallback model for recovery; when no batch fallback is available at all, the system SHALL report a stable terminal failure that preserves any final/partial text rather than failing silently. The system SHALL produce exactly one terminal recognition outcome per session.
@@ -45,3 +45,20 @@ The system SHALL recover from a realtime recognition transport failure by recogn
 #### Scenario: Batch fallback also fails
 - **WHEN** the batch fallback recognition itself fails after a recoverable realtime failure
 - **THEN** the system reports a stable terminal failure and preserves the last partial transcript when one is available
+
+#### Scenario: Commit-to-final wait is bounded
+- **WHEN** the realtime input buffer has been committed at finalization and no terminal transcript arrives within the commit-to-final deadline
+- **THEN** the system stops waiting and recovers over the batch path (or the configured fallback model) instead of blocking on the long per-read socket timeout
+
+#### Scenario: Completion before commit acknowledgement still finalizes
+- **WHEN** during finalization the provider emits a completed transcript for the current segment before, or instead of, a buffer-committed acknowledgement
+- **THEN** the system treats that completed transcript as the final result rather than waiting indefinitely for a commit acknowledgement that may not arrive
+
+## ADDED Requirements
+
+### Requirement: Capture onset latency is minimized
+The system SHALL begin microphone capture before performing per-session setup work (settings load, session/buffer construction, recognition-path selection) so device-startup latency overlaps that work and less audio is lost at the start of an utterance.
+
+#### Scenario: Setup overlaps device warmup
+- **WHEN** a capture session starts
+- **THEN** the microphone stream is opened first and frames captured during device warmup are retained for the session rather than dropped while per-session setup runs

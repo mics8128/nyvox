@@ -57,3 +57,16 @@ The system SHALL define a realtime transcription engine contract that supports o
 #### Scenario: Realtime event ordering across segments
 - **WHEN** realtime delta and completed events arrive from the provider across one or more segments
 - **THEN** the engine associates each event with its segment, drops stale or out-of-order events without retracting a newer transcript, and emits per-segment completed transcripts for the caller to accumulate into the session result
+
+## ADDED Requirements
+
+### Requirement: Low-volume uploads are level-normalized
+The system SHALL peak-normalize the uploaded audio file toward a target level when the captured take is quiet, applying a bounded gain so it neither clips nor amplifies an essentially silent buffer, so that low input volume still transcribes well over the batch path.
+
+#### Scenario: Quiet take is lifted before upload
+- **WHEN** a captured segment's peak is below the upload target level and above the silence floor
+- **THEN** the encoded upload audio is amplified toward the target by a capped gain without clipping
+
+#### Scenario: Loud or silent take is left unchanged
+- **WHEN** a captured segment is already at or above the target level, or is essentially silent
+- **THEN** the upload audio is left unchanged

@@ -26,11 +26,22 @@ Configuring recognition today is an API-integrator chore: the user must hand-typ
 - `streaming-voice-input-performance`: the recognition path is selected from the persisted profile **and** the user's path preference, the realtime session shape is applied from the profile, and realtime-only models without a batch path are prevented from silently falling back.
 - `voice-input-settings-shell`: recognition setup becomes a reactive flow (paste key → auto-validate + discover models), a catalog-backed model dropdown, a plain-language connection result, a path-preference control, and a lightweight custom-endpoint toggle.
 - `voice-input-settings-diagnostics`: the persisted settings/diagnostics set gains the selected model from the catalog, the path preference, the batch-fallback model, and the persisted realtime session shape; diagnostics reflect the real profile.
+- `voice-capture-session`: the silence short-circuit decides on the loudest analysis window rather than the whole-segment mean, so quiet/sparse speech is not dropped as "no speech".
+
+### Post-implementation hardening
+These were folded into the change so the runtime path the redesign chose actually works end-to-end:
+- **Stale/unknown profile uses the robust batch path** instead of forcing the fragile realtime path (re-resolved on next connect).
+- **Bounded commit-to-final wait** that defers to batch on timeout, and finalize that accepts a completion arriving before the commit acknowledgement (server-VAD ordering), so realtime finalize cannot hang.
+- **Setup switches to the recommended discovered model** when the saved model is not in the account's `/v1/models`, so no profile is persisted for an unusable model.
+- **Low-volume uploads are peak-normalized** toward a target with a capped gain.
+- **Capture onset latency is reduced** by opening the mic before per-session setup so device warmup overlaps it.
 
 ## Impact
 
 - `crates/nyvox-engine-openai/src/lib.rs` — model catalog data; `probe_capabilities`/`probe_realtime` rewritten to require incremental streaming and to report the working session shape and batch availability; realtime session config parameterized by shape.
 - `crates/nyvox-core/src/settings/mod.rs` — endpoint profile model (paths + `realtime_shape` + `has_batch_fallback` + measured-against config), `fallback_model`, path preference; drop `backend` and the partial-transcript user toggle from the surfaced set; seed the Traditional-Chinese prompt default.
+- `crates/nyvox-core/src/vad.rs` — silence decision uses the loudest analysis window's RMS (not the whole-segment mean), threshold relaxed for quiet mics.
+- `crates/nyvox-engine-openai/src/lib.rs` — peak-normalize the WAV upload toward a target with a capped gain; `NYVOX_LOG`-gated SSE failure logging.
 - `src-tauri/src/lib.rs` — `GET /v1/models` discovery command; reactive validate/connect command persisting the profile; `UiSettings`/`UiDiagnostics` carry catalog models, path preference, fallback model, realtime shape.
 - `src-tauri/src/capture.rs` — path selected from profile + preference; realtime session opened with the profile's session shape; realtime-only models gated from batch fallback.
 - `ui/src/settings/**`, `ui/src/lib/**` — provider/custom toggle, catalog model dropdown from `/v1/models`, reactive connection status, path-preference and fallback-model controls; onboarding runs the reactive cascade.

@@ -47,3 +47,13 @@
 - [x] 6.2 `pnpm --dir ui build` type-checks; manual onboarding happy path (paste key → dropdown → plain result) works against OpenAI
 - [x] 6.3 `openspec validate redesign-model-endpoint-selection --strict` passes
 - [x] 6.4 Update `crates/nyvox-engine-openai/examples/capability_dev_probe.rs` to report the new profile shape (paths + realtime shape + fallback)
+
+## 7. Post-implementation hardening (make the chosen path work end-to-end)
+
+- [x] 7.1 Stale/unknown profile uses the robust batch path instead of forcing realtime (re-resolve on next connect)
+- [x] 7.2 Bound the commit-to-final realtime wait and defer to batch on timeout; finalize when a completion arrives before the commit acknowledgement (server-VAD ordering)
+- [x] 7.3 Setup switches to the recommended discovered model when the saved model is absent from the account's `/v1/models`
+- [x] 7.4 Peak-normalize low-volume uploads toward a target with a capped gain; add `NYVOX_LOG`-gated SSE failure logging; fix the stale StreamingFailed message
+- [x] 7.5 Reduce capture onset latency by opening the mic before per-session setup
+- [x] 7.6 VAD silence decision uses the loudest analysis window (not whole-segment mean) so quiet/sparse speech is not dropped
+- [x] 7.7 Rename the Recognition section to Provider; align UI copy (English labels / Chinese hints); OpenAI dropdown filtered to catalog; custom endpoints use manual model entry

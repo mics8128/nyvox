@@ -38,6 +38,10 @@ For the default OpenAI endpoint, the system SHALL present the model as a dropdow
 - **WHEN** a model id is selected or typed
 - **THEN** its capability is resolved from the catalog when the id is known, otherwise by behavioral probe
 
+#### Scenario: Saved model not available switches to the recommended one
+- **WHEN** setup discovers the account's models for the default OpenAI endpoint and the currently saved model is not among them
+- **THEN** the system selects the recommended discovered model before resolving, so a profile is never persisted (and reported as connected) for a model the account cannot actually use
+
 ### Requirement: Two-layer capability resolution
 The system SHALL resolve an endpoint/model's capability by identity first and behavior second: a model id matching the catalog resolves from the catalog with no network probe, including when reached through a custom OpenAI-compatible proxy because behavior follows the model id and not the host; only an unknown model id triggers the behavioral probe.
 
