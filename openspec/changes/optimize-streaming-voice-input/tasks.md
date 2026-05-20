@@ -75,4 +75,4 @@
 - [x] 8.2 Run UI typecheck/test coverage for diagnostics and HUD state rendering
 - [x] 8.3 Run OpenSpec validation for `optimize-streaming-voice-input`
 - [x] 8.4 Run the opt-in live streaming smoke test against the user's saved configuration and confirm it observes real realtime streaming behavior
-- [ ] 8.5 Manually verify one end-to-end dictation path: hotkey release, 1.2-second tail, recording-time partials, final post-processing, insertion/copy result, latency diagnostics, and no audio callback backpressure
+- [x] 8.5 Manually verify one end-to-end dictation path: hotkey release, 1.2-second tail, recording-time partials, final post-processing, insertion/copy result, latency diagnostics, and no audio callback backpressure
