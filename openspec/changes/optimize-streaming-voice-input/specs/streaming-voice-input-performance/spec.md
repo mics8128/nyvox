@@ -1,0 +1,121 @@
+## ADDED Requirements
+
+### Requirement: Optimized voice input uses verified realtime streaming
+The system SHALL treat the optimized voice input flow as realtime-streaming-required and SHALL use a verified streaming-capable OpenAI-compatible configuration before reporting the optimized flow as ready.
+
+#### Scenario: Streaming configuration verified
+- **WHEN** the saved endpoint, model, language, and credential pass the streaming capability check
+- **THEN** the optimized flow is marked ready and production dictation opens a realtime transcription stream at recording start for that configuration
+
+#### Scenario: Only multipart SSE verified
+- **WHEN** the saved configuration supports multipart transcription with SSE but has not passed realtime audio append and commit verification
+- **THEN** the optimized flow remains not ready and diagnostics classify the provider as `batch+sse` rather than `realtime`
+
+#### Scenario: Streaming configuration not verified
+- **WHEN** the saved configuration is missing, the credential is unavailable, or the provider cannot prove streaming behavior
+- **THEN** the optimized flow is not marked ready and diagnostics report a stable blocked or downgraded status instead of claiming streaming readiness
+
+#### Scenario: Recording starts
+- **WHEN** an optimized voice input session enters recording
+- **THEN** the system opens the realtime recognition stream and begins appending microphone audio frames while capture continues
+
+#### Scenario: Stop signal with tail
+- **WHEN** the user releases push-to-talk, toggles recording off, or otherwise normal-finalizes the session
+- **THEN** the system continues appending the required 1.2-second tail audio, commits the realtime input buffer, and waits for the final completed transcript
+
+#### Scenario: Batch response to streaming request
+- **WHEN** a provider accepts a recognition request with streaming requested but returns a plain batch JSON response instead of streaming events
+- **THEN** the system treats the optimized streaming check as failed and records a provider compatibility warning without presenting the request as a streaming success
+
+### Requirement: Final tail duration is fixed but configurable in architecture
+The system SHALL use a fixed 1.2-second final capture tail in the MVP while keeping the duration represented through a single named runtime configuration seam for future user configurability.
+
+#### Scenario: MVP tail duration applied
+- **WHEN** an optimized session receives a normal stop or finalization signal
+- **THEN** the runtime uses the fixed 1.2-second final tail from the named runtime configuration seam
+
+#### Scenario: Future settings support added
+- **WHEN** a later change exposes final tail duration as a user-editable setting
+- **THEN** it can validate and persist that duration through the existing runtime seam without changing the capture lifecycle, realtime commit flow, or diagnostics stage names
+
+### Requirement: End-to-end latency diagnostics
+The system SHALL record privacy-preserving stage timing metrics for optimized voice input sessions without storing raw audio, API keys, target application text, or transcript bodies.
+
+#### Scenario: Optimized session succeeds
+- **WHEN** a streaming voice input session completes and text is inserted or copied
+- **THEN** diagnostics include realtime connection latency, first-audio-append latency, first-delta latency, tail-capture duration, commit-to-final latency, post-processing latency, insertion latency, and total stop-signal-to-output latency
+
+#### Scenario: Optimized session fails
+- **WHEN** a streaming voice input session fails before output
+- **THEN** diagnostics include the last completed stage, stable error code, elapsed stage timings available so far, and no transcript body or raw audio
+
+### Requirement: Smoothness latency budgets
+The system SHALL define measurable latency budgets for the optimized realtime voice input path and SHALL report budget misses in diagnostics.
+
+#### Scenario: Healthy realtime session
+- **WHEN** the optimized realtime path runs on a healthy machine and network
+- **THEN** the system targets audio callback enqueue p95 under 1 ms, first-audio-append queued within 50 ms of capture, realtime-ready within 300 ms when warm or 1200 ms cold, first visible partial within 700 ms after speech reaches the provider, commit-to-final within 800 ms after the required tail, and insertion/HUD success dispatch within 150 ms after final post-processing
+
+#### Scenario: Latency budget missed
+- **WHEN** any smoothness budget is exceeded
+- **THEN** diagnostics record the missed stage and duration without raw audio, transcript text, API key, clipboard payload, or target application text
+
+### Requirement: Non-blocking audio fan-out
+The system SHALL keep microphone capture independent from realtime network, provider parsing, and UI rendering work.
+
+#### Scenario: Audio frame captured
+- **WHEN** a microphone frame arrives during an optimized session
+- **THEN** the audio callback performs only bounded local work and does not wait for provider I/O, HUD rendering, insertion, or diagnostics persistence
+
+#### Scenario: Realtime sender backpressure
+- **WHEN** the realtime sender cannot append frames within the configured queue and latency budget
+- **THEN** the system records a backpressure diagnostic, preserves the local captured buffer for explicit recovery or fallback, and fails or downgrades the optimized session with a stable status instead of blocking microphone capture
+
+#### Scenario: Streaming resampler used
+- **WHEN** microphone input sample rate or channel count differs from the realtime provider input format
+- **THEN** the system converts device audio directly to the realtime provider format with a stateful streaming resampler and records privacy-safe resampling cost metrics
+
+### Requirement: Partial transcript rendering is coalesced
+The system SHALL render realtime partial transcript updates at a bounded cadence so the HUD feels stable while still showing live progress.
+
+#### Scenario: Provider emits frequent deltas
+- **WHEN** the provider emits transcript deltas faster than the HUD update budget
+- **THEN** the runtime coalesces deltas and renders the latest stable partial text at no more than the configured maximum cadence
+
+#### Scenario: Final transcript arrives
+- **WHEN** the completed transcript event arrives
+- **THEN** the final text replaces any partial text and is treated as authoritative for post-processing and insertion
+
+### Requirement: Optional realtime warm path
+The system SHALL support a bounded warm path for verified realtime configurations to reduce first-utterance latency without sending audio before the user starts recording.
+
+#### Scenario: Configuration verified
+- **WHEN** the saved configuration has passed realtime verification and warming is enabled
+- **THEN** the system may pre-warm or keep alive realtime connection resources for a bounded idle window without appending microphone audio
+
+#### Scenario: Warm path expires or settings change
+- **WHEN** the idle window expires, settings or credential changes, the app suspends, network fails, or the user disables warming
+- **THEN** the system closes warmed realtime resources and records only privacy-safe status metadata
+
+#### Scenario: Cold connection during short utterance
+- **WHEN** recording begins before the realtime connection is ready
+- **THEN** the system stores early audio in a bounded local buffer and appends it in order once the realtime session becomes ready
+
+### Requirement: Opt-in live streaming smoke test
+The system SHALL provide an explicit live smoke test that uses the already saved Nyvox recognition settings and stored API key to validate real API streaming behavior.
+
+#### Scenario: User runs saved-configuration streaming smoke test
+- **WHEN** the user explicitly starts the streaming smoke test from diagnostics or a documented developer command
+- **THEN** the system loads the persisted endpoint, model, language profile, realtime model mapping, and platform-stored API key used by production recognition, opens the realtime streaming path, appends a short in-memory probe in multiple chunks, commits it, and reports whether a committed item plus matching transcript events and final result were observed
+
+#### Scenario: Saved credential missing
+- **WHEN** the streaming smoke test is started but no API key is available in the platform credential store
+- **THEN** the test fails with a credential-missing result and does not prompt for or log a plaintext API key
+
+#### Scenario: Default test suite runs
+- **WHEN** unit tests, UI tests, CI checks, or local default validation commands are run without the explicit live-smoke flag or command
+- **THEN** the system MUST NOT send audio to a real recognition API or consume user quota
+
+#### Scenario: Live smoke test completes
+- **WHEN** the live streaming smoke test completes or fails
+- **THEN** the result records provider classification, realtime endpoint host, transcript model, realtime model mapping, event counts, committed-item matching status, first-delta/final timing, usage duration when provided, stable status, and sanitized endpoint host without persisting raw audio, API keys, or transcript text
