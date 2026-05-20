@@ -77,6 +77,7 @@ pub enum CaptureCommand {
     /// terminal HUD failure has been emitted.
     RealtimeFailed {
         code: StableErrorCode,
+        preserved_text: String,
     },
 }
 
@@ -183,12 +184,26 @@ fn fail_or_defer(
     recognition_gen: &Arc<AtomicU64>,
     gen: u64,
 ) {
+    fail_or_defer_with_text(app, control_tx, code, "", recognition_gen, gen);
+}
+
+fn fail_or_defer_with_text(
+    app: &AppHandle,
+    control_tx: &Sender<CaptureCommand>,
+    code: StableErrorCode,
+    preserved_text: &str,
+    recognition_gen: &Arc<AtomicU64>,
+    gen: u64,
+) {
     match decide_realtime_failure(code, gen, recognition_gen.load(Ordering::SeqCst)) {
         RealtimeFailureAction::Drop => {}
         RealtimeFailureAction::Defer(code) => {
-            let _ = control_tx.send(CaptureCommand::RealtimeFailed { code });
+            let _ = control_tx.send(CaptureCommand::RealtimeFailed {
+                code,
+                preserved_text: preserved_text.to_owned(),
+            });
         }
-        RealtimeFailureAction::Fail(code) => emit_failure(app, code, ""),
+        RealtimeFailureAction::Fail(code) => emit_failure(app, code, preserved_text),
     }
 }
 
@@ -221,8 +236,9 @@ fn spawn_recognition(
     segment: AudioSegment,
     gen: u64,
     recognition_gen: Arc<AtomicU64>,
+    preserved_text: String,
 ) {
-    std::thread::spawn(move || run_recognition(app, segment, gen, recognition_gen));
+    std::thread::spawn(move || run_recognition(app, segment, gen, recognition_gen, preserved_text));
 }
 
 fn run_recognition(
@@ -230,19 +246,20 @@ fn run_recognition(
     segment: AudioSegment,
     gen: u64,
     recognition_gen: Arc<AtomicU64>,
+    preserved_text: String,
 ) {
     let valid = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == gen;
 
     let settings = load_settings(&app);
     if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
         if valid(&recognition_gen) {
-            emit_failure(&app, StableErrorCode::ConfigurationMissing, "");
+            emit_failure(&app, StableErrorCode::ConfigurationMissing, &preserved_text);
         }
         return;
     }
     let Some(credential) = current_credential(&app) else {
         if valid(&recognition_gen) {
-            emit_failure(&app, StableErrorCode::CredentialMissing, "");
+            emit_failure(&app, StableErrorCode::CredentialMissing, &preserved_text);
         }
         return;
     };
@@ -251,7 +268,7 @@ fn run_recognition(
         Ok(engine) => engine,
         Err(code) => {
             if valid(&recognition_gen) {
-                emit_failure(&app, code, "");
+                emit_failure(&app, code, &preserved_text);
             }
             return;
         }
@@ -263,7 +280,7 @@ fn run_recognition(
         partial_transcripts: settings.partial_transcripts,
     };
 
-    let mut last_partial = String::new();
+    let mut last_partial = preserved_text;
     let streamed = {
         let app_cb = app.clone();
         let rg_cb = recognition_gen.clone();
@@ -373,7 +390,7 @@ fn run_realtime_recognition(
         }
     };
     let mut resampler: Option<StreamingLinearResampler> = None;
-    let mut committed_item: Option<String> = None;
+    let mut transcript_state = RealtimeTranscriptState::default();
     let mut partials = PartialTranscriptCoalescer::new(PARTIAL_CADENCE);
 
     while let Ok(command) = rx.recv() {
@@ -409,7 +426,14 @@ fn run_realtime_recognition(
                     capture_time,
                 }) {
                     let _ = session.close();
-                    fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+                    fail_or_defer_with_text(
+                        &app,
+                        &control_tx,
+                        code,
+                        &transcript_state.preserved_text(),
+                        &recognition_gen,
+                        gen,
+                    );
                     return;
                 }
                 loop {
@@ -418,7 +442,7 @@ fn run_realtime_recognition(
                             &app,
                             &settings,
                             event,
-                            &mut committed_item,
+                            &mut transcript_state,
                             &mut partials,
                             &recognition_gen,
                             gen,
@@ -430,23 +454,45 @@ fn run_realtime_recognition(
                             }
                             RealtimeEventOutcome::Failed(code) => {
                                 let _ = session.close();
-                                fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+                                fail_or_defer_with_text(
+                                    &app,
+                                    &control_tx,
+                                    code,
+                                    &transcript_state.preserved_text(),
+                                    &recognition_gen,
+                                    gen,
+                                );
                                 return;
                             }
                         },
                         Ok(None) => break,
                         Err(code) => {
                             let _ = session.close();
-                            fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+                            fail_or_defer_with_text(
+                                &app,
+                                &control_tx,
+                                code,
+                                &transcript_state.preserved_text(),
+                                &recognition_gen,
+                                gen,
+                            );
                             return;
                         }
                     }
                 }
             }
             RealtimeCaptureCommand::Commit => {
+                transcript_state.begin_finalizing();
                 if let Err(code) = session.commit() {
                     let _ = session.close();
-                    fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+                    fail_or_defer_with_text(
+                        &app,
+                        &control_tx,
+                        code,
+                        &transcript_state.preserved_text(),
+                        &recognition_gen,
+                        gen,
+                    );
                     return;
                 }
                 loop {
@@ -455,7 +501,7 @@ fn run_realtime_recognition(
                             &app,
                             &settings,
                             event,
-                            &mut committed_item,
+                            &mut transcript_state,
                             &mut partials,
                             &recognition_gen,
                             gen,
@@ -467,16 +513,24 @@ fn run_realtime_recognition(
                             }
                             RealtimeEventOutcome::Failed(code) => {
                                 let _ = session.close();
-                                fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+                                fail_or_defer_with_text(
+                                    &app,
+                                    &control_tx,
+                                    code,
+                                    &transcript_state.preserved_text(),
+                                    &recognition_gen,
+                                    gen,
+                                );
                                 return;
                             }
                         },
                         Ok(None) => {
                             let _ = session.close();
-                            fail_or_defer(
+                            fail_or_defer_with_text(
                                 &app,
                                 &control_tx,
                                 StableErrorCode::RealtimeProtocolError,
+                                &transcript_state.preserved_text(),
                                 &recognition_gen,
                                 gen,
                             );
@@ -484,7 +538,14 @@ fn run_realtime_recognition(
                         }
                         Err(code) => {
                             let _ = session.close();
-                            fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+                            fail_or_defer_with_text(
+                                &app,
+                                &control_tx,
+                                code,
+                                &transcript_state.preserved_text(),
+                                &recognition_gen,
+                                gen,
+                            );
                             return;
                         }
                     }
@@ -508,45 +569,161 @@ enum RealtimeEventOutcome {
     Failed(StableErrorCode),
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RealtimeTranscriptState {
+    current_item: Option<String>,
+    final_commit_item: Option<String>,
+    accumulated: String,
+    current_segment: String,
+    finalizing: bool,
+    finalized: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RealtimeTranscriptUpdate {
+    Continue,
+    Preview(String),
+    Final(String),
+    Failed(StableErrorCode),
+}
+
+impl RealtimeTranscriptState {
+    fn begin_finalizing(&mut self) {
+        self.finalizing = true;
+    }
+
+    fn preserved_text(&self) -> String {
+        join_transcript_segments(&self.accumulated, &self.current_segment)
+    }
+
+    fn apply(&mut self, event: RealtimeTranscriptEvent) -> RealtimeTranscriptUpdate {
+        match event {
+            RealtimeTranscriptEvent::Ready { .. } => RealtimeTranscriptUpdate::Continue,
+            RealtimeTranscriptEvent::Committed { item_id } => {
+                self.establish_item(item_id.clone());
+                if self.finalizing && self.final_commit_item.is_none() {
+                    self.final_commit_item = Some(item_id);
+                }
+                RealtimeTranscriptUpdate::Continue
+            }
+            RealtimeTranscriptEvent::Delta { item_id, text, .. } => {
+                if !self.accept_item(item_id) {
+                    return RealtimeTranscriptUpdate::Continue;
+                }
+                self.current_segment.push_str(&text);
+                RealtimeTranscriptUpdate::Preview(self.preserved_text())
+            }
+            RealtimeTranscriptEvent::Completed {
+                item_id,
+                transcript,
+            } => {
+                if !self.accept_item(item_id.clone()) {
+                    return RealtimeTranscriptUpdate::Continue;
+                }
+                let completed = if transcript.trim().is_empty() {
+                    self.current_segment.clone()
+                } else {
+                    transcript
+                };
+                self.accumulated = join_transcript_segments(&self.accumulated, &completed);
+                self.current_segment.clear();
+                self.current_item = None;
+
+                let matches_final_commit = match (&self.final_commit_item, item_id.as_deref()) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    (None, None) => self.finalizing,
+                    _ => false,
+                };
+                if self.finalizing && matches_final_commit {
+                    self.finalized = true;
+                    RealtimeTranscriptUpdate::Final(self.accumulated.clone())
+                } else if self.accumulated.is_empty() {
+                    RealtimeTranscriptUpdate::Continue
+                } else {
+                    RealtimeTranscriptUpdate::Preview(self.accumulated.clone())
+                }
+            }
+            RealtimeTranscriptEvent::Closed => {
+                RealtimeTranscriptUpdate::Failed(StableErrorCode::RealtimeProtocolError)
+            }
+        }
+    }
+
+    fn establish_item(&mut self, item_id: String) {
+        if self.current_item.is_none() {
+            self.current_item = Some(item_id);
+        }
+    }
+
+    fn accept_item(&mut self, item_id: Option<String>) -> bool {
+        match (item_id, self.current_item.as_deref()) {
+            (Some(item_id), Some(current)) if item_id != current => false,
+            (Some(item_id), None) => {
+                self.current_item = Some(item_id);
+                true
+            }
+            _ => true,
+        }
+    }
+}
+
+fn join_transcript_segments(left: &str, right: &str) -> String {
+    let left = left.trim();
+    let right = right.trim();
+    if left.is_empty() {
+        return right.to_owned();
+    }
+    if right.is_empty() {
+        return left.to_owned();
+    }
+    let left_last = left.chars().next_back().unwrap_or_default();
+    let right_first = right.chars().next().unwrap_or_default();
+    if is_cjk(left_last) || is_cjk(right_first) {
+        format!("{left}{right}")
+    } else {
+        format!("{left} {right}")
+    }
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x3040..=0x30FF
+            | 0xAC00..=0xD7AF
+    )
+}
+
 fn handle_realtime_event(
     app: &AppHandle,
     settings: &nyvox_core::settings::VoiceInputSettings,
     event: RealtimeTranscriptEvent,
-    committed_item: &mut Option<String>,
+    transcript_state: &mut RealtimeTranscriptState,
     partials: &mut PartialTranscriptCoalescer,
     recognition_gen: &Arc<AtomicU64>,
     gen: u64,
 ) -> RealtimeEventOutcome {
-    match event {
-        RealtimeTranscriptEvent::Ready { .. } => RealtimeEventOutcome::Continue,
-        RealtimeTranscriptEvent::Committed { item_id } => {
-            *committed_item = Some(item_id);
-            RealtimeEventOutcome::Continue
-        }
-        RealtimeTranscriptEvent::Delta { item_id, text, .. } => {
-            if settings.partial_transcripts && (item_id.is_none() || item_id == *committed_item) {
+    match transcript_state.apply(event) {
+        RealtimeTranscriptUpdate::Continue => RealtimeEventOutcome::Continue,
+        RealtimeTranscriptUpdate::Preview(text) => {
+            if settings.partial_transcripts {
                 partials.push(app, text);
             }
             RealtimeEventOutcome::Continue
         }
-        RealtimeTranscriptEvent::Completed {
-            item_id,
-            transcript,
-        } => {
+        RealtimeTranscriptUpdate::Final(text) => {
             partials.flush(app);
-            if item_id.is_some() && item_id != *committed_item {
-                RealtimeEventOutcome::Failed(StableErrorCode::RealtimeProtocolError)
-            } else if recognition_gen.load(Ordering::SeqCst) == gen {
-                handle_final_text(app, settings, &transcript, recognition_gen, gen);
+            if recognition_gen.load(Ordering::SeqCst) == gen {
+                handle_final_text(app, settings, &text, recognition_gen, gen);
                 RealtimeEventOutcome::Finished
             } else {
                 // Session superseded/cancelled; stop without a terminal write.
                 RealtimeEventOutcome::Failed(StableErrorCode::RealtimeProtocolError)
             }
         }
-        RealtimeTranscriptEvent::Closed => {
-            RealtimeEventOutcome::Failed(StableErrorCode::RealtimeProtocolError)
-        }
+        RealtimeTranscriptUpdate::Failed(code) => RealtimeEventOutcome::Failed(code),
     }
 }
 
@@ -766,6 +943,7 @@ struct Worker {
     recognition_gen: Arc<AtomicU64>,
     realtime_tx: Option<SyncSender<RealtimeCaptureCommand>>,
     realtime_degraded: Option<StableErrorCode>,
+    realtime_preserved_text: String,
     /// True once finalization has been handed off to the realtime worker and we
     /// are awaiting its final transcript. If the realtime worker then reports a
     /// recoverable failure, the batch fallback runs against the still-buffered
@@ -803,6 +981,7 @@ impl Worker {
             recognition_gen: Arc::new(AtomicU64::new(0)),
             realtime_tx: None,
             realtime_degraded: None,
+            realtime_preserved_text: String::new(),
             awaiting_realtime_final: false,
             ingress_diagnostics,
             callback_enqueue_samples: VecDeque::with_capacity(128),
@@ -817,7 +996,10 @@ impl Worker {
             CaptureCommand::Released => self.on_released(),
             CaptureCommand::Cancel => self.on_cancel(),
             CaptureCommand::TailElapsed { session_id } => self.on_tail_elapsed(session_id),
-            CaptureCommand::RealtimeFailed { code } => self.on_realtime_failed(code),
+            CaptureCommand::RealtimeFailed {
+                code,
+                preserved_text,
+            } => self.on_realtime_failed(code, preserved_text),
         }
     }
 
@@ -847,6 +1029,7 @@ impl Worker {
         self.recording = false;
         self.tail_finalizing = false;
         self.stream = None;
+        self.realtime_preserved_text.clear();
         let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
         let _ = self.session.cancel();
         self.dispatch(self.payload("state-transition", "cancelled"));
@@ -858,8 +1041,11 @@ impl Worker {
     /// had already handed off finalization we run the batch fallback now against
     /// the still-buffered audio. A superseded/cancelled session (not recording and
     /// not awaiting a final) is ignored.
-    fn on_realtime_failed(&mut self, code: StableErrorCode) {
+    fn on_realtime_failed(&mut self, code: StableErrorCode, preserved_text: String) {
         self.realtime_tx = None;
+        if !preserved_text.trim().is_empty() {
+            self.realtime_preserved_text = preserved_text;
+        }
         if self.realtime_degraded.is_none() {
             self.realtime_degraded = Some(code);
         }
@@ -916,10 +1102,8 @@ impl Worker {
             self.dispatch(payload);
         }
 
-        if self.buffer.has_reached_max_recording() {
-            if !self.tail_finalizing {
-                self.begin_final_tail();
-            }
+        if self.buffer.has_reached_max_recording() && !self.tail_finalizing {
+            self.begin_final_tail();
         }
     }
 
@@ -934,6 +1118,7 @@ impl Worker {
         self.session.set_activation_mode(self.mode);
         self.buffer = BoundedAudioBuffer::new(to_capture_limits(&settings.capture_limits));
         self.realtime_degraded = None;
+        self.realtime_preserved_text.clear();
         self.awaiting_realtime_final = false;
         self.callback_enqueue_samples.clear();
         self.callback_enqueue_p95 = None;
@@ -1044,9 +1229,11 @@ impl Worker {
     /// Snapshot the full buffered recording as an `AudioSegment`.
     fn current_segment(&mut self) -> AudioSegment {
         let total = self.buffer.total_recorded_duration();
-        let segment =
-            self.buffer
-                .segment_with_context(SegmentId(self.next_segment_id), Duration::ZERO, total);
+        let segment = self.buffer.segment_with_context(
+            SegmentId(self.next_segment_id),
+            Duration::ZERO,
+            total,
+        );
         self.next_segment_id += 1;
         segment
     }
@@ -1065,6 +1252,7 @@ impl Worker {
             segment,
             gen,
             Arc::clone(&self.recognition_gen),
+            self.realtime_preserved_text.clone(),
         );
     }
 
@@ -1288,20 +1476,123 @@ mod tests {
 
     #[test]
     fn realtime_queue_capacity_is_bounded_for_cold_start() {
-        assert!(REALTIME_QUEUE_CAPACITY > 0);
-        assert!(REALTIME_QUEUE_CAPACITY <= 128);
+        let capacity = REALTIME_QUEUE_CAPACITY;
+        assert!(capacity > 0);
+        assert!(capacity <= 128);
     }
 
     #[test]
     fn capture_frame_queue_capacity_is_bounded() {
-        assert!(CAPTURE_FRAME_QUEUE_CAPACITY > 0);
-        assert!(CAPTURE_FRAME_QUEUE_CAPACITY <= 256);
+        let capacity = CAPTURE_FRAME_QUEUE_CAPACITY;
+        assert!(capacity > 0);
+        assert!(capacity <= 256);
     }
 
     #[test]
     fn partial_cadence_is_bounded_for_hud_smoothness() {
         assert!(PARTIAL_CADENCE >= Duration::from_millis(80));
         assert!(PARTIAL_CADENCE <= Duration::from_millis(120));
+    }
+
+    #[test]
+    fn realtime_state_accepts_segment_item_from_first_delta() {
+        let mut state = RealtimeTranscriptState::default();
+
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Delta {
+                item_id: Some("item_1".to_owned()),
+                text: "hello".to_owned(),
+                sequence: 1,
+            }),
+            RealtimeTranscriptUpdate::Preview("hello".to_owned())
+        );
+        assert_eq!(state.current_item.as_deref(), Some("item_1"));
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Delta {
+                item_id: Some("other".to_owned()),
+                text: " ignored".to_owned(),
+                sequence: 2,
+            }),
+            RealtimeTranscriptUpdate::Continue
+        );
+        assert_eq!(state.current_segment, "hello");
+    }
+
+    #[test]
+    fn realtime_state_accumulates_segments_with_cjk_aware_join() {
+        let mut state = RealtimeTranscriptState::default();
+
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Committed {
+                item_id: "item_1".to_owned(),
+            }),
+            RealtimeTranscriptUpdate::Continue
+        );
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Completed {
+                item_id: Some("item_1".to_owned()),
+                transcript: "你好".to_owned(),
+            }),
+            RealtimeTranscriptUpdate::Preview("你好".to_owned())
+        );
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Delta {
+                item_id: Some("item_2".to_owned()),
+                text: "world".to_owned(),
+                sequence: 2,
+            }),
+            RealtimeTranscriptUpdate::Preview("你好world".to_owned())
+        );
+        assert_eq!(join_transcript_segments("hello", "world"), "hello world");
+    }
+
+    #[test]
+    fn realtime_state_finalizes_once_on_release_commit_completion() {
+        let mut state = RealtimeTranscriptState::default();
+
+        let _ = state.apply(RealtimeTranscriptEvent::Completed {
+            item_id: None,
+            transcript: "first".to_owned(),
+        });
+        state.begin_finalizing();
+        let _ = state.apply(RealtimeTranscriptEvent::Committed {
+            item_id: "final".to_owned(),
+        });
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Completed {
+                item_id: Some("old".to_owned()),
+                transcript: "stale".to_owned(),
+            }),
+            RealtimeTranscriptUpdate::Continue
+        );
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Completed {
+                item_id: Some("final".to_owned()),
+                transcript: "done".to_owned(),
+            }),
+            RealtimeTranscriptUpdate::Final("first done".to_owned())
+        );
+        assert!(state.finalized);
+    }
+
+    #[test]
+    fn realtime_state_preserves_accumulated_text_for_failures() {
+        let mut state = RealtimeTranscriptState::default();
+        let _ = state.apply(RealtimeTranscriptEvent::Completed {
+            item_id: None,
+            transcript: "already done".to_owned(),
+        });
+        let _ = state.apply(RealtimeTranscriptEvent::Delta {
+            item_id: Some("item_2".to_owned()),
+            text: "now".to_owned(),
+            sequence: 1,
+        });
+
+        assert_eq!(state.preserved_text(), "already done now");
+        assert_eq!(
+            state.apply(RealtimeTranscriptEvent::Closed),
+            RealtimeTranscriptUpdate::Failed(StableErrorCode::RealtimeProtocolError)
+        );
     }
 
     #[test]

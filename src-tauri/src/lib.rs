@@ -53,6 +53,7 @@ struct UiSettings {
     endpoint_base_url: String,
     endpoint_host: String,
     model: String,
+    realtime_model: String,
     platform: &'static str,
     credential_store_label: &'static str,
     language_profile: &'static str,
@@ -352,7 +353,7 @@ fn realtime_warm_signature(settings: &VoiceInputSettings, credential: &ApiKeyCre
     format!(
         "{}\n{}\n{:?}\n{:?}",
         settings.endpoint_base_url.trim(),
-        settings.model.trim(),
+        settings.capability_model_key(),
         settings.language,
         credential.source
     )
@@ -526,6 +527,7 @@ fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
         provider_capability: settings.fresh_capability().as_str(),
         prompt: settings.prompt.clone(),
         endpoint_base_url: settings.endpoint_base_url,
+        realtime_model: settings.realtime_model,
         model: settings.model,
         platform: platform::platform_label(),
         credential_store_label: platform::credential_store_label(),
@@ -621,7 +623,7 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         .realtime_url()
         .map(|url| nyvox_core::diagnostics::sanitize_endpoint_host(&url))
         .unwrap_or_default(),
-        realtime_model: settings.model.clone(),
+        realtime_model: settings.resolved_realtime_model(),
         selected_upload_encoder: "wav-pcm16",
         privacy_safe: snapshot.assert_privacy_safe().is_ok(),
         platform: platform::platform_label(),
@@ -703,6 +705,26 @@ fn save_recognition_settings(
     settings.endpoint_base_url = endpoint.to_owned();
     settings.model = model.to_owned();
     clear_realtime_warm(&app);
+    settings.detected_capability = DetectedCapability::Unknown;
+    settings.capability_endpoint = String::new();
+    settings.capability_model = String::new();
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+#[tauri::command]
+fn save_realtime_model(app: AppHandle, realtime_model: String) -> Result<UiSettings, String> {
+    let trimmed = realtime_model.trim();
+    if trimmed.contains(char::is_whitespace) {
+        return Err("Realtime model 不可包含空白字元".to_owned());
+    }
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.realtime_model = trimmed.to_owned();
+    clear_realtime_warm(&app);
+    settings.detected_capability = DetectedCapability::Unknown;
+    settings.capability_endpoint = String::new();
+    settings.capability_model = String::new();
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
 }
@@ -779,7 +801,7 @@ pub(crate) fn build_engine_config(
         base_url: settings.endpoint_base_url.clone(),
         api_key: Some(credential.value.clone()),
         model: settings.model.clone(),
-        realtime_model: Some(settings.model.clone()),
+        realtime_model: Some(settings.realtime_model.clone()),
         language: settings.language,
         ..OpenAiCompatibleConfig::default()
     }
@@ -799,7 +821,7 @@ async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
     };
 
     let measured_endpoint = settings.endpoint_base_url.clone();
-    let measured_model = settings.model.clone();
+    let measured_model = settings.capability_model_key();
     let settings_for_probe = settings.clone();
     let probe = tauri::async_runtime::spawn_blocking(move || {
         let config = build_engine_config(&settings_for_probe, &credential);
@@ -1059,7 +1081,7 @@ fn realtime_test_failure(
         endpoint_host,
         realtime_endpoint_host,
         model: settings.model.clone(),
-        realtime_model: settings.model.clone(),
+        realtime_model: settings.resolved_realtime_model(),
         event_counts: RealtimeSmokeEventCounts::default(),
         item_correlation: false,
         first_delta_ms: None,
@@ -1355,6 +1377,7 @@ pub fn run() {
             accessibility_needs_relaunch,
             restart_app,
             save_recognition_settings,
+            save_realtime_model,
             save_activation_mode,
             save_recognition_prompt,
             set_developer_mode,
@@ -1372,7 +1395,7 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             if window_event_should_clear_realtime_warm(event) {
-                clear_realtime_warm(&window.app_handle());
+                clear_realtime_warm(window.app_handle());
             }
             // Closing the settings window hides it instead of quitting; the
             // background listener and HUD stay alive. Quit is the app menu's job.

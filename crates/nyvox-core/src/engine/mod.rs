@@ -114,6 +114,8 @@ pub struct RealtimeSessionDiagnostics {
     pub commit_to_committed: Option<Duration>,
     pub committed_to_final: Option<Duration>,
     pub appended_frames: u64,
+    pub committed_segments: u64,
+    pub completed_segments: u64,
     pub dropped_or_late_frames: u64,
     pub append_queue_depth_max: usize,
     pub item_id_matched: bool,

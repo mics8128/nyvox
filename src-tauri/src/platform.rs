@@ -32,12 +32,12 @@ pub fn check_readiness() -> ReadinessReport {
     #[cfg(target_os = "macos")]
     {
         use nyvox_core::session::SessionReadinessProbe;
-        return nyvox_platform_macos::MacosReadinessProbe.check_readiness();
+        nyvox_platform_macos::MacosReadinessProbe.check_readiness()
     }
     #[cfg(target_os = "windows")]
     {
         use nyvox_core::session::SessionReadinessProbe;
-        return nyvox_platform_windows::WindowsReadinessProbe.check_readiness();
+        nyvox_platform_windows::WindowsReadinessProbe.check_readiness()
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -85,7 +85,7 @@ pub fn request_permission(kind: &str) {
 pub fn privacy_pane_url(kind: &str) -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     {
-        return match kind {
+        match kind {
             "accessibility" => Some(
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
             ),
@@ -96,17 +96,17 @@ pub fn privacy_pane_url(kind: &str) -> Option<&'static str> {
                 Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
             }
             _ => None,
-        };
+        }
     }
 
     #[cfg(target_os = "windows")]
     {
-        return match kind {
+        match kind {
             "microphone" => Some("ms-settings:privacy-microphone"),
             "accessibility" => Some("ms-settings:easeofaccess-keyboard"),
             "input-monitoring" => Some("ms-settings:privacy"),
             _ => None,
-        };
+        }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -131,12 +131,12 @@ pub fn retry_insertion(text: String) -> InsertionResult {
     #[cfg(target_os = "macos")]
     {
         let adapter = PlatformInsertionAdapter;
-        return adapter.pasteboard_fallback_user_initiated(text);
+        adapter.pasteboard_fallback_user_initiated(text)
     }
     #[cfg(target_os = "windows")]
     {
         let adapter = PlatformInsertionAdapter;
-        return adapter.clipboard_fallback_user_initiated(text);
+        adapter.clipboard_fallback_user_initiated(text)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

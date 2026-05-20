@@ -17,6 +17,8 @@ pub struct VoiceInputSettings {
     pub language: LanguagePreference,
     pub endpoint_base_url: String,
     pub model: String,
+    /// Optional realtime transcription model. Empty means mirror `model`.
+    pub realtime_model: String,
     pub backend: RecognitionBackendSelection,
     pub partial_transcripts: bool,
     pub output_mode: OutputMode,
@@ -41,12 +43,25 @@ impl VoiceInputSettings {
     /// value if it was measured against them, otherwise `Unknown` (stale).
     pub fn fresh_capability(&self) -> DetectedCapability {
         if self.capability_endpoint == self.endpoint_base_url
-            && self.capability_model == self.model
+            && self.capability_model == self.capability_model_key()
         {
             self.detected_capability
         } else {
             DetectedCapability::Unknown
         }
+    }
+
+    pub fn resolved_realtime_model(&self) -> String {
+        let realtime_model = self.realtime_model.trim();
+        if realtime_model.is_empty() {
+            self.model.clone()
+        } else {
+            realtime_model.to_owned()
+        }
+    }
+
+    pub fn capability_model_key(&self) -> String {
+        format!("{}|{}", self.model, self.resolved_realtime_model())
     }
 }
 
@@ -130,6 +145,7 @@ impl Default for VoiceInputSettings {
             language: LanguagePreference::MixedTraditionalChineseEnglish,
             endpoint_base_url: DEFAULT_ENDPOINT_BASE_URL.to_owned(),
             model: DEFAULT_MODEL.to_owned(),
+            realtime_model: String::new(),
             backend: RecognitionBackendSelection::OpenAiCompatible,
             partial_transcripts: true,
             output_mode: OutputMode::AutoInsert,
@@ -232,6 +248,7 @@ struct SettingsFile {
     language: String,
     endpoint_base_url: String,
     model: String,
+    realtime_model: String,
     backend: String,
     partial_transcripts: bool,
     output_mode: String,
@@ -257,6 +274,7 @@ impl SettingsFile {
             language: parse_language(&self.language),
             endpoint_base_url: self.endpoint_base_url,
             model: self.model,
+            realtime_model: self.realtime_model,
             backend: parse_backend(&self.backend),
             partial_transcripts: self.partial_transcripts,
             output_mode: parse_output_mode(&self.output_mode),
@@ -286,6 +304,7 @@ impl SettingsFile {
                 "  \"language\": \"{}\",\n",
                 "  \"endpoint_base_url\": \"{}\",\n",
                 "  \"model\": \"{}\",\n",
+                "  \"realtime_model\": \"{}\",\n",
                 "  \"backend\": \"{}\",\n",
                 "  \"partial_transcripts\": {},\n",
                 "  \"output_mode\": \"{}\",\n",
@@ -308,6 +327,7 @@ impl SettingsFile {
             escape_json(&self.language),
             escape_json(&self.endpoint_base_url),
             escape_json(&self.model),
+            escape_json(&self.realtime_model),
             escape_json(&self.backend),
             self.partial_transcripts,
             escape_json(&self.output_mode),
@@ -333,6 +353,7 @@ impl SettingsFile {
             language: json_string(input, "language")?,
             endpoint_base_url: json_string(input, "endpoint_base_url")?,
             model: json_string(input, "model")?,
+            realtime_model: json_string(input, "realtime_model").unwrap_or_default(),
             backend: json_string(input, "backend")?,
             partial_transcripts: json_bool(input, "partial_transcripts")?,
             output_mode: json_string(input, "output_mode")?,
@@ -372,6 +393,7 @@ impl From<&VoiceInputSettings> for SettingsFile {
             .to_owned(),
             endpoint_base_url: settings.endpoint_base_url.clone(),
             model: settings.model.clone(),
+            realtime_model: settings.realtime_model.clone(),
             backend: match settings.backend {
                 RecognitionBackendSelection::OpenAiCompatible => "openai-compatible",
                 RecognitionBackendSelection::LocalFuture => "local-future",
@@ -553,6 +575,8 @@ mod tests {
         assert_eq!(settings.activation_mode, ActivationMode::PushToTalk);
         assert_eq!(settings.endpoint_base_url, DEFAULT_ENDPOINT_BASE_URL);
         assert_eq!(settings.model, DEFAULT_MODEL);
+        assert_eq!(settings.realtime_model, "");
+        assert_eq!(settings.resolved_realtime_model(), DEFAULT_MODEL);
         assert!(settings.partial_transcripts);
         assert_eq!(settings.output_mode, OutputMode::AutoInsert);
     }
@@ -564,6 +588,7 @@ mod tests {
         let store = PersistentSettingsStore::new(&temp);
         let settings = VoiceInputSettings {
             activation_mode: ActivationMode::Toggle,
+            realtime_model: "gpt-realtime-whisper".to_owned(),
             onboarding_complete: true,
             onboarding_dismissed: true,
             remote_disclosure_acknowledged: true,
@@ -581,6 +606,7 @@ mod tests {
         assert!(loaded.onboarding_dismissed);
         assert!(loaded.remote_disclosure_acknowledged);
         assert_eq!(loaded.output_mode, OutputMode::ClipboardOnly);
+        assert_eq!(loaded.realtime_model, "gpt-realtime-whisper");
 
         let _ = fs::remove_file(temp);
     }
@@ -638,7 +664,7 @@ mod tests {
             ..VoiceInputSettings::default()
         };
         settings.capability_endpoint = settings.endpoint_base_url.clone();
-        settings.capability_model = settings.model.clone();
+        settings.capability_model = settings.capability_model_key();
         // Measured against the current endpoint/model → fresh.
         assert_eq!(settings.fresh_capability(), DetectedCapability::Realtime);
         // Changing the model invalidates the persisted verdict.
@@ -648,15 +674,16 @@ mod tests {
 
     #[test]
     fn new_fields_persist_and_reload() {
-        let temp = std::env::temp_dir()
-            .join(format!("nyvox-settings-caps-{}.json", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("nyvox-settings-caps-{}.json", std::process::id()));
         let store = PersistentSettingsStore::new(&temp);
         let settings = VoiceInputSettings {
             prompt: "繁體中文".to_owned(),
+            realtime_model: "gpt-realtime-whisper".to_owned(),
             developer_mode: true,
             detected_capability: DetectedCapability::Realtime,
             capability_endpoint: "https://api.openai.com/v1".to_owned(),
-            capability_model: "gpt-4o-mini-transcribe".to_owned(),
+            capability_model: "gpt-4o-mini-transcribe|gpt-realtime-whisper".to_owned(),
             ..VoiceInputSettings::default()
         };
 
@@ -664,12 +691,42 @@ mod tests {
         let loaded = store.load().unwrap().settings;
 
         assert_eq!(loaded.prompt, "繁體中文");
+        assert_eq!(loaded.realtime_model, "gpt-realtime-whisper");
         assert!(loaded.developer_mode);
         assert_eq!(loaded.detected_capability, DetectedCapability::Realtime);
         assert_eq!(loaded.capability_endpoint, "https://api.openai.com/v1");
-        assert_eq!(loaded.capability_model, "gpt-4o-mini-transcribe");
+        assert_eq!(
+            loaded.capability_model,
+            "gpt-4o-mini-transcribe|gpt-realtime-whisper"
+        );
 
         let _ = fs::remove_file(temp);
+    }
+
+    #[test]
+    fn older_settings_without_realtime_model_load_empty_default() {
+        let json = r#"{
+  "activation_mode": "push-to-talk",
+  "hotkey": "CmdOrCtrl+Shift+Space",
+  "language": "mixed-zh-en",
+  "endpoint_base_url": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini-transcribe",
+  "backend": "openai-compatible",
+  "partial_transcripts": true,
+  "output_mode": "auto-insert",
+  "onboarding_complete": true,
+  "onboarding_dismissed": false,
+  "remote_disclosure_acknowledged": true,
+  "min_recording_ms": 300,
+  "max_recording_ms": 60000,
+  "pre_roll_ms": 200,
+  "post_roll_ms": 300
+}"#;
+
+        let loaded = SettingsFile::from_json(json).unwrap().into_settings();
+
+        assert_eq!(loaded.realtime_model, "");
+        assert_eq!(loaded.resolved_realtime_model(), "gpt-4o-mini-transcribe");
     }
 
     #[test]

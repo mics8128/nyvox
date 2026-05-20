@@ -99,6 +99,7 @@ impl OpenAiCompatibleConfig {
     pub fn realtime_model(&self, options: &RecognitionOptions) -> Result<String, StableErrorCode> {
         self.realtime_model
             .as_ref()
+            .filter(|model| !model.trim().is_empty())
             .or(options.model.as_ref())
             .unwrap_or(&self.model)
             .trim()
@@ -1141,12 +1142,26 @@ fn realtime_session_update_json(options: &RealtimeRecognitionOptions) -> String 
                         "language": language_preference_code(options.language_preference),
                         "prompt": options.prompt.clone().unwrap_or_default()
                     },
-                    "turn_detection": null
+                    "turn_detection": realtime_turn_detection_json(&options.realtime_model)
                 }
             }
         }
     })
     .to_string()
+}
+
+fn realtime_turn_detection_json(model: &str) -> serde_json::Value {
+    let model = model.trim().to_ascii_lowercase();
+    if model.contains("gpt-realtime-whisper") || model.contains("realtime-whisper") {
+        serde_json::Value::Null
+    } else {
+        json!({
+            "type": "server_vad",
+            "silence_duration_ms": 500,
+            "prefix_padding_ms": 300,
+            "threshold": 0.5
+        })
+    }
 }
 
 fn parse_realtime_event(
@@ -1195,6 +1210,7 @@ fn parse_realtime_event_value(
                 .ok_or(StableErrorCode::RealtimeProtocolError)?
                 .to_owned();
             *committed_item = Some(item_id.clone());
+            diagnostics.committed_segments += 1;
             if let Some(committed_at) = committed_at {
                 diagnostics.commit_to_committed = Some(committed_at.elapsed());
             }
@@ -1234,6 +1250,7 @@ fn parse_realtime_event_value(
             if item_id.is_some() && item_id == *committed_item {
                 diagnostics.item_id_matched = true;
             }
+            diagnostics.completed_segments += 1;
             if let Some(committed_at) = committed_at {
                 diagnostics.committed_to_final = Some(committed_at.elapsed());
             }
@@ -1878,6 +1895,46 @@ mod tests {
     }
 
     #[test]
+    fn empty_realtime_model_falls_back_to_batch_model() {
+        let config = OpenAiCompatibleConfig {
+            model: "gpt-4o-mini-transcribe".to_owned(),
+            realtime_model: Some(String::new()),
+            ..OpenAiCompatibleConfig::default()
+        };
+
+        assert_eq!(
+            config.realtime_model(&options()).unwrap(),
+            "gpt-4o-mini-transcribe"
+        );
+    }
+
+    #[test]
+    fn realtime_session_update_selects_turn_detection_by_model() {
+        let recognition_options = streaming_options();
+        let transcribe_options = RealtimeRecognitionOptions::from_recognition_options(
+            &recognition_options,
+            "gpt-4o-mini-transcribe",
+            "gpt-4o-mini-transcribe",
+        );
+        let transcribe: serde_json::Value =
+            serde_json::from_str(&realtime_session_update_json(&transcribe_options)).unwrap();
+        let turn_detection = &transcribe["session"]["audio"]["input"]["turn_detection"];
+        assert_eq!(turn_detection["type"], "server_vad");
+        assert_eq!(turn_detection["silence_duration_ms"], 500);
+        assert_eq!(turn_detection["prefix_padding_ms"], 300);
+        assert_eq!(turn_detection["threshold"], 0.5);
+
+        let whisper_options = RealtimeRecognitionOptions::from_recognition_options(
+            &recognition_options,
+            "gpt-4o-mini-transcribe",
+            "gpt-realtime-whisper",
+        );
+        let whisper: serde_json::Value =
+            serde_json::from_str(&realtime_session_update_json(&whisper_options)).unwrap();
+        assert!(whisper["session"]["audio"]["input"]["turn_detection"].is_null());
+    }
+
+    #[test]
     fn realtime_request_uses_ga_shape_without_beta_header() {
         let config = OpenAiCompatibleConfig {
             api_key: Some("test-key".to_owned()),
@@ -2008,6 +2065,56 @@ mod tests {
             }) if transcript == "wrong"
         ));
         assert!(!diagnostics.item_id_matched);
+    }
+
+    #[test]
+    fn realtime_parser_tracks_multiple_committed_completed_segments() {
+        let opened_at = Instant::now();
+        let committed_at = Some(Instant::now());
+        let mut committed_item = None;
+        let mut diagnostics = RealtimeSessionDiagnostics::default();
+        let mut sequence = 1;
+
+        for item_id in ["item_1", "item_2"] {
+            let committed = parse_realtime_event_value(
+                &json!({
+                    "type": "input_audio_buffer.committed",
+                    "item_id": item_id
+                }),
+                &mut committed_item,
+                &mut diagnostics,
+                opened_at,
+                committed_at,
+                &mut sequence,
+            )
+            .expect("committed event");
+            assert!(matches!(
+                committed,
+                Some(RealtimeTranscriptEvent::Committed { item_id: parsed }) if parsed == item_id
+            ));
+
+            let completed = parse_realtime_event_value(
+                &json!({
+                    "type": "conversation.item.input_audio_transcription.completed",
+                    "item_id": item_id,
+                    "transcript": item_id
+                }),
+                &mut committed_item,
+                &mut diagnostics,
+                opened_at,
+                committed_at,
+                &mut sequence,
+            )
+            .expect("completed event");
+            assert!(matches!(
+                completed,
+                Some(RealtimeTranscriptEvent::Completed { item_id: Some(parsed), .. }) if parsed == item_id
+            ));
+        }
+
+        assert_eq!(diagnostics.committed_segments, 2);
+        assert_eq!(diagnostics.completed_segments, 2);
+        assert!(diagnostics.item_id_matched);
     }
 
     #[test]
