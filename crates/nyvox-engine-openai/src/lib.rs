@@ -834,13 +834,10 @@ impl RealtimeRecognitionEngine for OpenAiCompatibleEngine {
                 .parse()
                 .map_err(|_| StableErrorCode::ConfigurationMissing)?,
         );
-        headers.insert(
-            "openai-beta",
-            "realtime=v1"
-                .parse()
-                .map_err(|_| StableErrorCode::ConfigurationMissing)?,
-        );
         for (name, value) in &self.config.headers {
+            if name.eq_ignore_ascii_case("openai-beta") {
+                continue;
+            }
             let name = tungstenite::http::header::HeaderName::from_bytes(name.as_bytes())
                 .map_err(|_| StableErrorCode::ConfigurationMissing)?;
             let value = tungstenite::http::HeaderValue::from_str(value)
