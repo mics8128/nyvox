@@ -54,7 +54,7 @@ The system SHALL use the HUD to recover from insertion, target, network, and rec
 - **THEN** the HUD shows a non-error empty-input outcome and does not offer insertion retry
 
 ### Requirement: First-run onboarding
-The system SHALL guide new users through first-run onboarding before allowing production voice recognition sessions.
+The system SHALL guide new users through first-run onboarding before allowing production voice recognition sessions, using highly concise copy and only displaying necessary instructions to minimize user friction.
 
 #### Scenario: Remote recognition disclosure not acknowledged
 - **WHEN** the user has not acknowledged the remote-recognition disclosure
@@ -77,7 +77,7 @@ The system SHALL guide new users through first-run onboarding before allowing pr
 - **THEN** the user can run a test dictation that exercises the HUD, capture, recognition, post-processing, and selected output mode before onboarding is marked complete
 
 ### Requirement: Settings information architecture
-The system SHALL organize the MVP settings UI into clear sections that match the voice input workflow.
+The system SHALL organize the MVP settings UI into clear, clutter-free sections that match the voice input workflow, utilizing concise descriptions and eliminating wordy or redundant explanations.
 
 #### Scenario: Settings opened
 - **WHEN** the user opens settings
