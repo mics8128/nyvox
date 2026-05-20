@@ -214,6 +214,30 @@ pub fn diagnostics_labels() -> (&'static str, &'static str) {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub fn windows_native_insertion_diagnostics(
+) -> nyvox_platform_windows::WindowsNativeInsertionDiagnostics {
+    nyvox_platform_windows::WindowsInsertionAdapter.native_insertion_diagnostics()
+}
+
+#[cfg(not(target_os = "windows"))]
+#[derive(Clone, Debug, Default)]
+pub struct WindowsNativeInsertionDiagnostics {
+    pub available: bool,
+    pub backend: &'static str,
+    pub clipboard_free_auto_insert: bool,
+    pub remediation: &'static str,
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn windows_native_insertion_diagnostics() -> WindowsNativeInsertionDiagnostics {
+    WindowsNativeInsertionDiagnostics {
+        backend: "unsupported-platform",
+        remediation: "unsupported-platform",
+        ..WindowsNativeInsertionDiagnostics::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

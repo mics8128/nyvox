@@ -20,6 +20,9 @@ export type UiEndpointProfile = {
 export type UiSettings = {
   activation_mode: string;
   hotkey: string;
+  hotkey_binding: string;
+  hotkey_binding_label: string;
+  hotkey_backend_preference: string;
   endpoint_base_url: string;
   endpoint_host: string;
   // Primary recognition model.
@@ -66,6 +69,16 @@ export type UiDiagnostics = {
   credential_store_label: string;
   accessibility_label: string;
   input_monitoring_label: string;
+  windows_native_insertion_available: boolean;
+  windows_native_insertion_backend: string;
+  windows_native_insertion_remediation: string;
+  windows_native_insertion_clipboard_free_auto_insert: boolean;
+  hotkey_backend: string;
+  hotkey_configured_binding: string;
+  hotkey_binding: string;
+  hotkey_registered: boolean;
+  hotkey_fallback_active: boolean;
+  hotkey_remediation: string;
 };
 
 // A model offered for selection: a discovered id annotated with catalog metadata

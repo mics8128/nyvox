@@ -82,6 +82,26 @@ export function setDeveloperMode(enabled: boolean): Promise<UiSettings> {
   return invoke<UiSettings>("set_developer_mode", { enabled });
 }
 
+export function saveHotkeyBinding(binding: string): Promise<UiSettings> {
+  return invoke<UiSettings>("save_hotkey_binding", { binding });
+}
+
+export function resetHotkeyBinding(): Promise<UiSettings> {
+  return invoke<UiSettings>("reset_hotkey_binding");
+}
+
+export function captureHotkeyBinding(): Promise<string> {
+  return invoke<string>("capture_hotkey_binding");
+}
+
+export function startHotkeyCapture(): Promise<void> {
+  return invoke<void>("start_hotkey_capture");
+}
+
+export function cancelHotkeyCapture(): Promise<boolean> {
+  return invoke<boolean>("cancel_hotkey_capture");
+}
+
 // Returns whether a credential is present afterwards. The key is stored in the
 // Keychain by the backend and never read back into JS.
 export function saveApiKey(apiKey: string): Promise<boolean> {

@@ -1,4 +1,5 @@
 mod capture;
+mod hotkey;
 mod platform;
 
 use std::path::PathBuf;
@@ -26,6 +27,7 @@ use nyvox_engine_openai::{
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, WindowEvent};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use tauri_plugin_keyring::KeyringExt;
 
 const HUD_LABEL: &str = "hud";
@@ -49,6 +51,9 @@ const REALTIME_WARM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 struct UiSettings {
     activation_mode: &'static str,
     hotkey: String,
+    hotkey_binding: String,
+    hotkey_binding_label: String,
+    hotkey_backend_preference: &'static str,
     endpoint_base_url: String,
     endpoint_host: String,
     /// Primary recognition model.
@@ -146,6 +151,23 @@ struct UiDiagnostics {
     credential_store_label: &'static str,
     accessibility_label: &'static str,
     input_monitoring_label: &'static str,
+    windows_native_insertion_available: bool,
+    windows_native_insertion_backend: &'static str,
+    windows_native_insertion_remediation: &'static str,
+    windows_native_insertion_clipboard_free_auto_insert: bool,
+    hotkey_backend: &'static str,
+    hotkey_configured_binding: String,
+    hotkey_binding: String,
+    hotkey_registered: bool,
+    hotkey_fallback_active: bool,
+    hotkey_remediation: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct HotkeyCaptureResult {
+    ok: bool,
+    binding: Option<String>,
+    error: Option<String>,
 }
 
 /// A model offered for selection in the OpenAI dropdown: a discovered id that
@@ -292,6 +314,8 @@ pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
         PlatformNotSupportedYet => "此平台暫不支援該功能。",
         CredentialStorageUnavailable => "金鑰儲存空間不可用，無法儲存 API key。",
         DeviceUnavailable => "找不到可用的麥克風裝置。",
+        InsertionTargetMissing => "找不到可寫入的文字目標；請把游標放在文字欄位後再試。",
+        InsertionTargetLost => "Windows 文字輸入目標暫時不可用或已失焦；文字已保留，可重試。",
         SecureInputBlocked => "偵測到安全輸入欄位，文字已保留。",
         _ => "無法完成：請檢查 endpoint、model 與 API key。",
     }
@@ -349,26 +373,61 @@ impl CaptureChannel {
             let _ = tx.send(command);
         }
     }
+
+    fn sender(&self) -> Option<std::sync::mpsc::Sender<capture::CaptureCommand>> {
+        self.0.lock().ok().map(|tx| tx.clone())
+    }
 }
 
 #[derive(Default)]
-struct HotkeyStatus(Mutex<Option<String>>);
+struct HotkeyStatus(Mutex<HotkeyStatusState>);
+
+#[derive(Clone, Debug)]
+struct HotkeyStatusState {
+    failure: Option<String>,
+    diagnostics: hotkey::HotkeyDiagnostics,
+}
+
+impl Default for HotkeyStatusState {
+    fn default() -> Self {
+        Self {
+            failure: None,
+            diagnostics: hotkey::HotkeyDiagnostics::default(),
+        }
+    }
+}
 
 impl HotkeyStatus {
-    fn record_failure(&self, message: String) {
+    fn record_failure(&self, message: String, diagnostics: hotkey::HotkeyDiagnostics) {
         if let Ok(mut state) = self.0.lock() {
-            *state = Some(message);
+            *state = HotkeyStatusState {
+                failure: Some(message),
+                diagnostics,
+            };
         }
     }
 
-    fn clear(&self) {
+    fn record_success(&self, diagnostics: hotkey::HotkeyDiagnostics) {
         if let Ok(mut state) = self.0.lock() {
-            *state = None;
+            *state = HotkeyStatusState {
+                failure: None,
+                diagnostics,
+            };
         }
     }
 
     fn failed(&self) -> bool {
-        self.0.lock().map(|state| state.is_some()).unwrap_or(false)
+        self.0
+            .lock()
+            .map(|state| state.failure.is_some())
+            .unwrap_or(false)
+    }
+
+    fn diagnostics(&self) -> hotkey::HotkeyDiagnostics {
+        self.0
+            .lock()
+            .map(|state| state.diagnostics.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -612,6 +671,9 @@ fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
     UiSettings {
         activation_mode: activation_label(&settings),
         hotkey: settings.hotkey.clone(),
+        hotkey_binding: settings.hotkey_binding.normalized.clone(),
+        hotkey_binding_label: settings.hotkey_binding.display_label.clone(),
+        hotkey_backend_preference: settings.hotkey_binding.backend_label(),
         endpoint_host: nyvox_core::diagnostics::sanitize_endpoint_host(&settings.endpoint_base_url),
         language_profile: language_profile(&settings),
         partial_transcripts: settings.partial_transcripts,
@@ -709,6 +771,11 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         None,
         network,
     );
+    let native_insertion = platform::windows_native_insertion_diagnostics();
+    let hotkey_diagnostics = app
+        .try_state::<HotkeyStatus>()
+        .map(|status| status.diagnostics())
+        .unwrap_or_default();
 
     UiDiagnostics {
         microphone_ready: snapshot.permissions.microphone_ready,
@@ -747,6 +814,17 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         credential_store_label: platform::credential_store_label(),
         accessibility_label: platform::diagnostics_labels().0,
         input_monitoring_label: platform::diagnostics_labels().1,
+        windows_native_insertion_available: native_insertion.available,
+        windows_native_insertion_backend: native_insertion.backend,
+        windows_native_insertion_remediation: native_insertion.remediation,
+        windows_native_insertion_clipboard_free_auto_insert: native_insertion
+            .clipboard_free_auto_insert,
+        hotkey_backend: hotkey_diagnostics.backend.as_str(),
+        hotkey_configured_binding: hotkey_diagnostics.configured_binding,
+        hotkey_binding: hotkey_diagnostics.active_binding,
+        hotkey_registered: hotkey_diagnostics.registered,
+        hotkey_fallback_active: hotkey_diagnostics.fallback_active,
+        hotkey_remediation: hotkey_diagnostics.remediation,
     }
 }
 
@@ -865,6 +943,153 @@ fn save_fallback_model(app: AppHandle, model: String) -> Result<UiSettings, Stri
     };
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
+}
+
+#[tauri::command]
+fn save_hotkey_binding(app: AppHandle, binding: String) -> Result<UiSettings, String> {
+    let parsed = hotkey::parse_binding(&binding).map_err(|error| hotkey_error_message(&error))?;
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.hotkey = parsed.normalized.clone();
+    settings.hotkey_binding = parsed;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    register_hotkey(&app);
+    Ok(to_ui_settings(settings))
+}
+
+fn hotkey_error_message(error: &str) -> String {
+    match error {
+        "capture-timeout" => "沒有捕捉到按鍵".to_owned(),
+        "capture-cancelled" => "已取消熱鍵捕捉".to_owned(),
+        "capture-hook-install-failed" => "無法啟動原生熱鍵捕捉".to_owned(),
+        "unsupported-platform" => "此平台尚不支援原生熱鍵捕捉".to_owned(),
+        "unsupported-low-level-hotkey" => {
+            "此熱鍵不在支援清單內，請使用右 Ctrl、右 Alt、CapsLock+按鍵、F13-F24、AppsKey 或媒體鍵"
+                .to_owned()
+        }
+        "reserved-hotkey-escape" => "Esc 保留給取消捕捉，不能設為語音熱鍵".to_owned(),
+        "reserved-hotkey-capslock-single" => {
+            "CapsLock 只能作為組合鍵 prefix，不能單鍵啟動".to_owned()
+        }
+        "reserved-hotkey-single-character" => {
+            "單個字母或數字太容易誤觸，不能設為語音熱鍵".to_owned()
+        }
+        "reserved-hotkey-bare-shift" => "Shift 單鍵太容易干擾輸入，不能設為語音熱鍵".to_owned(),
+        "reserved-hotkey-left-system-modifier" => {
+            "左 Ctrl 單鍵會干擾常用系統操作，不能設為語音熱鍵".to_owned()
+        }
+        "reserved-hotkey-win" => "Win 鍵容易觸發系統行為，不能設為語音熱鍵".to_owned(),
+        "reserved-hotkey-alt-f4" => "Alt+F4 是系統關閉視窗快捷鍵，不能設為語音熱鍵".to_owned(),
+        "reserved-hotkey-alt-tab" => "Alt+Tab 是系統切換視窗快捷鍵，不能設為語音熱鍵".to_owned(),
+        _ => "Hotkey binding 無法辨識".to_owned(),
+    }
+}
+
+#[tauri::command]
+fn reset_hotkey_binding(app: AppHandle) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.hotkey_binding = nyvox_core::settings::HotkeyBinding::default();
+    settings.hotkey = settings.hotkey_binding.normalized.clone();
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    register_hotkey(&app);
+    Ok(to_ui_settings(settings))
+}
+
+#[tauri::command]
+async fn capture_hotkey_binding(app: AppHandle) -> Result<String, String> {
+    let _ = app.global_shortcut().unregister_all();
+    if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
+        runtime.clear_low_level();
+    }
+
+    let captured = tauri::async_runtime::spawn_blocking(|| {
+        hotkey::capture_next_binding(Duration::from_secs(8))
+    })
+    .await
+    .map_err(|_| "Hotkey capture failed".to_owned())?;
+
+    register_hotkey(&app);
+    captured.map_err(|error| hotkey_error_message(&error))
+}
+
+#[tauri::command]
+fn cancel_hotkey_capture() -> bool {
+    hotkey::cancel_capture()
+}
+
+#[tauri::command]
+fn start_hotkey_capture(app: AppHandle) -> Result<(), String> {
+    let _ = app.global_shortcut().unregister_all();
+    if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
+        runtime.clear_low_level();
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let runtime = app
+        .try_state::<hotkey::HotkeyRuntime>()
+        .ok_or_else(|| "Hotkey runtime unavailable".to_owned())?;
+    runtime
+        .start_capture(tx)
+        .map_err(|error| hotkey_error_message(&error))?;
+
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let result = rx
+            .recv_timeout(Duration::from_secs(8))
+            .unwrap_or_else(|_| Err("capture-timeout".to_owned()));
+        if let Some(runtime) = handle.try_state::<hotkey::HotkeyRuntime>() {
+            runtime.clear_capture();
+        }
+        register_hotkey(&handle);
+        let payload = match result {
+            Ok(binding) => match parse_captured_hotkey_binding(&binding) {
+                Ok(parsed) => HotkeyCaptureResult {
+                    ok: true,
+                    binding: Some(parsed.normalized),
+                    error: None,
+                },
+                Err(error) => HotkeyCaptureResult {
+                    ok: false,
+                    binding: None,
+                    error: Some(hotkey_error_message(&error)),
+                },
+            },
+            Err(error) => HotkeyCaptureResult {
+                ok: false,
+                binding: None,
+                error: Some(hotkey_error_message(&error)),
+            },
+        };
+        let _ = handle.emit("hotkey-capture-result", payload);
+    });
+
+    Ok(())
+}
+
+fn parse_captured_hotkey_binding(
+    binding: &str,
+) -> Result<nyvox_core::settings::HotkeyBinding, String> {
+    hotkey::parse_binding(binding)
+        .or_else(|_| hotkey::parse_binding(&generic_modifier_chord(binding)))
+}
+
+fn generic_modifier_chord(binding: &str) -> String {
+    let parts = binding.split('+').collect::<Vec<_>>();
+    if parts.len() <= 1 {
+        return binding.to_owned();
+    }
+    parts
+        .into_iter()
+        .map(|part| match part {
+            "LControl" | "RControl" => "Control",
+            "LShift" | "RShift" => "Shift",
+            "LAlt" | "RAlt" => "Alt",
+            "LSuper" | "RSuper" => "Super",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// Save (or clear, when empty) the API key in the platform credential store.
@@ -1602,31 +1827,19 @@ pub fn focus_target_for_label(focused_label: Option<&str>) -> nyvox_core::insert
 // ---------------------------------------------------------------------------
 
 fn register_hotkey(app: &AppHandle) {
-    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
-
     let settings = load_settings(app);
-    let shortcuts = app.global_shortcut();
-    let registered = settings
-        .hotkey
-        .parse::<Shortcut>()
-        .ok()
-        .map(|shortcut| shortcuts.register(shortcut).is_ok())
-        .unwrap_or(false);
-
-    if !registered {
-        let message = format!(
-            "'{}' could not be registered; falling back to default chord",
-            settings.hotkey
-        );
-        eprintln!("[hotkey] {message}");
-        if let Some(status) = app.try_state::<HotkeyStatus>() {
-            status.record_failure(message);
+    if let Some(channel) = app
+        .try_state::<CaptureChannel>()
+        .and_then(|channel| channel.sender())
+    {
+        let diagnostics =
+            hotkey::register_activation_hotkey(app, &settings.hotkey_binding, channel);
+        if !diagnostics.registered {
+            eprintln!(
+                "[hotkey] '{}' could not be registered; remediation={}",
+                settings.hotkey_binding.normalized, diagnostics.remediation
+            );
         }
-        if let Ok(default) = "CmdOrCtrl+Shift+Space".parse::<Shortcut>() {
-            let _ = shortcuts.register(default);
-        }
-    } else if let Some(status) = app.try_state::<HotkeyStatus>() {
-        status.clear();
     }
 }
 
@@ -1654,6 +1867,7 @@ pub fn run() {
         )
         .manage(HudLifecycle::default())
         .manage(HotkeyStatus::default())
+        .manage(hotkey::HotkeyRuntime::default())
         .manage(RealtimeWarmState::default())
         .invoke_handler(tauri::generate_handler![
             // settings window
@@ -1665,6 +1879,11 @@ pub fn run() {
             request_permission,
             accessibility_needs_relaunch,
             restart_app,
+            capture_hotkey_binding,
+            start_hotkey_capture,
+            cancel_hotkey_capture,
+            save_hotkey_binding,
+            reset_hotkey_binding,
             save_recognition_settings,
             save_path_preference,
             save_fallback_model,
@@ -1956,9 +2175,9 @@ mod tests {
     fn hotkey_status_records_and_clears_failure() {
         let status = HotkeyStatus::default();
         assert!(!status.failed());
-        status.record_failure("conflict".to_owned());
+        status.record_failure("conflict".to_owned(), hotkey::HotkeyDiagnostics::default());
         assert!(status.failed());
-        status.clear();
+        status.record_success(hotkey::HotkeyDiagnostics::default());
         assert!(!status.failed());
     }
 

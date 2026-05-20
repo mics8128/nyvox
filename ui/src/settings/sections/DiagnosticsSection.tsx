@@ -108,6 +108,38 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
           </Field>
         )}
       </Card>
+
+      {d.platform === "windows" && (
+        <Card title="Windows AutoInsert">
+          <Field label="Available">{boolBadge(d.windows_native_insertion_available)}</Field>
+          <Field label="Backend">
+            <code>{d.windows_native_insertion_backend}</code>
+          </Field>
+          <Field label="Clipboard-free">
+            {boolBadge(d.windows_native_insertion_clipboard_free_auto_insert)}
+          </Field>
+          <Field label="Remediation">
+            <code>{d.windows_native_insertion_remediation}</code>
+          </Field>
+        </Card>
+      )}
+
+      <Card title="Hotkey">
+        <Field label="Registered">{boolBadge(d.hotkey_registered)}</Field>
+        <Field label="Backend">
+          <code>{d.hotkey_backend}</code>
+        </Field>
+        <Field label="Configured">
+          <code>{d.hotkey_configured_binding}</code>
+        </Field>
+        <Field label="Binding">
+          <code>{d.hotkey_binding}</code>
+        </Field>
+        <Field label="Fallback active">{boolBadge(d.hotkey_fallback_active)}</Field>
+        <Field label="Remediation">
+          <code>{d.hotkey_remediation}</code>
+        </Field>
+      </Card>
     </>
   );
 }
