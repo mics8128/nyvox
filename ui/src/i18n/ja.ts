@@ -9,6 +9,16 @@ export const ja: Catalog = {
   "language.hint": "アプリ画面の表示言語。",
   "language.system": "システムに従う",
 
+  "theme.label": "外観",
+  "theme.hint": "ライト/ダークテーマを使うか、システム設定に従います。",
+  "theme.system": "システム",
+  "theme.light": "ライト",
+  "theme.dark": "ダーク",
+
+  "search.placeholder": "設定を検索…",
+  "search.aria": "設定を検索",
+  "search.noResults": "一致する設定がありません",
+
   "general.section.title": "一般",
   "general.section.desc": "現在の状態を確認し、ホットキーで音声入力を開始します。",
   "general.status.title": "ステータス",
@@ -49,6 +59,7 @@ export const ja: Catalog = {
   "nav.diagnostics": "診断",
   "nav.about": "情報",
   "nav.aria": "設定セクション",
+  "nav.advanced": "詳細",
 
   "recognition.section.title": "プロバイダー",
   "recognition.section.desc": "音声認識のプロバイダーを設定します（OpenAI 互換）。",

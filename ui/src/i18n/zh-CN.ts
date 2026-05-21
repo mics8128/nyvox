@@ -9,6 +9,16 @@ export const zhCN: Catalog = {
   "language.hint": "应用界面的显示语言。",
   "language.system": "跟随系统",
 
+  "theme.label": "外观",
+  "theme.hint": "使用浅色或深色主题,或跟随系统设置。",
+  "theme.system": "系统",
+  "theme.light": "浅色",
+  "theme.dark": "深色",
+
+  "search.placeholder": "搜索设置…",
+  "search.aria": "搜索设置",
+  "search.noResults": "没有匹配的设置",
+
   "general.section.title": "常规",
   "general.section.desc": "查看当前状态，并使用快捷键启动语音输入。",
   "general.status.title": "状态",
@@ -49,6 +59,7 @@ export const zhCN: Catalog = {
   "nav.diagnostics": "诊断",
   "nav.about": "关于",
   "nav.aria": "设置区段",
+  "nav.advanced": "高级",
 
   "recognition.section.title": "提供商",
   "recognition.section.desc": "设置语音识别的提供商（兼容 OpenAI 格式）。",

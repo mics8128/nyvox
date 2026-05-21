@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { getName, getVersion } from "@tauri-apps/api/app";
 import { setDeveloperMode } from "../../lib/api";
 import type { UiSettings } from "../../lib/types";
-import { Card, Field, Section } from "../components";
+import { Card, Field, Section, Toggle } from "../components";
+import { FOCUS_IDS } from "../registry";
 import { useT } from "../../i18n";
 
 export function AboutSection(props: {
@@ -52,15 +53,14 @@ export function AboutSection(props: {
 
       <Card title={t("about.advanced.title")}>
         <Field label={t("about.developer.label")} hint={t("about.developer.hint")}>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={settings.developer_mode}
-              disabled={busy}
-              onChange={(e) => toggleDeveloper(e.currentTarget.checked)}
-            />
-            {settings.developer_mode ? t("about.developer.on") : t("about.developer.off")}
-          </label>
+          <Toggle
+            id={FOCUS_IDS.developerMode}
+            checked={settings.developer_mode}
+            disabled={busy}
+            aria-label={t("about.developer.label")}
+            onChange={toggleDeveloper}
+            label={settings.developer_mode ? t("about.developer.on") : t("about.developer.off")}
+          />
         </Field>
       </Card>
     </Section>

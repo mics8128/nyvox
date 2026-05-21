@@ -9,6 +9,16 @@ export const zhTW: Catalog = {
   "language.hint": "應用程式介面的顯示語言。",
   "language.system": "跟隨系統",
 
+  "theme.label": "外觀",
+  "theme.hint": "使用淺色或深色佈景,或跟隨系統設定。",
+  "theme.system": "系統",
+  "theme.light": "淺色",
+  "theme.dark": "深色",
+
+  "search.placeholder": "搜尋設定…",
+  "search.aria": "搜尋設定",
+  "search.noResults": "沒有符合的設定",
+
   "general.section.title": "一般",
   "general.section.desc": "檢視目前狀態，並使用快捷鍵啟動語音輸入。",
   "general.status.title": "狀態",
@@ -49,6 +59,7 @@ export const zhTW: Catalog = {
   "nav.diagnostics": "診斷",
   "nav.about": "關於",
   "nav.aria": "設定區段",
+  "nav.advanced": "進階",
 
   "recognition.section.title": "供應商",
   "recognition.section.desc": "設定語音辨識的供應商（相容 OpenAI 格式）。",

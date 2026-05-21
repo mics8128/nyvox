@@ -1,18 +1,122 @@
+@import "tailwindcss";
+
+/* ===========================================================================
+   Design tokens — single source of truth
+   ---------------------------------------------------------------------------
+   The semantic *source* variables below are the ONLY place a theme value lives.
+   - `@theme inline` maps Tailwind's `--color-*` tokens onto those source vars,
+     so utilities (`bg-surface`, `text-muted`, …) resolve them live.
+   - The legacy aliases (`--bg`, `--text`, `--accent`, …) point at the same
+     source vars, so any not-yet-migrated CSS (`settings.css`, `hud.css`) follows
+     the active theme too.
+   Switching `data-theme` therefore overwrites BOTH the new tokens and the legacy
+   aliases at once, because both derive from the same source. (decision 1/2)
+   =========================================================================== */
+
+/* Dark is the default (also applied explicitly for [data-theme="dark"]). */
+:root,
+:root[data-theme="dark"] {
+  --surface: #0f1115;
+  --surface-elevated: #171a21;
+  --surface-input: #1e222b;
+  --border-c: #2a2f3a;
+  --border-strong-c: #3a414f;
+  --text-1: #e8ebf2;
+  --text-2: #9aa3b2;
+  --text-3: #6b7383;
+  --accent-c: #5b8cff;
+  --accent-contrast: #ffffff;
+  --accent-soft-c: rgba(91, 140, 255, 0.16);
+  --ok-c: #45c08a;
+  --warn-c: #e0a44a;
+  --bad-c: #e0635a;
+  --ok-soft: rgba(69, 192, 138, 0.14);
+  --warn-soft: rgba(224, 164, 74, 0.14);
+  --bad-soft: rgba(224, 99, 90, 0.14);
+  --radius-c: 12px;
+  --shadow-card-c: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-pop-c: 0 8px 28px rgba(0, 0, 0, 0.45);
+
+  /* HUD-specific aliases (translucent overlay; dark default). */
+  --hud-bg: rgba(18, 21, 28, 0.92);
+  --hud-bg-strong: rgba(18, 21, 28, 0.96);
+  --hud-border: rgba(255, 255, 255, 0.08);
+  --hud-text: var(--text-1);
+  --hud-spinner-track: rgba(255, 255, 255, 0.18);
+}
+
+/* Light theme overrides only the source vars; tokens + aliases follow. */
+:root[data-theme="light"] {
+  --surface: #f4f5f7;
+  --surface-elevated: #ffffff;
+  --surface-input: #f1f3f6;
+  --border-c: #e3e6ec;
+  --border-strong-c: #cdd3dd;
+  --text-1: #1b2130;
+  --text-2: #565f6f;
+  --text-3: #88909f;
+  --accent-c: #3a6df0;
+  --accent-contrast: #ffffff;
+  --accent-soft-c: rgba(58, 109, 240, 0.12);
+  --ok-c: #1f9d6b;
+  --warn-c: #b9772a;
+  --bad-c: #d24a45;
+  --ok-soft: rgba(31, 157, 107, 0.12);
+  --warn-soft: rgba(185, 119, 42, 0.12);
+  --bad-soft: rgba(210, 74, 69, 0.12);
+  --shadow-card-c: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-pop-c: 0 12px 32px rgba(16, 24, 40, 0.14);
+
+  /* Light HUD: a light translucent pill keeps contrast over light apps. */
+  --hud-bg: rgba(248, 249, 251, 0.95);
+  --hud-bg-strong: rgba(248, 249, 251, 0.98);
+  --hud-border: rgba(16, 24, 40, 0.12);
+  --hud-text: var(--text-1);
+  --hud-spinner-track: rgba(16, 24, 40, 0.14);
+}
+
+/* Tailwind design tokens — inline so utilities reference the source var live. */
+@theme inline {
+  --color-surface: var(--surface);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-surface-input: var(--surface-input);
+  --color-border: var(--border-c);
+  --color-border-strong: var(--border-strong-c);
+  --color-text: var(--text-1);
+  --color-text-muted: var(--text-2);
+  --color-text-faint: var(--text-3);
+  --color-accent: var(--accent-c);
+  --color-accent-contrast: var(--accent-contrast);
+  --color-accent-soft: var(--accent-soft-c);
+  --color-ok: var(--ok-c);
+  --color-warn: var(--warn-c);
+  --color-bad: var(--bad-c);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad-soft: var(--bad-soft);
+
+  --radius-card: var(--radius-c);
+
+  --shadow-card: var(--shadow-card-c);
+  --shadow-pop: var(--shadow-pop-c);
+}
+
+/* Legacy aliases: keep not-yet-migrated CSS theme-aware (decision 1). */
 :root {
-  --bg: #0f1115;
-  --bg-elevated: #171a21;
-  --bg-input: #1e222b;
-  --border: #2a2f3a;
-  --border-strong: #3a414f;
-  --text: #e8ebf2;
-  --text-muted: #9aa3b2;
-  --text-faint: #6b7383;
-  --accent: #5b8cff;
-  --accent-soft: rgba(91, 140, 255, 0.16);
-  --ok: #45c08a;
-  --warn: #e0a44a;
-  --bad: #e0635a;
-  --radius: 12px;
+  --bg: var(--surface);
+  --bg-elevated: var(--surface-elevated);
+  --bg-input: var(--surface-input);
+  --border: var(--border-c);
+  --border-strong: var(--border-strong-c);
+  --text: var(--text-1);
+  --text-muted: var(--text-2);
+  --text-faint: var(--text-3);
+  --accent: var(--accent-c);
+  --accent-soft: var(--accent-soft-c);
+  --ok: var(--ok-c);
+  --warn: var(--warn-c);
+  --bad: var(--bad-c);
+  --radius: var(--radius-c);
 
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, ui-sans-serif,
     system-ui, sans-serif;
@@ -22,20 +126,10 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
-* {
-  box-sizing: border-box;
-}
-
-html,
-body {
-  margin: 0;
-  padding: 0;
-}
-
 /* Settings window: opaque app background. */
 body {
-  background: var(--bg);
-  color: var(--text);
+  background: var(--surface);
+  color: var(--text-1);
 }
 
 /* HUD window: fully transparent so only the pill paints. */
@@ -48,10 +142,29 @@ button {
   cursor: pointer;
 }
 
+/* Themed, visible focus ring on every interactive control (decision 6). */
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--accent);
+select:focus-visible,
+textarea:focus-visible,
+[role="tab"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent-c);
   outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------------------
+   Reduced motion (decision 6 / task 3.5): disable non-essential motion in both
+   the settings UI and the HUD; functional state stays visible (text/labels).
+   --------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }

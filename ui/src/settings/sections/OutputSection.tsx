@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { saveAutoSpacing, saveOutputScript, savePunctuationWidth } from "../../lib/api";
 import type { UiSettings } from "../../lib/types";
-import { Card, Field, Section, StatusBadge } from "../components";
+import { Card, Field, Section, Select, SelectItem, StatusBadge, Toggle } from "../components";
+import { FOCUS_IDS } from "../registry";
 import { useT } from "../../i18n";
 
 export function OutputSection(props: {
@@ -47,36 +48,39 @@ export function OutputSection(props: {
     <Section title={t("output.section.title")} description={t("output.section.desc")}>
       <Card title={t("output.format.title")}>
         <Field label={t("output.script.label")} hint={t("output.script.hint")}>
-          <select
+          <Select
+            id={FOCUS_IDS.outputScript}
             value={settings.output_script}
             disabled={busy}
-            onChange={(e) => changeScript(e.currentTarget.value)}
+            aria-label={t("output.script.label")}
+            onValueChange={changeScript}
           >
-            <option value="off">{t("output.script.off")}</option>
-            <option value="traditional">{t("output.script.traditional")}</option>
-            <option value="simplified">{t("output.script.simplified")}</option>
-          </select>
+            <SelectItem value="off">{t("output.script.off")}</SelectItem>
+            <SelectItem value="traditional">{t("output.script.traditional")}</SelectItem>
+            <SelectItem value="simplified">{t("output.script.simplified")}</SelectItem>
+          </Select>
         </Field>
         <Field label={t("output.spacing.label")} hint={t("output.spacing.hint")}>
-          <label className="toggle-row">
-            <input
-              type="checkbox"
-              checked={settings.auto_spacing}
-              disabled={busy}
-              onChange={(e) => toggleSpacing(e.currentTarget.checked)}
-            />
-            <span>{settings.auto_spacing ? t("output.state.on") : t("output.state.off")}</span>
-          </label>
+          <Toggle
+            id={FOCUS_IDS.autoSpacing}
+            checked={settings.auto_spacing}
+            disabled={busy}
+            aria-label={t("output.spacing.label")}
+            onChange={toggleSpacing}
+            label={settings.auto_spacing ? t("output.state.on") : t("output.state.off")}
+          />
         </Field>
         <Field label={t("output.punctuation.label")} hint={t("output.punctuation.hint")}>
-          <select
+          <Select
+            id={FOCUS_IDS.punctuationWidth}
             value={settings.punctuation_width}
             disabled={busy}
-            onChange={(e) => changePunctuation(e.currentTarget.value)}
+            aria-label={t("output.punctuation.label")}
+            onValueChange={changePunctuation}
           >
-            <option value="off">{t("output.punctuation.off")}</option>
-            <option value="full-width">{t("output.punctuation.full")}</option>
-          </select>
+            <SelectItem value="off">{t("output.punctuation.off")}</SelectItem>
+            <SelectItem value="full-width">{t("output.punctuation.full")}</SelectItem>
+          </Select>
         </Field>
       </Card>
 

@@ -1,7 +1,25 @@
 import { useState } from "react";
-import { restartOnboarding, saveLocale, setLaunchAtLogin, setListeningPaused } from "../../lib/api";
+import {
+  restartOnboarding,
+  saveLocale,
+  saveTheme,
+  setLaunchAtLogin,
+  setListeningPaused,
+} from "../../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../../lib/types";
-import { Card, Field, Section, StatusBadge } from "../components";
+import {
+  Button,
+  Card,
+  Field,
+  SegmentedControl,
+  Select,
+  SelectItem,
+  Section,
+  StatusBadge,
+  Toggle,
+} from "../components";
+import { FOCUS_IDS } from "../registry";
+import { normalizePreference, type ThemePreference } from "../../lib/theme";
 import { LOCALE_NAMES, LOCALES, useT } from "../../i18n";
 
 export function GeneralSection(props: {
@@ -18,6 +36,16 @@ export function GeneralSection(props: {
     setBusy(true);
     try {
       onSettingsChanged(await saveLocale(locale));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeTheme(theme: ThemePreference) {
+    if (theme === settings.theme || busy) return;
+    setBusy(true);
+    try {
+      onSettingsChanged(await saveTheme(theme));
     } finally {
       setBusy(false);
     }
@@ -60,20 +88,36 @@ export function GeneralSection(props: {
 
   return (
     <Section title={t("general.section.title")} description={t("general.section.desc")}>
-      <Card title={t("language.label")}>
+      <Card title={t("theme.label")}>
         <Field label={t("language.label")} hint={t("language.hint")}>
-          <select
+          <Select
+            id={FOCUS_IDS.language}
             value={settings.locale}
             disabled={busy}
-            onChange={(e) => changeLocale(e.currentTarget.value)}
+            aria-label={t("language.label")}
+            onValueChange={changeLocale}
           >
-            <option value="system">{t("language.system")}</option>
+            <SelectItem value="system">{t("language.system")}</SelectItem>
             {LOCALES.map((loc) => (
-              <option key={loc} value={loc}>
+              <SelectItem key={loc} value={loc}>
                 {LOCALE_NAMES[loc]}
-              </option>
+              </SelectItem>
             ))}
-          </select>
+          </Select>
+        </Field>
+        <Field label={t("theme.label")} hint={t("theme.hint")}>
+          <SegmentedControl<ThemePreference>
+            id={FOCUS_IDS.theme}
+            aria-label={t("theme.label")}
+            disabled={busy}
+            value={normalizePreference(settings.theme)}
+            onChange={changeTheme}
+            options={[
+              { value: "system", label: t("theme.system") },
+              { value: "light", label: t("theme.light") },
+              { value: "dark", label: t("theme.dark") },
+            ]}
+          />
         </Field>
       </Card>
 
@@ -88,43 +132,51 @@ export function GeneralSection(props: {
           )}
         </Field>
         <Field label={t("general.setup.label")} hint={t("general.setup.hint")}>
-          <button className="ghost" onClick={reonboard} disabled={busy}>
+          <Button variant="ghost" onClick={reonboard} disabled={busy}>
             {busy ? t("general.setup.opening") : t("general.setup.button")}
-          </button>
+          </Button>
         </Field>
       </Card>
 
       <Card title={t("general.hotkey.title")}>
         <Field label={t("general.hotkey.activation")}>{settings.activation_mode}</Field>
-        <Field label={t("general.hotkey.key")}>{settings.hotkey_binding_label || settings.hotkey}</Field>
+        <Field label={t("general.hotkey.key")}>
+          {settings.hotkey_binding_label || settings.hotkey}
+        </Field>
       </Card>
 
       {settings.desktop_integration_available && (
         <Card title={t("general.macos.title")}>
           <Field label={t("general.menubar.label")}>
             <StatusBadge state={settings.listening_paused ? "warn" : "ok"}>
-              {settings.listening_paused ? t("general.state.paused") : t("general.state.listening")}
+              {settings.listening_paused
+                ? t("general.state.paused")
+                : t("general.state.listening")}
             </StatusBadge>
           </Field>
           <Field label={t("general.listening.label")}>
-            <button
-              className="ghost"
+            <Button
+              variant="ghost"
               onClick={() => toggleListeningPaused(!settings.listening_paused)}
               disabled={busy}
             >
-              {settings.listening_paused ? t("general.listening.resume") : t("general.listening.pause")}
-            </button>
+              {settings.listening_paused
+                ? t("general.listening.resume")
+                : t("general.listening.pause")}
+            </Button>
           </Field>
           <Field label={t("general.launch.label")}>
-            <label className="toggle-row">
-              <input
-                type="checkbox"
-                checked={settings.launch_at_login}
-                disabled={busy}
-                onChange={(event) => toggleLaunchAtLogin(event.currentTarget.checked)}
-              />
-              <span>{settings.launch_at_login ? t("general.state.enabled") : t("general.state.disabled")}</span>
-            </label>
+            <Toggle
+              checked={settings.launch_at_login}
+              disabled={busy}
+              aria-label={t("general.launch.label")}
+              onChange={toggleLaunchAtLogin}
+              label={
+                settings.launch_at_login
+                  ? t("general.state.enabled")
+                  : t("general.state.disabled")
+              }
+            />
           </Field>
         </Card>
       )}

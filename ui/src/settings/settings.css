@@ -1,3 +1,10 @@
+/* Component-layer CSS that complements the Tailwind utility primitives.
+   The settings shell, sections, cards, fields, badges, buttons, and recognition
+   form are now built from utility-class primitives in components.tsx; only the
+   styles below remain — app-level states, the bespoke hotkey recorder, the
+   developer diagnostics log, and the onboarding wizard. All colors resolve from
+   the themed CSS variables in global.css, so these follow light/dark. */
+
 .app-loading,
 .app-error {
   display: flex;
@@ -14,142 +21,6 @@
   white-space: pre-wrap;
   color: var(--bad);
   font-size: 0.85rem;
-}
-
-/* ---- Shell layout ---- */
-.shell {
-  display: grid;
-  grid-template-columns: 200px 1fr;
-  min-height: 100vh;
-}
-
-.sidebar {
-  background: var(--bg-elevated);
-  border-right: 1px solid var(--border);
-  padding: 16px 10px;
-}
-
-.brand {
-  font-weight: 700;
-  font-size: 1.05rem;
-  letter-spacing: 0.02em;
-  padding: 6px 10px 14px;
-}
-
-.sidebar ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.nav-item {
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 0.92rem;
-}
-
-.nav-item:hover {
-  background: var(--bg-input);
-  color: var(--text);
-}
-
-.nav-item.active {
-  background: var(--accent-soft);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.content {
-  padding: 28px 32px;
-  overflow-y: auto;
-  min-width: 0;
-}
-
-/* ---- Section / card / field ---- */
-.section-head h1 {
-  margin: 0 0 4px;
-  font-size: 1.4rem;
-}
-
-.section-desc {
-  margin: 0 0 20px;
-  color: var(--text-muted);
-  font-size: 0.92rem;
-  max-width: 60ch;
-}
-
-.section-toolbar {
-  margin-bottom: 14px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.section-body {
-  display: grid;
-  gap: 16px;
-  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
-  align-items: start;
-}
-
-.card {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px 18px;
-  min-width: 0;
-}
-
-.card-title {
-  margin: 0 0 12px;
-  font-size: 0.78rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-faint);
-}
-
-.card-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.field {
-  display: grid;
-  grid-template-columns: 130px 1fr;
-  align-items: baseline;
-  gap: 10px;
-}
-
-.field-label {
-  color: var(--text-muted);
-  font-size: 0.9rem;
-}
-
-.field-value {
-  font-size: 0.95rem;
-  min-width: 0;
-}
-
-.field-hint {
-  grid-column: 1 / -1;
-  color: var(--text-faint);
-  font-size: 0.8rem;
-}
-
-.toggle-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text);
 }
 
 code {
@@ -171,104 +42,18 @@ code {
   font-size: 0.82rem;
 }
 
-.diagnostics-events {
-  display: grid;
-  gap: 8px;
-}
-
-.diagnostics-event {
-  display: grid;
-  gap: 4px;
-  padding: 8px 0;
-  border-top: 1px solid var(--border);
-}
-
-.diagnostics-event:first-child {
-  border-top: 0;
-}
-
 .copy-error {
   color: var(--bad);
   font-size: 0.86rem;
 }
 
-/* ---- Badges ---- */
-.badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 600;
-  border: 1px solid transparent;
-}
-
-.badge-ok {
-  background: rgba(69, 192, 138, 0.14);
-  color: var(--ok);
-  border-color: rgba(69, 192, 138, 0.3);
-}
-
-.badge-warn {
-  background: rgba(224, 164, 74, 0.14);
-  color: var(--warn);
-  border-color: rgba(224, 164, 74, 0.3);
-}
-
-.badge-bad {
-  background: rgba(224, 99, 90, 0.14);
+.field-error {
+  margin: 0;
+  font-size: 0.85rem;
   color: var(--bad);
-  border-color: rgba(224, 99, 90, 0.3);
 }
 
-.badge-unknown {
-  background: var(--bg-input);
-  color: var(--text-faint);
-  border-color: var(--border);
-}
-
-/* ---- Buttons ---- */
-button.primary {
-  background: var(--accent);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 8px 16px;
-  font-weight: 600;
-}
-
-button.primary:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-button.ghost {
-  background: transparent;
-  color: var(--text-muted);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 8px 14px;
-}
-
-.section-toolbar button {
-  background: var(--bg-input);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 6px 12px;
-}
-
-.section-toolbar button.primary {
-  background: var(--accent);
-  color: #fff;
-  border-color: transparent;
-}
-
-.section-toolbar button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
+/* ---- Bespoke hotkey recorder (custom capture states) ---- */
 .hotkey-recorder {
   display: flex;
   align-items: center;
@@ -326,12 +111,6 @@ button.ghost {
   cursor: not-allowed;
 }
 
-.field-error {
-  margin: 0;
-  font-size: 0.85rem;
-  color: var(--bad);
-}
-
 .hotkey-rules {
   margin-top: 4px;
   font-size: 0.82rem;
@@ -351,199 +130,21 @@ button.ghost {
   gap: 4px;
 }
 
-/* ---- Recognition form ---- */
-.rec-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-bottom: 6px;
+/* ---- Developer diagnostics log ---- */
+.diagnostics-events {
+  display: grid;
+  gap: 8px;
 }
 
-.form-row {
-  display: flex;
-  flex-direction: column;
+.diagnostics-event {
+  display: grid;
   gap: 4px;
-  min-width: 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
 }
 
-.form-row span {
-  color: var(--text-muted);
-  font-size: 0.85rem;
-}
-
-.form-row input,
-.form-row select,
-.form-row textarea {
-  width: 100%;
-  background: var(--bg-input);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font: inherit;
-  font-size: 0.9rem;
-}
-
-/* Lightweight segmented control (provider toggle / path preference). */
-.seg {
-  display: inline-flex;
-  gap: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  overflow: hidden;
-  width: fit-content;
-  max-width: 100%;
-}
-
-.seg-item {
-  background: var(--bg-input);
-  color: var(--text-muted);
-  border: none;
-  padding: 7px 14px;
-  font: inherit;
-  font-size: 0.85rem;
-  cursor: pointer;
-  min-width: 0;
-  white-space: normal;
-}
-
-.seg-item + .seg-item {
-  border-left: 1px solid var(--border-strong);
-}
-
-.seg-item.active {
-  background: var(--accent, #4a7);
-  color: #fff;
-}
-
-/* Live connection status pill. */
-.status-pill {
-  display: inline-flex;
-  align-items: flex-start;
-  width: fit-content;
-  max-width: 100%;
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 0.85rem;
-  line-height: 1.35;
-  border: 1px solid var(--border);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.pill-idle {
-  color: var(--text-muted);
-}
-
-.pill-checking {
-  color: var(--text-muted);
-}
-
-.pill-ok {
-  background: rgba(69, 192, 138, 0.12);
-  border-color: rgba(69, 192, 138, 0.3);
-  color: var(--ok);
-}
-
-.pill-warn {
-  color: var(--warn, #d8a200);
-}
-
-.pill-error {
-  background: rgba(224, 99, 90, 0.12);
-  border-color: rgba(224, 99, 90, 0.3);
-  color: var(--bad);
-}
-
-.connection-controls {
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-  flex-wrap: wrap;
-}
-
-.connection-controls button {
-  flex: 0 0 auto;
-}
-
-.form-hint {
-  color: var(--text-faint);
-  font-size: 0.8rem;
-  margin: 0;
-}
-
-.form-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 2px;
-}
-
-.form-actions button:not(.primary) {
-  background: var(--bg-input);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 8px 14px;
-}
-
-.form-actions button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.form-msg {
-  font-size: 0.85rem;
-}
-
-.form-msg.ok {
-  color: var(--ok);
-}
-
-.form-msg.error {
-  color: var(--bad);
-}
-
-.test-result {
-  border-radius: 8px;
-  padding: 10px 12px;
-  font-size: 0.88rem;
-  border: 1px solid var(--border);
-}
-
-.test-result.ok {
-  background: rgba(69, 192, 138, 0.1);
-  border-color: rgba(69, 192, 138, 0.3);
-  color: var(--ok);
-}
-
-.test-result.error {
-  background: rgba(224, 99, 90, 0.1);
-  border-color: rgba(224, 99, 90, 0.3);
-  color: var(--bad);
-}
-
-.test-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.test-cap,
-.test-code {
-  font-size: 0.78rem;
-}
-
-.test-warnings {
-  margin: 6px 0 0;
-  padding-left: 18px;
-  color: var(--text-muted);
-  font-size: 0.8rem;
+.diagnostics-event:first-child {
+  border-top: 0;
 }
 
 /* ---- Onboarding wizard ---- */
@@ -564,12 +165,19 @@ button.ghost {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  box-shadow: var(--shadow-card);
 }
 
 .wizard-head {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.brand {
+  font-weight: 700;
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
 }
 
 .wizard-steps {
@@ -629,35 +237,12 @@ button.ghost {
   margin: 0 0 12px;
 }
 
-.bullets {
-  color: var(--text-muted);
-  line-height: 1.6;
-  padding-left: 18px;
-  margin: 0 0 14px;
-}
-
 .check {
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--text);
   font-size: 0.92rem;
-}
-
-.kv {
-  display: grid;
-  grid-template-columns: 110px 1fr;
-  gap: 8px 14px;
-  margin: 0;
-}
-
-.kv dt {
-  color: var(--text-muted);
-  font-size: 0.9rem;
-}
-
-.kv dd {
-  margin: 0;
 }
 
 .hint {
@@ -690,25 +275,10 @@ button.ghost {
   border-color: var(--ok);
 }
 
-.perm-row button.primary {
-  flex: none;
-  white-space: nowrap;
-}
-
 .perm-done {
   color: var(--ok);
   font-size: 0.82rem;
   white-space: nowrap;
-}
-
-.perm-steps {
-  margin: 16px 0 0;
-  padding-left: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 0.88rem;
-  line-height: 1.5;
 }
 
 .perm-relaunch {
@@ -725,10 +295,6 @@ button.ghost {
 .perm-relaunch p {
   margin: 0;
   font-size: 0.88rem;
-}
-
-.perm-relaunch button.primary {
-  align-self: flex-start;
 }
 
 .perm-ok {

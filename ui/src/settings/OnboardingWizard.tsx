@@ -8,7 +8,7 @@ import {
   type PermissionKind,
 } from "../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../lib/types";
-import { boolBadge } from "./components";
+import { boolBadge, Button } from "./components";
 import { InputSection } from "./sections/InputSection";
 import { RecognitionForm } from "./RecognitionForm";
 import { useT, type Translate } from "../i18n";
@@ -135,23 +135,23 @@ export function OnboardingWizard(props: {
         {error && <p className="wizard-error">{error}</p>}
 
         <footer className="wizard-foot">
-          <button className="ghost" onClick={dismiss} disabled={busy}>
+          <Button variant="ghost" onClick={dismiss} disabled={busy}>
             {t("onboarding.setupLater")}
-          </button>
+          </Button>
           <div className="spacer" />
           {stepIndex > 0 && (
-            <button className="ghost" onClick={back} disabled={busy}>
+            <Button variant="ghost" onClick={back} disabled={busy}>
               {t("onboarding.back")}
-            </button>
+            </Button>
           )}
           {!isLast ? (
-            <button className="primary" onClick={next} disabled={!canAdvance || busy}>
+            <Button onClick={next} disabled={!canAdvance || busy}>
               {t("onboarding.next")}
-            </button>
+            </Button>
           ) : (
-            <button className="primary" onClick={complete} disabled={busy}>
+            <Button onClick={complete} disabled={busy}>
               {busy ? t("onboarding.finishing") : t("onboarding.finish")}
-            </button>
+            </Button>
           )}
         </footer>
       </div>
@@ -279,9 +279,9 @@ function PermissionsStep(props: {
             {r.ready ? (
               <span className="perm-done">{t("onboarding.permissions.ready")}</span>
             ) : (
-              <button className="primary" onClick={() => requestPermission(r.kind)}>
+              <Button onClick={() => requestPermission(r.kind)}>
                 {t("onboarding.permissions.openSettings")}
-              </button>
+              </Button>
             )}
           </div>
         ))}
@@ -290,9 +290,9 @@ function PermissionsStep(props: {
       {needsRelaunch && (
         <div className="perm-relaunch">
           <p>{t("onboarding.permissions.relaunch.body")}</p>
-          <button className="primary" onClick={() => restartApp()}>
+          <Button onClick={() => restartApp()}>
             {t("onboarding.permissions.relaunch.button")}
-          </button>
+          </Button>
         </div>
       )}
 

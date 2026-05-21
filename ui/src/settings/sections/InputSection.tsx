@@ -8,7 +8,8 @@ import {
   validateHotkeyBinding,
 } from "../../lib/api";
 import type { HotkeyValidation, UiSettings } from "../../lib/types";
-import { Card, Field, Section } from "../components";
+import { Button, Card, Field, Section, Select, SelectItem } from "../components";
+import { FOCUS_IDS } from "../registry";
 import { useT, type Translate } from "../../i18n";
 import { errorMessageFrom } from "../../lib/errors";
 
@@ -284,19 +285,22 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     <Section title={t("input.section.title")} description={t("input.section.desc")}>
       <Card title={t("input.hotkey.title")}>
         <Field label={t("input.activationMode.label")} hint={t("input.activationMode.hint")}>
-          <select
+          <Select
+            id={FOCUS_IDS.activationMode}
             value={settings.activation_mode}
             disabled={busy}
-            onChange={(e) => changeMode(e.currentTarget.value as "push-to-talk" | "toggle")}
+            aria-label={t("input.activationMode.label")}
+            onValueChange={(v) => changeMode(v as "push-to-talk" | "toggle")}
           >
-            <option value="push-to-talk">push-to-talk</option>
-            <option value="toggle">toggle</option>
-          </select>
+            <SelectItem value="push-to-talk">push-to-talk</SelectItem>
+            <SelectItem value="toggle">toggle</SelectItem>
+          </Select>
         </Field>
 
         <Field label={t("input.binding.label")} hint={t("input.binding.hint")}>
           <button
             type="button"
+            id={FOCUS_IDS.hotkeyBinding}
             className={`hotkey-recorder is-${recorderState}`}
             onClick={onRecorderClick}
             disabled={busy}
@@ -307,26 +311,28 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
           </button>
         </Field>
 
-        <div className="section-toolbar">
+        <div className="flex flex-wrap gap-2">
           {pending ? (
             <>
-              <button className="primary" onClick={save} disabled={!canSave || busy}>
+              <Button onClick={save} disabled={!canSave || busy}>
                 {t("input.save")}
-              </button>
-              <button onClick={discard} disabled={busy}>
+              </Button>
+              <Button variant="ghost" onClick={discard} disabled={busy}>
                 {validation?.ok ? t("input.discard") : t("input.recordAgain")}
-              </button>
+              </Button>
             </>
           ) : (
             !capturing && (
-              <button onClick={reset} disabled={busy}>
+              <Button variant="ghost" onClick={reset} disabled={busy}>
                 {t("input.resetDefault")}
-              </button>
+              </Button>
             )
           )}
         </div>
 
-        {message && <p className={messageInvalid ? "field-error" : "muted"}>{message}</p>}
+        {message && (
+          <p className={messageInvalid ? "field-error" : "text-sm text-text-muted"}>{message}</p>
+        )}
 
         <details className="hotkey-rules">
           <summary>{t("input.rules.summary")}</summary>

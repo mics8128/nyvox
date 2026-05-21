@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { testRealtimeStreaming } from "../../lib/api";
 import type { Loadable, UiActiveContextDiagnostics, UiDiagnostics } from "../../lib/types";
-import { Card, Field, Section, boolBadge } from "../components";
+import { Button, Card, Field, Section, boolBadge } from "../components";
 import { useT } from "../../i18n";
 import { errorMessageFrom, resultMessage } from "../../lib/errors";
 
@@ -14,11 +14,15 @@ export function DiagnosticsSection(props: {
 
   return (
     <Section title={t("diagnostics.section.title")} description={t("diagnostics.section.desc")}>
-      <div className="section-toolbar">
-        <button onClick={onReload}>{t("diagnostics.refresh")}</button>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="ghost" onClick={onReload}>
+          {t("diagnostics.refresh")}
+        </Button>
       </div>
 
-      {diagnostics.status === "loading" && <p className="muted">{t("diagnostics.loading")}</p>}
+      {diagnostics.status === "loading" && (
+        <p className="text-sm text-text-muted">{t("diagnostics.loading")}</p>
+      )}
       {diagnostics.status === "error" && (
         <Card title={t("diagnostics.error.title")}>
           <pre className="error-pre">{diagnostics.message}</pre>
@@ -146,10 +150,12 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
           <code>{d.selected_upload_encoder}</code>
         </Field>
         <Field label="Privacy-safe">{boolBadge(d.privacy_safe)}</Field>
-        <div className="section-toolbar">
-          <button onClick={runRealtimeSmoke} disabled={smoke.status === "running"}>
-            {smoke.status === "running" ? t("diagnostics.realtime.testing") : t("diagnostics.realtime.test")}
-          </button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="ghost" onClick={runRealtimeSmoke} disabled={smoke.status === "running"}>
+            {smoke.status === "running"
+              ? t("diagnostics.realtime.testing")
+              : t("diagnostics.realtime.test")}
+          </Button>
         </div>
         {smoke.message && (
           <Field label="Realtime smoke">
@@ -162,18 +168,19 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
       </Card>
 
       <Card title="Local Session Events">
-        <div className="section-toolbar">
-          <button
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="ghost"
             onClick={copyLocalSessionEvents}
             disabled={d.local_session_events.length === 0}
           >
             Copy diagnostics
-          </button>
-          {copyState === "copied" && <span className="muted">Copied</span>}
+          </Button>
+          {copyState === "copied" && <span className="text-sm text-text-muted">Copied</span>}
           {copyState === "error" && <span className="copy-error">Copy failed</span>}
         </div>
         {d.local_session_events.length === 0 ? (
-          <p className="muted">No local session events recorded.</p>
+          <p className="text-sm text-text-muted">No local session events recorded.</p>
         ) : (
           <div className="diagnostics-events" aria-label="Local session events">
             {d.local_session_events.slice().reverse().map((event) => (

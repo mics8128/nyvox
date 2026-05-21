@@ -9,6 +9,18 @@ export const en = {
   "language.hint": "Display language for the app interface.",
   "language.system": "Follow system",
 
+  // Appearance theme.
+  "theme.label": "Appearance",
+  "theme.hint": "Use a light or dark theme, or follow the system setting.",
+  "theme.system": "System",
+  "theme.light": "Light",
+  "theme.dark": "Dark",
+
+  // Settings search / quick jump.
+  "search.placeholder": "Search settings…",
+  "search.aria": "Search settings",
+  "search.noResults": "No matching settings",
+
   "general.section.title": "General",
   "general.section.desc": "Review current status and start dictation with your hotkey.",
   "general.status.title": "Status",
@@ -51,6 +63,7 @@ export const en = {
   "nav.diagnostics": "Diagnostics",
   "nav.about": "About",
   "nav.aria": "Settings sections",
+  "nav.advanced": "Advanced",
 
   // Recognition (Provider) section.
   "recognition.section.title": "Provider",

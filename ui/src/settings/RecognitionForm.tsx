@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   discoverModels,
   getSettings,
@@ -17,6 +17,28 @@ import type {
 } from "../lib/types";
 import { useT, type Translate } from "../i18n";
 import { errorMessageFrom, resultMessage } from "../lib/errors";
+import { Button, cx, SegmentedControl, Select, SelectItem, TextInput, Textarea } from "./components";
+
+// Map the live connection pill kind to themed styling.
+const PILL_CLASS: Record<Pill["kind"], string> = {
+  idle: "text-text-muted",
+  checking: "text-text-muted",
+  ok: "border border-ok/30 bg-ok-soft text-ok",
+  warn: "text-warn",
+  error: "border border-bad/30 bg-bad-soft text-bad",
+};
+
+// Stacked label + control row used throughout the recognition form.
+function FormRow(props: { label: string; htmlFor?: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <label className="text-sm text-text-muted" htmlFor={props.htmlFor}>
+        {props.label}
+      </label>
+      {props.children}
+    </div>
+  );
+}
 
 const DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1";
 // Debounce for the reactive validate-and-discover cascade.
@@ -259,29 +281,24 @@ export function RecognitionForm(props: {
   const useDropdown = !custom && models.length > 0 && !discoveryUnavailable;
 
   return (
-    <div className="rec-form">
-      <div className="form-row">
-        <span>{t("recform.provider")}</span>
-        <div className="seg">
-          <button
-            className={!custom ? "seg-item active" : "seg-item"}
-            onClick={() => onToggleCustom(false)}
-          >
-            {t("recform.provider.openai")}
-          </button>
-          <button
-            className={custom ? "seg-item active" : "seg-item"}
-            onClick={() => onToggleCustom(true)}
-          >
-            {t("recform.provider.custom")}
-          </button>
-        </div>
+    <div className="flex flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-sm text-text-muted">{t("recform.provider")}</span>
+        <SegmentedControl<"openai" | "custom">
+          aria-label={t("recform.provider")}
+          value={custom ? "custom" : "openai"}
+          onChange={(next) => onToggleCustom(next === "custom")}
+          options={[
+            { value: "openai", label: t("recform.provider.openai") },
+            { value: "custom", label: t("recform.provider.custom") },
+          ]}
+        />
       </div>
 
       {custom && (
-        <label className="form-row">
-          <span>Endpoint base URL</span>
-          <input
+        <FormRow label="Endpoint base URL" htmlFor="rec-endpoint">
+          <TextInput
+            id="rec-endpoint"
             type="url"
             value={endpoint}
             placeholder="https://api.openai.com/v1"
@@ -290,12 +307,12 @@ export function RecognitionForm(props: {
             spellCheck={false}
             autoCapitalize="off"
           />
-        </label>
+        </FormRow>
       )}
 
-      <label className="form-row">
-        <span>API key</span>
-        <input
+      <FormRow label="API key" htmlFor="rec-api-key">
+        <TextInput
+          id="rec-api-key"
           type="password"
           value={apiKey}
           placeholder={
@@ -311,41 +328,45 @@ export function RecognitionForm(props: {
           autoCapitalize="off"
           autoComplete="off"
         />
-      </label>
+      </FormRow>
 
-      <div className="form-row">
-        <span>Connection</span>
-        <div className="connection-controls">
-          <span className={`status-pill pill-${pill.kind}`}>
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-sm text-text-muted">Connection</span>
+        <div className="flex max-w-full flex-wrap items-start gap-2">
+          <span
+            className={cx(
+              "inline-flex max-w-full items-start break-words rounded-lg px-2.5 py-1.5 text-sm leading-snug",
+              PILL_CLASS[pill.kind],
+            )}
+          >
             {pill.kind === "checking" ? "● " : ""}
             {pill.text}
           </span>
-          <button
-            className="primary"
+          <Button
             type="button"
             disabled={pill.kind === "checking"}
             onClick={() => void runCascade(endpoint, model, custom)}
           >
             {t("recform.connection.test")}
-          </button>
+          </Button>
         </div>
       </div>
 
-      <label className="form-row">
-        <span>Model</span>
+      <FormRow label="Model" htmlFor="rec-model">
         {useDropdown ? (
-          <select value={model} onChange={(e) => onSelectModel(e.currentTarget.value)}>
-            {models.find((m) => m.id === model) ? null : (
-              <option value={model}>{t("recform.model.current", { model })}</option>
-            )}
+          <Select id="rec-model" aria-label="Model" value={model} onValueChange={onSelectModel}>
+            {model && !models.some((m) => m.id === model) ? (
+              <SelectItem value={model}>{t("recform.model.current", { model })}</SelectItem>
+            ) : null}
             {models.map((m) => (
-              <option key={m.id} value={m.id}>
+              <SelectItem key={m.id} value={m.id}>
                 {modelLabel(m, t)}
-              </option>
+              </SelectItem>
             ))}
-          </select>
+          </Select>
         ) : (
-          <input
+          <TextInput
+            id="rec-model"
             type="text"
             value={model}
             placeholder="gpt-4o-mini-transcribe"
@@ -355,40 +376,35 @@ export function RecognitionForm(props: {
             autoCapitalize="off"
           />
         )}
-      </label>
+      </FormRow>
       {custom ? (
-        <p className="form-hint">{t("recform.hint.customModel")}</p>
+        <p className="m-0 text-xs text-text-faint">{t("recform.hint.customModel")}</p>
       ) : discoveryUnavailable ? (
-        <p className="form-hint">{t("recform.hint.noDiscovery")}</p>
+        <p className="m-0 text-xs text-text-faint">{t("recform.hint.noDiscovery")}</p>
       ) : null}
 
       {/* Path preference: shown only when more than one path is proven. */}
       {profile.offers_path_choice && (
-        <div className="form-row">
-          <span>{t("recform.experience")}</span>
-          <div className="seg">
-            <button
-              className={settings.path_preference === "robust" ? "seg-item active" : "seg-item"}
-              onClick={() => void onPathPreference("robust")}
-            >
-              {t("recform.experience.robust")}
-            </button>
-            <button
-              className={settings.path_preference === "realtime" ? "seg-item active" : "seg-item"}
-              onClick={() => void onPathPreference("realtime")}
-            >
-              {t("recform.experience.realtime")}
-            </button>
-          </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-sm text-text-muted">{t("recform.experience")}</span>
+          <SegmentedControl<"robust" | "realtime">
+            aria-label={t("recform.experience")}
+            value={settings.path_preference === "realtime" ? "realtime" : "robust"}
+            onChange={(next) => void onPathPreference(next)}
+            options={[
+              { value: "robust", label: t("recform.experience.robust") },
+              { value: "realtime", label: t("recform.experience.realtime") },
+            ]}
+          />
         </div>
       )}
 
       {/* Fallback model: shown only for realtime-only primary models. */}
       {profile.realtime_only && (
         <>
-          <label className="form-row">
-            <span>Fallback model</span>
-            <input
+          <FormRow label="Fallback model" htmlFor="rec-fallback">
+            <TextInput
+              id="rec-fallback"
               type="text"
               value={settings.fallback_model}
               placeholder="gpt-4o-mini-transcribe"
@@ -396,15 +412,14 @@ export function RecognitionForm(props: {
               spellCheck={false}
               autoCapitalize="off"
             />
-          </label>
-          <p className="form-hint">{t("recform.fallbackHint")}</p>
+          </FormRow>
+          <p className="m-0 text-xs text-text-faint">{t("recform.fallbackHint")}</p>
         </>
       )}
 
-      <label className="form-row">
-        <span>{t("recform.prompts")}</span>
-        <textarea
-          className="form-prompt"
+      <FormRow label={t("recform.prompts")} htmlFor="rec-prompt">
+        <Textarea
+          id="rec-prompt"
           value={prompt}
           placeholder={t("recform.prompt.placeholder")}
           rows={2}
@@ -412,15 +427,15 @@ export function RecognitionForm(props: {
           onBlur={onPromptBlur}
           spellCheck={false}
         />
-      </label>
-      <p className="form-hint">{t("recform.prompt.hint")}</p>
+      </FormRow>
+      <p className="m-0 text-xs text-text-faint">{t("recform.prompt.hint")}</p>
 
-      <p className="form-hint">
+      <p className="m-0 text-xs text-text-faint">
         {t("recform.credential.hint", { store: settings.credential_store_label })}
       </p>
 
       {result && warnings.length > 0 && (
-        <ul className="test-warnings">
+        <ul className="m-0 list-disc pl-[18px] text-xs text-text-muted">
           {warnings.map((w, i) => (
             <li key={i}>{w}</li>
           ))}

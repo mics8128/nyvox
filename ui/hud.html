@@ -4,6 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Nyvox HUD</title>
+    <!-- Synchronous theme bootstrap (see index.html). Keeps the HUD pill from
+         flashing the wrong theme before the settings/event reconcile. -->
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("nyvox.theme.preference") || "system";
+          if (pref !== "light" && pref !== "dark" && pref !== "system") pref = "system";
+          var dark =
+            pref === "dark" ||
+            (pref === "system" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        } catch (e) {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      })();
+    </script>
   </head>
   <body class="hud-body">
     <div id="hud-root"></div>

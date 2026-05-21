@@ -9,6 +9,16 @@ export const es: Catalog = {
   "language.hint": "Idioma de la interfaz de la aplicación.",
   "language.system": "Según el sistema",
 
+  "theme.label": "Apariencia",
+  "theme.hint": "Usa un tema claro u oscuro, o sigue el del sistema.",
+  "theme.system": "Sistema",
+  "theme.light": "Claro",
+  "theme.dark": "Oscuro",
+
+  "search.placeholder": "Buscar ajustes…",
+  "search.aria": "Buscar ajustes",
+  "search.noResults": "No hay ajustes coincidentes",
+
   "general.section.title": "General",
   "general.section.desc": "Revisa el estado actual e inicia el dictado con tu atajo.",
   "general.status.title": "Estado",
@@ -49,6 +59,7 @@ export const es: Catalog = {
   "nav.diagnostics": "Diagnóstico",
   "nav.about": "Acerca de",
   "nav.aria": "Secciones de ajustes",
+  "nav.advanced": "Avanzado",
 
   "recognition.section.title": "Proveedor",
   "recognition.section.desc": "Configura el proveedor de reconocimiento de voz (compatible con OpenAI).",

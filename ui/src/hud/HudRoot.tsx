@@ -4,6 +4,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { cancelActiveSession, dismissHud, getSettings, retryInsertion } from "../lib/api";
 import type { SessionEventPayload } from "../lib/types";
 import { I18nProvider, resolveLocale, type Locale } from "../i18n";
+import {
+  applyPreference,
+  listenThemeChanged,
+  normalizePreference,
+  watchSystemTheme,
+  type ThemePreference,
+} from "../lib/theme";
 import { MiniTheme } from "./themes/MiniTheme";
 import type { HudView } from "./themes/types";
 
@@ -70,21 +77,44 @@ export function HudRoot() {
   const [locale, setLocale] = useState<Locale>("en");
   const viewRef = useRef(view);
   viewRef.current = view;
+  // Latest theme preference, read live by the OS-change watcher.
+  const themePrefRef = useRef<ThemePreference>("system");
 
-  // The HUD is a separate window/entry, so it resolves the active locale itself
-  // from the persisted setting. If settings can't be read (e.g. the DEV fixture
-  // without a Tauri runtime), fall back to the OS-locale resolution of "system".
+  // The HUD is a separate window/entry, so it resolves the active locale + theme
+  // itself from the persisted settings. If settings can't be read (e.g. the DEV
+  // fixture without a Tauri runtime), fall back to "system" resolution.
   useEffect(() => {
     let cancelled = false;
     getSettings()
       .then((settings) => {
-        if (!cancelled) setLocale(resolveLocale(settings.locale));
+        if (cancelled) return;
+        setLocale(resolveLocale(settings.locale));
+        const pref = normalizePreference(settings.theme);
+        themePrefRef.current = pref;
+        applyPreference(pref);
       })
       .catch(() => {
         if (!cancelled) setLocale(resolveLocale("system"));
       });
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  // Follow OS appearance changes (only while preference is "system") and the
+  // backend `theme-changed` broadcast, so the HUD re-themes live without being
+  // hidden/reshown. The bootstrap script already set the correct first paint.
+  useEffect(() => {
+    const stopOsWatch = watchSystemTheme(() => themePrefRef.current);
+    let unlistenTheme: (() => void) | undefined;
+    listenThemeChanged((payload) => {
+      themePrefRef.current = payload.preference;
+    }).then((fn) => {
+      unlistenTheme = fn;
+    });
+    return () => {
+      stopOsWatch();
+      unlistenTheme?.();
     };
   }, []);
 

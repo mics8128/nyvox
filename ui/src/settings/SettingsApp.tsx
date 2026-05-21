@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getDiagnostics, getSettings } from "../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../lib/types";
 import { I18nProvider, resolveLocale, translator } from "../i18n";
+import {
+  applyPreference,
+  listenThemeChanged,
+  normalizePreference,
+  watchSystemTheme,
+  type ThemePreference,
+} from "../lib/theme";
 import { SettingsShell } from "./SettingsShell";
 import { OnboardingWizard } from "./OnboardingWizard";
 
@@ -27,6 +34,37 @@ export function SettingsApp() {
     loadSettings();
     loadDiagnostics();
   }, [loadSettings, loadDiagnostics]);
+
+  // Authoritative theme preference once settings load (decision 2/7).
+  const themePref: ThemePreference =
+    settings.status === "ready" ? normalizePreference(settings.value.theme) : "system";
+  const themePrefRef = useRef<ThemePreference>(themePref);
+  themePrefRef.current = themePref;
+
+  // Reconcile the DOM + cache to the authoritative preference (corrects the
+  // synchronous first-paint bootstrap once the real value is known).
+  useEffect(() => {
+    applyPreference(themePref);
+  }, [themePref]);
+
+  // Follow OS appearance changes only while the preference is "system".
+  useEffect(() => watchSystemTheme(() => themePrefRef.current), []);
+
+  // Cross-window sync: when any window changes the theme, mirror it into the
+  // settings control state (the helper already re-applies the DOM).
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listenThemeChanged((payload) => {
+      setSettings((prev) =>
+        prev.status === "ready"
+          ? { status: "ready", value: { ...prev.value, theme: payload.preference } }
+          : prev,
+      );
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
 
   const locale = resolveLocale(settings.status === "ready" ? settings.value.locale : "system");
   const t = translator(locale);

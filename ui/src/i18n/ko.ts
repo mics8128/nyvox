@@ -9,6 +9,16 @@ export const ko: Catalog = {
   "language.hint": "앱 화면의 표시 언어입니다.",
   "language.system": "시스템 설정 따르기",
 
+  "theme.label": "모양",
+  "theme.hint": "라이트 또는 다크 테마를 사용하거나 시스템 설정을 따릅니다.",
+  "theme.system": "시스템",
+  "theme.light": "라이트",
+  "theme.dark": "다크",
+
+  "search.placeholder": "설정 검색…",
+  "search.aria": "설정 검색",
+  "search.noResults": "일치하는 설정이 없습니다",
+
   "general.section.title": "일반",
   "general.section.desc": "현재 상태를 확인하고 단축키로 받아쓰기를 시작합니다.",
   "general.status.title": "상태",
@@ -49,6 +59,7 @@ export const ko: Catalog = {
   "nav.diagnostics": "진단",
   "nav.about": "정보",
   "nav.aria": "설정 섹션",
+  "nav.advanced": "고급",
 
   "recognition.section.title": "공급자",
   "recognition.section.desc": "음성 인식 공급자를 설정합니다(OpenAI 호환).",

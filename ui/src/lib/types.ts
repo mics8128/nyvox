@@ -29,6 +29,8 @@ export type UiSettings = {
   activation_mode: string;
   // UI display locale: "system" (follow OS) or a supported tag.
   locale: string;
+  // Appearance theme preference: "system" (follow OS), "light", or "dark".
+  theme: string;
   hotkey: string;
   hotkey_binding: string;
   hotkey_binding_label: string;

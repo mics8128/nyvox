@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { saveShareActiveWindowTitle } from "../../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../../lib/types";
-import { Card, Field, Section, StatusBadge } from "../components";
+import { Card, Field, Section, StatusBadge, Toggle } from "../components";
+import { FOCUS_IDS } from "../registry";
 import { useT } from "../../i18n";
 
 export function PrivacySection(props: {
@@ -42,21 +43,20 @@ export function PrivacySection(props: {
 
       <Card title={t("privacy.titleSharing.title")}>
         <Field label={t("privacy.titleSharing.label")} hint={t("privacy.titleSharing.hint")}>
-          <label className="toggle-row">
-            <input
-              type="checkbox"
-              checked={settings.share_active_window_title}
-              disabled={busy}
-              onChange={(e) => toggleTitleSharing(e.currentTarget.checked)}
-            />
-            <span>
-              {settings.share_active_window_title
+          <Toggle
+            id={FOCUS_IDS.titleSharing}
+            checked={settings.share_active_window_title}
+            disabled={busy}
+            aria-label={t("privacy.titleSharing.label")}
+            onChange={toggleTitleSharing}
+            label={
+              settings.share_active_window_title
                 ? t("privacy.titleSharing.on")
-                : t("privacy.titleSharing.off")}
-            </span>
-          </label>
+                : t("privacy.titleSharing.off")
+            }
+          />
         </Field>
-        <p className="muted">
+        <p className="text-sm text-text-muted">
           {settings.share_active_window_title
             ? t("privacy.titleSharing.stateOn")
             : t("privacy.titleSharing.stateOff")}

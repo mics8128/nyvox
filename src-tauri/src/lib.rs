@@ -88,6 +88,8 @@ struct UiSettings {
     activation_mode: &'static str,
     /// UI display locale: the sentinel "system" (follow OS) or a supported tag.
     locale: String,
+    /// Appearance theme preference: "system" (follow OS), "light", or "dark".
+    theme: String,
     hotkey: String,
     hotkey_binding: String,
     hotkey_binding_label: String,
@@ -1092,6 +1094,7 @@ fn to_ui_settings_with_app(app: Option<&AppHandle>, settings: VoiceInputSettings
     UiSettings {
         activation_mode: activation_label(&settings),
         locale: settings.locale.clone(),
+        theme: settings.theme.clone(),
         hotkey: settings.hotkey.clone(),
         hotkey_binding: settings.hotkey_binding.normalized.clone(),
         hotkey_binding_label: platform::display_hotkey_label(&settings.hotkey_binding.normalized),
@@ -1629,6 +1632,66 @@ fn save_locale(app: AppHandle, locale: String) -> Result<UiSettings, String> {
     if let Some(state) = app.try_state::<DesktopIntegrationState>() {
         state.relabel(tray_labels(resolve_native_locale(&settings.locale)));
     }
+    Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
+/// Payload broadcast to all Nyvox windows when the appearance theme changes.
+/// `effective` is a backend best-effort hint; each window re-derives the live
+/// effective theme from its own `prefers-color-scheme` (decision 2/7).
+#[derive(Clone, Serialize)]
+struct ThemeChangedPayload {
+    preference: String,
+    effective: &'static str,
+    revision: u64,
+}
+
+/// Best-effort effective (light/dark) for the given preference. Explicit values
+/// pass through; "system" reads a window's reported OS theme (default dark).
+fn resolve_effective_theme(app: &AppHandle, preference: &str) -> &'static str {
+    match preference {
+        "light" => "light",
+        "dark" => "dark",
+        _ => {
+            let os_light = app
+                .get_webview_window(MAIN_LABEL)
+                .or_else(|| app.get_webview_window(HUD_LABEL))
+                .and_then(|w| w.theme().ok())
+                .map(|t| matches!(t, tauri::Theme::Light))
+                .unwrap_or(false);
+            if os_light {
+                "light"
+            } else {
+                "dark"
+            }
+        }
+    }
+}
+
+/// Persist the appearance theme preference ("system" | "light" | "dark"). This
+/// is a non-secret UI preference stored in settings.json — never the credential
+/// store / Keychain. Broadcasts `theme-changed` only AFTER a successful save so a
+/// failed persist never leaves windows showing an unstored theme (decision 3).
+#[tauri::command]
+fn save_theme(app: AppHandle, theme: String) -> Result<UiSettings, String> {
+    if !nyvox_core::settings::SUPPORTED_THEMES.contains(&theme.as_str()) {
+        return Err(format!("unsupported-theme:{theme}"));
+    }
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.theme = theme.clone();
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    let revision = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let _ = app.emit(
+        "theme-changed",
+        ThemeChangedPayload {
+            effective: resolve_effective_theme(&app, &theme),
+            preference: theme,
+            revision,
+        },
+    );
     Ok(to_ui_settings_with_app(Some(&app), settings))
 }
 
@@ -2733,6 +2796,7 @@ pub fn run() {
             save_fallback_model,
             save_activation_mode,
             save_locale,
+            save_theme,
             save_output_script,
             save_auto_spacing,
             save_punctuation_width,

@@ -14,6 +14,9 @@ pub const DEFAULT_FALLBACK_MODEL: &str = "gpt-4o-mini-transcribe";
 const DEFAULT_HOTKEY: &str = "CmdOrCtrl+Shift+Space";
 /// Sentinel UI locale meaning "follow the OS locale". Resolved by the UI.
 const DEFAULT_LOCALE: &str = "system";
+/// Default appearance theme: "system" follows the OS color scheme (resolved in
+/// the UI); otherwise an explicit "light" / "dark".
+const DEFAULT_THEME: &str = "system";
 const ENV_API_KEY: &str = "NYVOX_API_KEY";
 /// Seeded recognition prompt. `language=zh` returns Simplified across the OpenAI
 /// transcription models, so the default prompt steers Traditional output. Empty
@@ -30,6 +33,10 @@ pub struct VoiceInputSettings {
     /// language). The sentinel "system" follows the OS locale; otherwise a
     /// supported BCP-47-ish tag such as "en", "zh-TW", "zh-CN", "ja", "es".
     pub locale: String,
+    /// Appearance theme preference: "system" (follow OS), "light", or "dark".
+    /// A non-secret UI preference; the effective light/dark theme is resolved per
+    /// window in the UI.
+    pub theme: String,
     pub endpoint_base_url: String,
     /// Primary recognition model (realtime when the profile proves it; otherwise
     /// the batch/SSE model). Chosen from the catalog/discovery dropdown.
@@ -304,6 +311,7 @@ impl Default for VoiceInputSettings {
             hotkey_binding: HotkeyBinding::default(),
             language: LanguagePreference::MixedTraditionalChineseEnglish,
             locale: DEFAULT_LOCALE.to_owned(),
+            theme: DEFAULT_THEME.to_owned(),
             endpoint_base_url: DEFAULT_ENDPOINT_BASE_URL.to_owned(),
             model: DEFAULT_MODEL.to_owned(),
             fallback_model: DEFAULT_FALLBACK_MODEL.to_owned(),
@@ -600,6 +608,7 @@ struct SettingsFile {
     hotkey_binding: String,
     language: String,
     locale: String,
+    theme: String,
     endpoint_base_url: String,
     model: String,
     fallback_model: String,
@@ -643,6 +652,7 @@ impl SettingsFile {
                 .unwrap_or_default(),
             language: parse_language(&self.language),
             locale: normalize_locale(&self.locale),
+            theme: normalize_theme(&self.theme),
             endpoint_base_url: self.endpoint_base_url,
             model: self.model,
             fallback_model: self.fallback_model,
@@ -691,6 +701,7 @@ impl SettingsFile {
                 "  \"hotkey_binding\": \"{}\",\n",
                 "  \"language\": \"{}\",\n",
                 "  \"locale\": \"{}\",\n",
+                "  \"theme\": \"{}\",\n",
                 "  \"endpoint_base_url\": \"{}\",\n",
                 "  \"model\": \"{}\",\n",
                 "  \"fallback_model\": \"{}\",\n",
@@ -729,6 +740,7 @@ impl SettingsFile {
             escape_json(&self.hotkey_binding),
             escape_json(&self.language),
             escape_json(&self.locale),
+            escape_json(&self.theme),
             escape_json(&self.endpoint_base_url),
             escape_json(&self.model),
             escape_json(&self.fallback_model),
@@ -773,6 +785,8 @@ impl SettingsFile {
                 .or_else(|| json_string(input, "hotkey"))?,
             language: json_string(input, "language")?,
             locale: locale.clone(),
+            // Older files predate the theme preference → default "system".
+            theme: json_string(input, "theme").unwrap_or_else(|| DEFAULT_THEME.to_owned()),
             endpoint_base_url: json_string(input, "endpoint_base_url")?,
             model: json_string(input, "model")?,
             partial_transcripts: json_bool(input, "partial_transcripts")?,
@@ -843,6 +857,7 @@ impl From<&VoiceInputSettings> for SettingsFile {
             }
             .to_owned(),
             locale: settings.locale.clone(),
+            theme: settings.theme.clone(),
             endpoint_base_url: settings.endpoint_base_url.clone(),
             model: settings.model.clone(),
             fallback_model: settings.fallback_model.clone(),
@@ -959,6 +974,20 @@ fn normalize_locale(value: &str) -> String {
         trimmed.to_owned()
     } else {
         DEFAULT_LOCALE.to_owned()
+    }
+}
+
+/// Appearance themes the UI understands. "system" follows the OS color scheme.
+pub const SUPPORTED_THEMES: [&str; 3] = ["system", "light", "dark"];
+
+/// Keep a stored theme to "system" / "light" / "dark"; anything else (corrupt or
+/// old value) resolves back to "system" so the UI follows the OS.
+fn normalize_theme(value: &str) -> String {
+    let trimmed = value.trim();
+    if SUPPORTED_THEMES.contains(&trimmed) {
+        trimmed.to_owned()
+    } else {
+        DEFAULT_THEME.to_owned()
     }
 }
 
@@ -1443,6 +1472,59 @@ mod tests {
         assert_eq!(normalize_locale("ko-KR"), DEFAULT_LOCALE);
         assert_eq!(normalize_locale("xx-YY"), DEFAULT_LOCALE);
         assert_eq!(normalize_locale(""), DEFAULT_LOCALE);
+    }
+
+    #[test]
+    fn theme_persists_and_unsupported_normalizes() {
+        // Supported themes survive normalization unchanged.
+        assert_eq!(normalize_theme("system"), "system");
+        assert_eq!(normalize_theme("light"), "light");
+        assert_eq!(normalize_theme("dark"), "dark");
+        // Corrupt / unknown values fall back to the OS-following sentinel.
+        assert_eq!(normalize_theme("midnight"), DEFAULT_THEME);
+        assert_eq!(normalize_theme(""), DEFAULT_THEME);
+
+        // The theme preference round-trips through the settings store as a
+        // non-secret field in settings.json (never the credential store).
+        let temp = std::env::temp_dir().join(format!("nyvox-theme-{}.json", std::process::id()));
+        let store = PersistentSettingsStore::new(&temp);
+        let settings = VoiceInputSettings {
+            theme: "light".to_owned(),
+            ..VoiceInputSettings::default()
+        };
+        store.save(&settings).unwrap();
+        let on_disk = fs::read_to_string(&temp).unwrap();
+        assert!(on_disk.contains("\"theme\": \"light\""));
+        let loaded = store.load().unwrap().settings;
+        assert_eq!(loaded.theme, "light");
+        let _ = fs::remove_file(&temp);
+    }
+
+    #[test]
+    fn older_settings_without_theme_default_to_system() {
+        // A settings file written before the theme field existed loads as
+        // "system" (follow OS) rather than failing to parse.
+        let json = r#"{
+  "activation_mode": "push-to-talk",
+  "hotkey": "CmdOrCtrl+Shift+Space",
+  "language": "mixed-zh-en",
+  "locale": "en",
+  "endpoint_base_url": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini-transcribe",
+  "partial_transcripts": true,
+  "output_mode": "auto-insert",
+  "onboarding_complete": true,
+  "onboarding_dismissed": false,
+  "remote_disclosure_acknowledged": true,
+  "launch_at_login": false,
+  "listening_paused": false,
+  "min_recording_ms": 350,
+  "max_recording_ms": 60000,
+  "pre_roll_ms": 250,
+  "post_roll_ms": 250
+}"#;
+        let loaded = SettingsFile::from_json(json).unwrap().into_settings();
+        assert_eq!(loaded.theme, DEFAULT_THEME);
     }
 
     #[test]

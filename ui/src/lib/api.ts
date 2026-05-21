@@ -80,6 +80,13 @@ export function saveLocale(locale: string): Promise<UiSettings> {
   return invoke<UiSettings>("save_locale", { locale });
 }
 
+// Persist the appearance theme preference ("system" | "light" | "dark"). A
+// non-secret UI preference stored in settings.json; the backend broadcasts
+// `theme-changed` to all windows after a successful save.
+export function saveTheme(theme: "system" | "light" | "dark"): Promise<UiSettings> {
+  return invoke<UiSettings>("save_theme", { theme });
+}
+
 export function saveRecognitionPrompt(prompt: string): Promise<UiSettings> {
   return invoke<UiSettings>("save_recognition_prompt", { prompt });
 }
