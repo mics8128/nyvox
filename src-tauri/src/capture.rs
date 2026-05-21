@@ -1227,10 +1227,18 @@ impl Worker {
             Ok(segment) => segment,
             Err(_) => return,
         };
+        // HUD waveform reflects the RAW input loudness — captured here, before the
+        // cleaner applies any gain — so AGC boosting never inflates the bar. Computed
+        // only when we are about to emit (throttled by LEVEL_CADENCE).
+        let now = Instant::now();
+        let will_emit = now.duration_since(self.last_level) >= LEVEL_CADENCE;
+        let raw_level = will_emit.then(|| normalize_level(rms_dbfs(&canonical.pcm_i16)));
+
         // Buffered/batch path: clean every frame but keep the whole utterance in
         // the buffer (leading/trailing silence is only attenuated, never dropped),
-        // so the batch recognizer never loses spoken words.
-        self.cleaner.process_frame(&mut canonical.pcm_i16);
+        // so the batch recognizer never loses spoken words. The returned gate state
+        // drives whether the HUD bar is flattened (non-speech) below.
+        let gate = self.cleaner.process_frame(&mut canonical.pcm_i16);
         if let Some(tx) = self.realtime_tx.clone() {
             let command = RealtimeCaptureCommand::Frame {
                 samples: samples.to_vec(),
@@ -1243,10 +1251,15 @@ impl Worker {
         }
         self.buffer.push_samples(&canonical.pcm_i16);
 
-        let now = Instant::now();
-        if now.duration_since(self.last_level) >= LEVEL_CADENCE {
+        if will_emit {
             self.last_level = now;
-            let level = normalize_level(rms_dbfs(&canonical.pcm_i16));
+            // Show real input loudness while the gate is open; flatten it while the
+            // gate is closed so the bar reflects "is my voice being captured" without
+            // AGC inflation or showing pure background noise.
+            let level = match gate {
+                GateState::Open => raw_level.unwrap_or(0.0),
+                GateState::Closed => 0.0,
+            };
             let _ = self
                 .session
                 .emit_audio_level(level, self.buffer.total_recorded_duration());
