@@ -91,6 +91,7 @@ pub enum CaptureCommand {
     /// over the batch path. Carries the stable code for diagnostics only — no
     /// terminal HUD failure has been emitted.
     RealtimeFailed {
+        display_gen: u64,
         code: StableErrorCode,
         preserved_text: String,
     },
@@ -217,8 +218,8 @@ fn realtime_failure_is_recoverable(code: StableErrorCode) -> bool {
 /// routing contract is unit-testable without a Tauri `AppHandle`.
 #[derive(Debug, PartialEq, Eq)]
 enum RealtimeFailureAction {
-    /// Session superseded/cancelled (`recognition_gen` moved on): drop silently so
-    /// a stale failure never reaches the HUD and no second terminal outcome runs.
+    /// Session cancelled (`cancel_gen` moved on): drop silently so a cancelled
+    /// recognition never reaches the HUD and no second terminal outcome runs.
     Drop,
     /// Recoverable: defer to the capture worker for batch recognition. No terminal
     /// HUD state is written here.
@@ -241,34 +242,65 @@ fn decide_realtime_failure(
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecognitionGenerationState {
+    owns_hud: bool,
+    can_deliver_final: bool,
+}
+
+#[cfg(test)]
+fn recognition_generation_state(
+    display_gen: u64,
+    current_display_gen: u64,
+    cancel_generation: u64,
+    current_cancel_generation: u64,
+) -> RecognitionGenerationState {
+    RecognitionGenerationState {
+        owns_hud: display_gen == current_display_gen,
+        can_deliver_final: cancel_generation == current_cancel_generation,
+    }
+}
+
 /// Terminal-or-defer decision for a realtime worker failure. A recoverable
 /// failure is handed back to the capture [`Worker`] (which recognizes the
 /// buffered audio over the batch path) *without* writing a terminal HUD state; a
 /// non-recoverable failure surfaces the recovery card directly. Either way, a
-/// session that has been superseded/cancelled (`recognition_gen` moved on) is
-/// dropped silently so a stale failure never reaches the HUD.
+/// session that has been cancelled (`cancel_gen` moved on) is dropped silently
+/// so a cancelled failure never reaches the HUD.
 fn fail_or_defer(
     app: &AppHandle,
     control_tx: &Sender<CaptureCommand>,
+    display_gen: u64,
     code: StableErrorCode,
-    recognition_gen: &Arc<AtomicU64>,
-    gen: u64,
+    cancel_gen: &Arc<AtomicU64>,
+    cancel_generation: u64,
 ) {
-    fail_or_defer_with_text(app, control_tx, code, "", recognition_gen, gen);
+    fail_or_defer_with_text(
+        app,
+        control_tx,
+        display_gen,
+        code,
+        "",
+        cancel_gen,
+        cancel_generation,
+    );
 }
 
 fn fail_or_defer_with_text(
     app: &AppHandle,
     control_tx: &Sender<CaptureCommand>,
+    display_gen: u64,
     code: StableErrorCode,
     preserved_text: &str,
-    recognition_gen: &Arc<AtomicU64>,
-    gen: u64,
+    cancel_gen: &Arc<AtomicU64>,
+    cancel_generation: u64,
 ) {
-    match decide_realtime_failure(code, gen, recognition_gen.load(Ordering::SeqCst)) {
+    match decide_realtime_failure(code, cancel_generation, cancel_gen.load(Ordering::SeqCst)) {
         RealtimeFailureAction::Drop => {}
         RealtimeFailureAction::Defer(code) => {
             let _ = control_tx.send(CaptureCommand::RealtimeFailed {
+                display_gen,
                 code,
                 preserved_text: preserved_text.to_owned(),
             });
@@ -298,37 +330,52 @@ fn to_capture_limits(s: &CaptureLimitSettings) -> CaptureLimits {
     }
 }
 
-/// Transcribe a completed capture off the worker thread. `gen` is the value of
-/// `recognition_gen` captured at spawn time; if it changes (cancel / new session)
-/// the result is discarded so a stale recognition never updates the HUD.
+/// Transcribe a completed capture off the worker thread. `display_gen` decides
+/// whether this recognition still owns HUD/live-preview updates; `cancel_gen`
+/// decides whether the recognition is still allowed to deliver final text.
 fn spawn_recognition(
     app: AppHandle,
     segment: AudioSegment,
-    gen: u64,
+    display_gen: u64,
     recognition_gen: Arc<AtomicU64>,
+    cancel_generation: u64,
+    cancel_gen: Arc<AtomicU64>,
     preserved_text: String,
 ) {
-    std::thread::spawn(move || run_recognition(app, segment, gen, recognition_gen, preserved_text));
+    std::thread::spawn(move || {
+        run_recognition(
+            app,
+            segment,
+            display_gen,
+            recognition_gen,
+            cancel_generation,
+            cancel_gen,
+            preserved_text,
+        )
+    });
 }
 
 fn run_recognition(
     app: AppHandle,
     segment: AudioSegment,
-    gen: u64,
+    display_gen: u64,
     recognition_gen: Arc<AtomicU64>,
+    cancel_generation: u64,
+    cancel_gen: Arc<AtomicU64>,
     preserved_text: String,
 ) {
-    let valid = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == gen;
+    let owns_hud = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == display_gen;
+    let not_cancelled = |cg: &Arc<AtomicU64>| cg.load(Ordering::SeqCst) == cancel_generation;
 
     let settings = load_settings(&app);
     if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
-        if valid(&recognition_gen) {
+        if owns_hud(&recognition_gen) && not_cancelled(&cancel_gen) {
             emit_failure(&app, StableErrorCode::ConfigurationMissing, &preserved_text);
         }
         return;
     }
     let Some(credential) = current_credential(&app) else {
-        if valid(&recognition_gen) {
+        if owns_hud(&recognition_gen) && not_cancelled(&cancel_gen) {
             emit_failure(&app, StableErrorCode::CredentialMissing, &preserved_text);
         }
         return;
@@ -337,7 +384,7 @@ fn run_recognition(
     let engine = match OpenAiCompatibleEngine::new(build_engine_config(&settings, &credential)) {
         Ok(engine) => engine,
         Err(code) => {
-            if valid(&recognition_gen) {
+            if owns_hud(&recognition_gen) && not_cancelled(&cancel_gen) {
                 emit_failure(&app, code, &preserved_text);
             }
             return;
@@ -355,7 +402,7 @@ fn run_recognition(
     } else if !settings.fallback_model.trim().is_empty() {
         Some(settings.fallback_model.trim().to_owned())
     } else {
-        if valid(&recognition_gen) {
+        if owns_hud(&recognition_gen) && not_cancelled(&cancel_gen) {
             emit_failure(&app, StableErrorCode::RealtimeUnavailable, &preserved_text);
         }
         return;
@@ -376,12 +423,15 @@ fn run_recognition(
     let result = if should_stream {
         let app_cb = app.clone();
         let rg_cb = recognition_gen.clone();
+        let cg_cb = cancel_gen.clone();
         let last = &mut last_partial;
         let streamed = engine.transcribe_stream_required(
             &segment,
             &options,
             &mut move |tr: TranscriptResult| {
-                if rg_cb.load(Ordering::SeqCst) == gen {
+                if rg_cb.load(Ordering::SeqCst) == display_gen
+                    && cg_cb.load(Ordering::SeqCst) == cancel_generation
+                {
                     *last = tr.text.clone();
                     emit_partial(&app_cb, tr.text);
                 }
@@ -398,15 +448,25 @@ fn run_recognition(
         engine.transcribe_batch(&segment, &options)
     };
 
-    if !valid(&recognition_gen) {
+    if !not_cancelled(&cancel_gen) {
         return;
     }
 
     match result {
         Ok(transcript) => {
-            handle_final_text(&app, &settings, &transcript.text, &recognition_gen, gen);
+            handle_final_text(
+                &app,
+                &settings,
+                &transcript.text,
+                &recognition_gen,
+                display_gen,
+            );
         }
-        Err(code) => emit_failure(&app, code, &last_partial),
+        Err(code) => {
+            if owns_hud(&recognition_gen) {
+                emit_failure(&app, code, &last_partial);
+            }
+        }
     }
     if settings.developer_mode {
         eprintln!("[recognition] diagnostics: {:?}", engine.diagnostics());
@@ -416,13 +476,24 @@ fn run_recognition(
 fn spawn_realtime_recognition(
     app: AppHandle,
     control_tx: Sender<CaptureCommand>,
-    gen: u64,
+    display_gen: u64,
     recognition_gen: Arc<AtomicU64>,
+    cancel_generation: u64,
+    cancel_gen: Arc<AtomicU64>,
     warm_session: Option<Box<dyn RealtimeTranscriptionSession + Send>>,
 ) -> SyncSender<RealtimeCaptureCommand> {
     let (tx, rx) = std::sync::mpsc::sync_channel(REALTIME_QUEUE_CAPACITY);
     std::thread::spawn(move || {
-        run_realtime_recognition(app, control_tx, rx, gen, recognition_gen, warm_session)
+        run_realtime_recognition(
+            app,
+            control_tx,
+            rx,
+            display_gen,
+            recognition_gen,
+            cancel_generation,
+            cancel_gen,
+            warm_session,
+        )
     });
     tx
 }
@@ -431,19 +502,22 @@ fn run_realtime_recognition(
     app: AppHandle,
     control_tx: Sender<CaptureCommand>,
     rx: Receiver<RealtimeCaptureCommand>,
-    gen: u64,
+    display_gen: u64,
     recognition_gen: Arc<AtomicU64>,
+    cancel_generation: u64,
+    cancel_gen: Arc<AtomicU64>,
     warm_session: Option<Box<dyn RealtimeTranscriptionSession + Send>>,
 ) {
-    let valid = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == gen;
+    let not_cancelled = |cg: &Arc<AtomicU64>| cg.load(Ordering::SeqCst) == cancel_generation;
     let settings = load_settings(&app);
     if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
         fail_or_defer(
             &app,
             &control_tx,
+            display_gen,
             StableErrorCode::ConfigurationMissing,
-            &recognition_gen,
-            gen,
+            &cancel_gen,
+            cancel_generation,
         );
         return;
     }
@@ -451,9 +525,10 @@ fn run_realtime_recognition(
         fail_or_defer(
             &app,
             &control_tx,
+            display_gen,
             StableErrorCode::CredentialMissing,
-            &recognition_gen,
-            gen,
+            &cancel_gen,
+            cancel_generation,
         );
         return;
     };
@@ -467,7 +542,14 @@ fn run_realtime_recognition(
     let realtime_model = match config.realtime_model(&recognition_options) {
         Ok(model) => model,
         Err(code) => {
-            fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+            fail_or_defer(
+                &app,
+                &control_tx,
+                display_gen,
+                code,
+                &cancel_gen,
+                cancel_generation,
+            );
             return;
         }
     };
@@ -485,14 +567,28 @@ fn run_realtime_recognition(
         let engine = match OpenAiCompatibleEngine::new(config) {
             Ok(engine) => engine,
             Err(code) => {
-                fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+                fail_or_defer(
+                    &app,
+                    &control_tx,
+                    display_gen,
+                    code,
+                    &cancel_gen,
+                    cancel_generation,
+                );
                 return;
             }
         };
         match engine.open_realtime_session(&realtime_options) {
             Ok(session) => session,
             Err(code) => {
-                fail_or_defer(&app, &control_tx, code, &recognition_gen, gen);
+                fail_or_defer(
+                    &app,
+                    &control_tx,
+                    display_gen,
+                    code,
+                    &cancel_gen,
+                    cancel_generation,
+                );
                 return;
             }
         }
@@ -507,7 +603,7 @@ fn run_realtime_recognition(
     let mut partials = PartialTranscriptCoalescer::new(PARTIAL_CADENCE);
 
     while let Ok(command) = rx.recv() {
-        if !valid(&recognition_gen) {
+        if !not_cancelled(&cancel_gen) {
             let _ = session.close();
             return;
         }
@@ -556,10 +652,11 @@ fn run_realtime_recognition(
                         fail_or_defer_with_text(
                             &app,
                             &control_tx,
+                            display_gen,
                             code,
                             &transcript_state.preserved_text(),
-                            &recognition_gen,
-                            gen,
+                            &cancel_gen,
+                            cancel_generation,
                         );
                         return;
                     }
@@ -573,7 +670,9 @@ fn run_realtime_recognition(
                             &mut transcript_state,
                             &mut partials,
                             &recognition_gen,
-                            gen,
+                            display_gen,
+                            &cancel_gen,
+                            cancel_generation,
                         ) {
                             RealtimeEventOutcome::Continue => {}
                             RealtimeEventOutcome::Finished => {
@@ -585,10 +684,11 @@ fn run_realtime_recognition(
                                 fail_or_defer_with_text(
                                     &app,
                                     &control_tx,
+                                    display_gen,
                                     code,
                                     &transcript_state.preserved_text(),
-                                    &recognition_gen,
-                                    gen,
+                                    &cancel_gen,
+                                    cancel_generation,
                                 );
                                 return;
                             }
@@ -599,10 +699,11 @@ fn run_realtime_recognition(
                             fail_or_defer_with_text(
                                 &app,
                                 &control_tx,
+                                display_gen,
                                 code,
                                 &transcript_state.preserved_text(),
-                                &recognition_gen,
-                                gen,
+                                &cancel_gen,
+                                cancel_generation,
                             );
                             return;
                         }
@@ -616,10 +717,11 @@ fn run_realtime_recognition(
                     fail_or_defer_with_text(
                         &app,
                         &control_tx,
+                        display_gen,
                         code,
                         &transcript_state.preserved_text(),
-                        &recognition_gen,
-                        gen,
+                        &cancel_gen,
+                        cancel_generation,
                     );
                     return;
                 }
@@ -634,10 +736,11 @@ fn run_realtime_recognition(
                         fail_or_defer_with_text(
                             &app,
                             &control_tx,
+                            display_gen,
                             StableErrorCode::RecognitionTimeout,
                             &transcript_state.preserved_text(),
-                            &recognition_gen,
-                            gen,
+                            &cancel_gen,
+                            cancel_generation,
                         );
                         return;
                     }
@@ -649,7 +752,9 @@ fn run_realtime_recognition(
                             &mut transcript_state,
                             &mut partials,
                             &recognition_gen,
-                            gen,
+                            display_gen,
+                            &cancel_gen,
+                            cancel_generation,
                         ) {
                             RealtimeEventOutcome::Continue => {}
                             RealtimeEventOutcome::Finished => {
@@ -661,10 +766,11 @@ fn run_realtime_recognition(
                                 fail_or_defer_with_text(
                                     &app,
                                     &control_tx,
+                                    display_gen,
                                     code,
                                     &transcript_state.preserved_text(),
-                                    &recognition_gen,
-                                    gen,
+                                    &cancel_gen,
+                                    cancel_generation,
                                 );
                                 return;
                             }
@@ -677,10 +783,11 @@ fn run_realtime_recognition(
                             fail_or_defer_with_text(
                                 &app,
                                 &control_tx,
+                                display_gen,
                                 code,
                                 &transcript_state.preserved_text(),
-                                &recognition_gen,
-                                gen,
+                                &cancel_gen,
+                                cancel_generation,
                             );
                             return;
                         }
@@ -921,23 +1028,29 @@ fn handle_realtime_event(
     transcript_state: &mut RealtimeTranscriptState,
     partials: &mut PartialTranscriptCoalescer,
     recognition_gen: &Arc<AtomicU64>,
-    gen: u64,
+    display_gen: u64,
+    cancel_gen: &Arc<AtomicU64>,
+    cancel_generation: u64,
 ) -> RealtimeEventOutcome {
+    let owns_hud = recognition_gen.load(Ordering::SeqCst) == display_gen;
+    let not_cancelled = cancel_gen.load(Ordering::SeqCst) == cancel_generation;
     match transcript_state.apply(event) {
         RealtimeTranscriptUpdate::Continue => RealtimeEventOutcome::Continue,
         RealtimeTranscriptUpdate::Preview(text) => {
-            if settings.partial_transcripts {
+            if owns_hud && not_cancelled && settings.partial_transcripts {
                 partials.push(app, text);
             }
             RealtimeEventOutcome::Continue
         }
         RealtimeTranscriptUpdate::Final(text) => {
-            partials.flush(app);
-            if recognition_gen.load(Ordering::SeqCst) == gen {
-                handle_final_text(app, settings, &text, recognition_gen, gen);
+            if not_cancelled {
+                if owns_hud {
+                    partials.flush(app);
+                }
+                handle_final_text(app, settings, &text, recognition_gen, display_gen);
                 RealtimeEventOutcome::Finished
             } else {
-                // Session superseded/cancelled; stop without a terminal write.
+                // Session cancelled; stop without a terminal write.
                 RealtimeEventOutcome::Failed(StableErrorCode::RealtimeProtocolError)
             }
         }
@@ -988,8 +1101,9 @@ fn handle_final_text(
     settings: &nyvox_core::settings::VoiceInputSettings,
     text: &str,
     recognition_gen: &Arc<AtomicU64>,
-    gen: u64,
+    display_gen: u64,
 ) {
+    let owns_hud = recognition_gen.load(Ordering::SeqCst) == display_gen;
     let processed = BasicTextPostProcessor::default().process_final(
         text,
         TextProfile {
@@ -998,10 +1112,9 @@ fn handle_final_text(
         },
     );
     if processed.is_empty {
-        emit(app, "state-transition", "empty", None, None, None);
-        return;
-    }
-    if recognition_gen.load(Ordering::SeqCst) != gen {
+        if owns_hud {
+            emit(app, "state-transition", "empty", None, None, None);
+        }
         return;
     }
     let main_focused = app
@@ -1023,11 +1136,9 @@ fn handle_final_text(
         text: processed.text.clone(),
         output_mode: mode,
     });
-    if recognition_gen.load(Ordering::SeqCst) != gen {
-        return;
-    }
+    let owns_hud = recognition_gen.load(Ordering::SeqCst) == display_gen;
     match insert_res.status {
-        InsertionStatus::Inserted => emit(
+        InsertionStatus::Inserted if owns_hud => emit(
             app,
             "final-transcript",
             "success",
@@ -1035,7 +1146,7 @@ fn handle_final_text(
             None,
             Some("session-inserted".to_owned()),
         ),
-        InsertionStatus::CopiedToClipboard => emit(
+        InsertionStatus::CopiedToClipboard if owns_hud => emit(
             app,
             "final-transcript",
             "success",
@@ -1043,11 +1154,20 @@ fn handle_final_text(
             None,
             Some("session-copied".to_owned()),
         ),
-        InsertionStatus::SkippedEmpty => emit(app, "state-transition", "empty", None, None, None),
-        InsertionStatus::Failed(StableErrorCode::SecureInputBlocked) => {
-            emit_failure(app, StableErrorCode::SecureInputBlocked, &processed.text);
+        InsertionStatus::SkippedEmpty if owns_hud => {
+            emit(app, "state-transition", "empty", None, None, None)
         }
-        InsertionStatus::Failed(other_code) => emit_failure(app, other_code, &processed.text),
+        InsertionStatus::Failed(StableErrorCode::SecureInputBlocked) => {
+            if owns_hud {
+                emit_failure(app, StableErrorCode::SecureInputBlocked, &processed.text);
+            }
+        }
+        InsertionStatus::Failed(other_code) => {
+            if owns_hud {
+                emit_failure(app, other_code, &processed.text);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1170,8 +1290,12 @@ struct Worker {
     seq: u64,
     next_session_id: u64,
     next_segment_id: u64,
-    /// Bumped on new session / cancel to invalidate any in-flight recognition.
+    /// Bumped on new session so stale recognitions no longer own HUD/live-preview
+    /// updates. Final text delivery is controlled by `cancel_gen`.
     recognition_gen: Arc<AtomicU64>,
+    /// Bumped only on explicit cancellation so a newer recording does not discard
+    /// an older recognition that is still finishing.
+    cancel_gen: Arc<AtomicU64>,
     realtime_tx: Option<SyncSender<RealtimeCaptureCommand>>,
     realtime_degraded: Option<StableErrorCode>,
     realtime_preserved_text: String,
@@ -1212,6 +1336,7 @@ impl Worker {
             next_session_id: 1,
             next_segment_id: 1,
             recognition_gen: Arc::new(AtomicU64::new(0)),
+            cancel_gen: Arc::new(AtomicU64::new(0)),
             realtime_tx: None,
             realtime_degraded: None,
             realtime_preserved_text: String::new(),
@@ -1230,9 +1355,10 @@ impl Worker {
             CaptureCommand::Cancel => self.on_cancel(),
             CaptureCommand::TailElapsed { session_id } => self.on_tail_elapsed(session_id),
             CaptureCommand::RealtimeFailed {
+                display_gen,
                 code,
                 preserved_text,
-            } => self.on_realtime_failed(code, preserved_text),
+            } => self.on_realtime_failed(display_gen, code, preserved_text),
         }
     }
 
@@ -1255,6 +1381,7 @@ impl Worker {
     fn on_cancel(&mut self) {
         // Invalidate any in-flight recognition so its result is discarded.
         self.recognition_gen.fetch_add(1, Ordering::SeqCst);
+        self.cancel_gen.fetch_add(1, Ordering::SeqCst);
         self.awaiting_realtime_final = false;
         if !self.recording {
             return;
@@ -1274,7 +1401,15 @@ impl Worker {
     /// had already handed off finalization we run the batch fallback now against
     /// the still-buffered audio. A superseded/cancelled session (not recording and
     /// not awaiting a final) is ignored.
-    fn on_realtime_failed(&mut self, code: StableErrorCode, preserved_text: String) {
+    fn on_realtime_failed(
+        &mut self,
+        display_gen: u64,
+        code: StableErrorCode,
+        preserved_text: String,
+    ) {
+        if self.recognition_gen.load(Ordering::SeqCst) != display_gen {
+            return;
+        }
         self.realtime_tx = None;
         if !preserved_text.trim().is_empty() {
             self.realtime_preserved_text = preserved_text;
@@ -1397,7 +1532,8 @@ impl Worker {
     }
 
     fn begin_recording(&mut self) {
-        // A new session invalidates any recognition still running from a prior one.
+        // A new session takes ownership of HUD/live-preview updates. It does not
+        // cancel older in-flight recognition; those may still deliver final text.
         self.recognition_gen.fetch_add(1, Ordering::SeqCst);
 
         // Start the microphone warming up FIRST. CoreAudio input-unit startup is
@@ -1435,6 +1571,7 @@ impl Worker {
             .dropped_frames
             .store(0, Ordering::Relaxed);
         let gen = self.recognition_gen.load(Ordering::SeqCst);
+        let cancel_generation = self.cancel_gen.load(Ordering::SeqCst);
         // Pick the path from the persisted profile + the user's path preference
         // (D6). Realtime is used only when a fresh profile proves it AND it is
         // preferred (or is the only proven path). When the profile is stale/unknown
@@ -1452,6 +1589,8 @@ impl Worker {
                 self.control_tx.clone(),
                 gen,
                 Arc::clone(&self.recognition_gen),
+                cancel_generation,
+                Arc::clone(&self.cancel_gen),
                 warm_session,
             ))
         } else {
@@ -1548,11 +1687,14 @@ impl Worker {
             self.dispatch_downgraded(code);
         }
         let gen = self.recognition_gen.load(Ordering::SeqCst);
+        let cancel_generation = self.cancel_gen.load(Ordering::SeqCst);
         spawn_recognition(
             self.app.clone(),
             segment,
             gen,
             Arc::clone(&self.recognition_gen),
+            cancel_generation,
+            Arc::clone(&self.cancel_gen),
             self.realtime_preserved_text.clone(),
         );
     }
@@ -1831,13 +1973,27 @@ mod tests {
     }
 
     #[test]
-    fn superseded_session_drops_realtime_failure() {
-        // A recoverable code on a stale generation must neither emit a terminal
-        // failure nor trigger a second (batch) terminal outcome.
+    fn cancelled_session_drops_realtime_failure() {
+        // A recoverable code on a cancelled generation must neither emit a
+        // terminal failure nor trigger a second (batch) terminal outcome.
         assert_eq!(
             decide_realtime_failure(StableErrorCode::RealtimeProtocolError, 3, 4),
             RealtimeFailureAction::Drop,
         );
+    }
+
+    #[test]
+    fn newer_session_keeps_old_final_delivery_but_takes_hud() {
+        let state = recognition_generation_state(3, 4, 9, 9);
+        assert!(!state.owns_hud);
+        assert!(state.can_deliver_final);
+    }
+
+    #[test]
+    fn explicit_cancel_blocks_old_final_delivery() {
+        let state = recognition_generation_state(3, 4, 9, 10);
+        assert!(!state.owns_hud);
+        assert!(!state.can_deliver_final);
     }
 
     #[test]
