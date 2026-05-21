@@ -542,6 +542,9 @@ function genericModifierToken(token: string): string {
     case "LAlt":
     case "RAlt":
       return "Alt";
+    case "LSuper":
+    case "RSuper":
+      return "CmdOrCtrl";
     default:
       return token;
   }
@@ -561,9 +564,13 @@ function keyToken(event: KeyboardEvent, options: { commandAsCmdOrCtrl: boolean }
       return "LAlt";
     case "AltRight":
       return "RAlt";
+    // Keep the Command side here; a single bare modifier stays side-specific
+    // (e.g. right Command), while chords are normalized to generic in
+    // normalizeBrowserBinding so they route through the standard backend.
     case "MetaLeft":
+      return options.commandAsCmdOrCtrl ? "LSuper" : null;
     case "MetaRight":
-      return options.commandAsCmdOrCtrl ? "CmdOrCtrl" : null;
+      return options.commandAsCmdOrCtrl ? "RSuper" : null;
     case "Space":
       return "Space";
     case "Escape":

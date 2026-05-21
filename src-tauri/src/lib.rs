@@ -1232,7 +1232,7 @@ fn hotkey_error_message(error: &str) -> String {
         }
         "reserved-hotkey-bare-shift" => "Shift 單鍵太容易干擾輸入，不能設為快捷鍵".to_owned(),
         "reserved-hotkey-left-system-modifier" => {
-            "左側 Ctrl 單鍵會干擾常用系統操作，請改用右側修飾鍵".to_owned()
+            "左側修飾鍵單鍵會干擾常用系統操作，請改用右側修飾鍵".to_owned()
         }
         "reserved-hotkey-win" => "Win 鍵容易觸發系統行為，不能設為快捷鍵".to_owned(),
         "reserved-hotkey-alt-f4" => "Alt+F4 是系統關閉視窗的快捷鍵，不能設為快捷鍵".to_owned(),
