@@ -5,7 +5,7 @@ mod platform;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nyvox_core::diagnostics::{
@@ -74,6 +74,10 @@ const REALTIME_WARM_SESSION_TTL: Duration = Duration::from_secs(50 * 60);
 const REALTIME_WARM_POLL: Duration = Duration::from_secs(2);
 /// Back-off after a failed warm open (e.g. transient network) before retrying.
 const REALTIME_WARM_RETRY_BACKOFF: Duration = Duration::from_secs(5);
+/// Settings-side connection probes should fail fast; real recognition keeps the
+/// engine default timeout through `build_engine_config`.
+const CONNECTION_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+const CONNECTION_COMMAND_TIMEOUT: Duration = Duration::from_secs(18);
 
 // ---------------------------------------------------------------------------
 // UI DTOs (mirror ui/src/lib/types.ts)
@@ -1728,6 +1732,16 @@ pub(crate) fn build_engine_config(
     }
 }
 
+fn build_connection_probe_config(
+    settings: &VoiceInputSettings,
+    credential: &ApiKeyCredential,
+) -> OpenAiCompatibleConfig {
+    OpenAiCompatibleConfig {
+        timeout: CONNECTION_PROBE_TIMEOUT,
+        ..build_engine_config(settings, credential)
+    }
+}
+
 /// Discover the configured endpoint's model ids via `GET /v1/models`. One call
 /// that doubles as the API-key auth check, reachability check, and discovery.
 /// Returns ids intersected with the catalog (annotated) plus unknown ids as
@@ -1744,11 +1758,12 @@ async fn discover_models(app: AppHandle) -> DiscoverModelsResult {
     };
 
     let settings_for_probe = settings.clone();
-    let discovery = tauri::async_runtime::spawn_blocking(move || {
-        let config = build_engine_config(&settings_for_probe, &credential);
-        OpenAiCompatibleEngine::new(config).map(|engine| engine.discover_models())
-    })
-    .await;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let config = build_connection_probe_config(&settings_for_probe, &credential);
+        let _ = tx.send(OpenAiCompatibleEngine::new(config).map(|engine| engine.discover_models()));
+    });
+    let discovery = rx.recv_timeout(CONNECTION_COMMAND_TIMEOUT);
 
     let ids = match discovery {
         Ok(Ok(Ok(ids))) => ids,
@@ -1771,7 +1786,10 @@ async fn discover_models(app: AppHandle) -> DiscoverModelsResult {
             };
         }
         Ok(Err(code)) => return discover_failure(code),
-        Err(_) => return discover_failure(StableErrorCode::Internal),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            return discover_failure(StableErrorCode::RecognitionTimeout)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => return discover_failure(StableErrorCode::Internal),
     };
 
     let models = build_model_choices(&ids);
@@ -1848,8 +1866,9 @@ async fn resolve_recognition_connection(app: AppHandle) -> ConnectionTestResult 
     let measured_endpoint = settings.endpoint_base_url.clone();
     let measured_model = settings.model.clone();
     let settings_for_probe = settings.clone();
-    let probe = tauri::async_runtime::spawn_blocking(move || {
-        let config = build_engine_config(&settings_for_probe, &credential);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let config = build_connection_probe_config(&settings_for_probe, &credential);
         let options = RecognitionOptions {
             language_preference: settings_for_probe.language,
             model: None,
@@ -1857,14 +1876,19 @@ async fn resolve_recognition_connection(app: AppHandle) -> ConnectionTestResult 
             context_title_prompt: None,
             partial_transcripts: true,
         };
-        OpenAiCompatibleEngine::new(config).map(|engine| engine.resolve_capabilities(&options))
-    })
-    .await;
+        let _ = tx.send(OpenAiCompatibleEngine::new(config).map(|engine| engine.resolve_capabilities(&options)));
+    });
+    let probe = rx.recv_timeout(CONNECTION_COMMAND_TIMEOUT);
 
     let report = match probe {
         Ok(Ok(report)) => report,
         Ok(Err(code)) => return ConnectionTestResult::failure(code),
-        Err(_) => return ConnectionTestResult::failure(StableErrorCode::Internal),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            return ConnectionTestResult::failure(StableErrorCode::RecognitionTimeout)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return ConnectionTestResult::failure(StableErrorCode::Internal)
+        }
     };
 
     // The resolution is authoritative: persist the profile against the

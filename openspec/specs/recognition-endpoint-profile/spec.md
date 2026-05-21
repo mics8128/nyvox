@@ -5,10 +5,10 @@ Defines recognition model catalog and endpoint profile behavior used to select b
 
 ## Requirements
 ### Requirement: Built-in recognition model catalog
-The system SHALL ship a built-in catalog of known OpenAI transcription models, where each entry records its supported recognition paths (batch, SSE, realtime), the realtime session shape that actually streams (`continuous` or `server-vad`), whether a batch fallback path exists, and curated speed/quality hints. The catalog SHALL be the authoritative source of capability for a known model id without any network probe.
+The system SHALL ship a built-in catalog of known OpenAI transcription models, where each entry records its supported recognition paths (batch, SSE, realtime), the realtime session shape that actually streams (`continuous` or `server-vad`), whether a batch fallback path exists, and curated speed/quality hints. The catalog SHALL be the authoritative model capability source for known ids on the default OpenAI endpoint; custom OpenAI-compatible endpoints may require endpoint-specific transport verification before a path is advertised.
 
 #### Scenario: Known model resolved from catalog
-- **WHEN** the selected model id matches a catalog entry
+- **WHEN** the selected model id matches a catalog entry on the default OpenAI endpoint
 - **THEN** the system uses the catalog's supported paths and realtime session shape to drive selection and runtime without performing a behavioral probe
 
 #### Scenario: Realtime-only model marked without batch fallback
@@ -47,15 +47,15 @@ For the default OpenAI endpoint, the system SHALL present the model as a dropdow
 - **THEN** the system selects the recommended discovered model before resolving, so a profile is never persisted (and reported as connected) for a model the account cannot actually use
 
 ### Requirement: Two-layer capability resolution
-The system SHALL resolve an endpoint/model's capability by identity first and behavior second: a model id matching the catalog resolves from the catalog with no network probe, including when reached through a custom OpenAI-compatible proxy because behavior follows the model id and not the host; only an unknown model id triggers the behavioral probe.
+The system SHALL resolve an endpoint/model's capability by identity first and behavior second: a model id matching the catalog resolves model capability from the catalog, while custom OpenAI-compatible endpoints verify endpoint-specific transport support before advertising paths that depend on proxy behavior; unknown model ids trigger the behavioral probe.
 
-#### Scenario: Known id resolves with zero probe
-- **WHEN** capability is needed for a catalog model id
+#### Scenario: Known id resolves with zero probe on default endpoint
+- **WHEN** capability is needed for a catalog model id on the default OpenAI endpoint
 - **THEN** the system uses the catalog entry and performs no batch/SSE/realtime probe
 
-#### Scenario: Known id via custom proxy still uses the catalog
+#### Scenario: Known id via custom proxy verifies transport
 - **WHEN** a catalog model id is served through a user-configured custom endpoint
-- **THEN** the system still resolves capability from the catalog fast path rather than re-probing the proxy
+- **THEN** the system uses the catalog for model capability but verifies endpoint-specific transport support such as upload codec acceptance and realtime WebSocket availability before persisting the profile
 
 #### Scenario: Unknown id triggers behavioral probe
 - **WHEN** capability is needed for a model id absent from the catalog

@@ -72,6 +72,9 @@ export const en = {
   "recform.connection.notConnected": "Not connected",
   "recform.connection.fillEndpointModel": "Enter the endpoint and model first",
   "recform.connection.connecting": "Connecting…",
+  "recform.connection.savedNeedsTest": "Saved · test connection when ready",
+  "recform.connection.test": "Test connection",
+  "recform.connection.timeout": "Connection test is taking too long; check the endpoint or try again.",
   "recform.model.current": "{model} (current)",
   "recform.hint.customModel":
     "For a custom endpoint, enter the model name manually (known names apply capability directly; otherwise capability is detected from behavior).",
@@ -162,7 +165,7 @@ export const en = {
   "about.section.desc": "Nyvox version and advanced options.",
   "about.version.label": "Version",
   "about.platform.label": "Platform",
-  "about.platform.value": "macOS (Windows in a later iteration)",
+  "about.platform.value": "Current runtime platform",
   "about.provider.label": "Provider",
   "about.provider.value": "OpenAI-compatible cloud STT (MVP)",
   "about.advanced.title": "Advanced",

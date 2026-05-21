@@ -33,13 +33,20 @@ export function AboutSection(props: {
     }
   }
 
+  const platformLabel =
+    settings.platform === "macos"
+      ? "macOS"
+      : settings.platform === "windows"
+        ? "Windows"
+        : settings.platform;
+
   return (
     <Section title={t("about.section.title")} description={t("about.section.desc")}>
       <Card title={name}>
         <Field label={t("about.version.label")}>
           <code>{version}</code>
         </Field>
-        <Field label={t("about.platform.label")}>{t("about.platform.value")}</Field>
+        <Field label={t("about.platform.label")}>{platformLabel}</Field>
         <Field label={t("about.provider.label")}>{t("about.provider.value")}</Field>
       </Card>
 

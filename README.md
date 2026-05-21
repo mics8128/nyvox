@@ -108,8 +108,11 @@ pnpm tauri dev        # launch Nyvox (frontend HMR + Rust auto-rebuild)
 ### Package
 
 ```bash
-pnpm tauri build      # produces .app / .dmg in src-tauri/target/release/bundle/
+pnpm package:mac      # Apple Silicon DMG on macOS
+pnpm package:windows  # NSIS setup EXE on Windows
 ```
+
+See [Packaging Nyvox](./docs/packaging.md) for CI artifacts, output paths, and signing notes.
 
 ### Verify
 

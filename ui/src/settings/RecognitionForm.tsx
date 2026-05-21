@@ -21,6 +21,8 @@ import { errorMessageFrom, resultMessage } from "../lib/errors";
 const DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1";
 // Debounce for the reactive validate-and-discover cascade.
 const REACTIVE_DELAY_MS = 600;
+const CONNECTION_TIMEOUT_MS = 20_000;
+const CONNECTION_TIMEOUT_CODE = "connection-timeout";
 
 type Pill = { kind: "idle" | "checking" | "ok" | "warn" | "error"; text: string };
 
@@ -50,15 +52,33 @@ export function RecognitionForm(props: {
   const [warnings, setWarnings] = useState<string[]>([]);
 
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestSeq = useRef(0);
+  const mounted = useRef(true);
+
+  function connectionTimedOut(error: unknown) {
+    return error instanceof Error && error.message === CONNECTION_TIMEOUT_CODE;
+  }
+
+  function resolveWithTimeout(): Promise<ConnectionTestResult> {
+    return Promise.race([
+      resolveRecognitionConnection(),
+      new Promise<ConnectionTestResult>((_, reject) => {
+        window.setTimeout(() => reject(new Error(CONNECTION_TIMEOUT_CODE)), CONNECTION_TIMEOUT_MS);
+      }),
+    ]);
+  }
 
   // The single reactive cascade: persist key (when entered) + endpoint + model,
   // discover models (auth + reachability + list), then resolve capability and
   // persist the profile. Surfaces a live pill and a plain-language result.
   const runCascade = useCallback(
     async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
+      const seq = ++requestSeq.current;
+      const active = () => mounted.current && seq === requestSeq.current;
       const ep = nextEndpoint.trim();
       let md = nextModel.trim();
       if (ep === "" || md === "") {
+        if (!active()) return;
         setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
         return;
       }
@@ -69,15 +89,18 @@ export function RecognitionForm(props: {
         const key = apiKey.trim();
         if (key !== "") {
           await saveApiKey(key);
+          if (!active()) return;
           setApiKey("");
         }
         const updated = await saveRecognitionSettings(ep, md, nextCustom);
+        if (!active()) return;
         onSaved(updated);
 
         // OpenAI uses a catalog-filtered dropdown from /v1/models; custom
         // endpoints use manual model entry, so skip discovery there.
         if (!nextCustom) {
           const discovery: DiscoverModelsResult = await discoverModels();
+          if (!active()) return;
           setDiscoveryUnavailable(discovery.discovery_unavailable);
           if (discovery.ok) {
             setModels(discovery.models);
@@ -87,7 +110,9 @@ export function RecognitionForm(props: {
             if (discovery.default_model && !discovery.models.some((m) => m.id === md)) {
               md = discovery.default_model;
               setModel(md);
-              onSaved(await saveRecognitionSettings(ep, md, nextCustom));
+              const refreshed = await saveRecognitionSettings(ep, md, nextCustom);
+              if (!active()) return;
+              onSaved(refreshed);
             }
           } else if (!discovery.discovery_unavailable) {
             setPill({ kind: "error", text: resultMessage(discovery.message, t) });
@@ -98,18 +123,59 @@ export function RecognitionForm(props: {
           setDiscoveryUnavailable(false);
         }
 
-        const resolved = await resolveRecognitionConnection();
+        const resolved = await resolveWithTimeout();
+        if (!active()) return;
         setResult(resolved);
         setWarnings(resolved.warnings);
         if (resolved.ok) {
           setPill({ kind: "ok", text: resultMessage(resolved.message, t) });
           // Re-read settings so the profile-derived controls (path preference,
           // fallback model) reflect the freshly persisted profile.
-          onSaved(await getSettings());
+          const refreshed = await getSettings();
+          if (!active()) return;
+          onSaved(refreshed);
         } else {
           setPill({ kind: "error", text: resultMessage(resolved.message, t) });
         }
       } catch (e) {
+        if (!active()) return;
+        setPill({
+          kind: "error",
+          text: connectionTimedOut(e)
+            ? t("recform.connection.timeout")
+            : errorMessageFrom(e, t),
+        });
+      }
+    },
+    [apiKey, onSaved, t],
+  );
+
+  const saveDraft = useCallback(
+    async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
+      const seq = ++requestSeq.current;
+      const active = () => mounted.current && seq === requestSeq.current;
+      const ep = nextEndpoint.trim();
+      const md = nextModel.trim();
+      if (ep === "" || md === "") {
+        if (!active()) return;
+        setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
+        return;
+      }
+      try {
+        const key = apiKey.trim();
+        if (key !== "") {
+          await saveApiKey(key);
+          if (!active()) return;
+          setApiKey("");
+        }
+        const updated = await saveRecognitionSettings(ep, md, nextCustom);
+        if (!active()) return;
+        onSaved(updated);
+        setResult(null);
+        setWarnings([]);
+        setPill({ kind: "warn", text: t("recform.connection.savedNeedsTest") });
+      } catch (e) {
+        if (!active()) return;
         setPill({ kind: "error", text: errorMessageFrom(e, t) });
       }
     },
@@ -124,19 +190,51 @@ export function RecognitionForm(props: {
   }
 
   useEffect(() => () => {
+    mounted.current = false;
+    requestSeq.current += 1;
     if (debounce.current) clearTimeout(debounce.current);
   }, []);
 
+  useEffect(() => {
+    const cancelPendingOnWindowBlur = () => {
+      if (debounce.current) clearTimeout(debounce.current);
+      requestSeq.current += 1;
+      setPill((current) =>
+        current.kind === "checking"
+          ? { kind: "idle", text: t("recform.connection.notConnected") }
+          : current,
+      );
+    };
+    window.addEventListener("blur", cancelPendingOnWindowBlur);
+    return () => window.removeEventListener("blur", cancelPendingOnWindowBlur);
+  }, [t]);
+
+  function runCascadeAfterFieldBlur() {
+    window.setTimeout(() => {
+      if (document.hasFocus()) {
+        if (custom) {
+          void saveDraft(endpoint, model, custom);
+        } else {
+          void runCascade(endpoint, model, custom);
+        }
+      }
+    }, 0);
+  }
+
   function onKeyBlur() {
     if (apiKey.trim() === "" && !credentialPresent) return;
-    void runCascade(endpoint, model, custom);
+    runCascadeAfterFieldBlur();
   }
 
   function onToggleCustom(next: boolean) {
     setCustom(next);
     const nextEndpoint = next ? endpoint : DEFAULT_OPENAI_ENDPOINT;
     if (!next) setEndpoint(DEFAULT_OPENAI_ENDPOINT);
-    scheduleCascade(nextEndpoint, model, next);
+    if (next) {
+      void saveDraft(nextEndpoint, model, next);
+    } else {
+      scheduleCascade(nextEndpoint, model, next);
+    }
   }
 
   function onSelectModel(id: string) {
@@ -188,7 +286,7 @@ export function RecognitionForm(props: {
             value={endpoint}
             placeholder="https://api.openai.com/v1"
             onChange={(e) => setEndpoint(e.currentTarget.value)}
-            onBlur={() => void runCascade(endpoint, model, custom)}
+            onBlur={runCascadeAfterFieldBlur}
             spellCheck={false}
             autoCapitalize="off"
           />
@@ -217,10 +315,20 @@ export function RecognitionForm(props: {
 
       <div className="form-row">
         <span>Connection</span>
-        <span className={`status-pill pill-${pill.kind}`}>
-          {pill.kind === "checking" ? "● " : ""}
-          {pill.text}
-        </span>
+        <div className="connection-controls">
+          <span className={`status-pill pill-${pill.kind}`}>
+            {pill.kind === "checking" ? "● " : ""}
+            {pill.text}
+          </span>
+          <button
+            className="primary"
+            type="button"
+            disabled={pill.kind === "checking"}
+            onClick={() => void runCascade(endpoint, model, custom)}
+          >
+            {t("recform.connection.test")}
+          </button>
+        </div>
       </div>
 
       <label className="form-row">
@@ -242,7 +350,7 @@ export function RecognitionForm(props: {
             value={model}
             placeholder="gpt-4o-mini-transcribe"
             onChange={(e) => setModel(e.currentTarget.value)}
-            onBlur={() => void runCascade(endpoint, model, custom)}
+            onBlur={runCascadeAfterFieldBlur}
             spellCheck={false}
             autoCapitalize="off"
           />

@@ -68,6 +68,9 @@ export const zhCN: Catalog = {
   "recform.connection.notConnected": "尚未连接",
   "recform.connection.fillEndpointModel": "请先填写端点与模型",
   "recform.connection.connecting": "连接中…",
+  "recform.connection.savedNeedsTest": "已保存 · 准备好后测试连接",
+  "recform.connection.test": "测试连接",
+  "recform.connection.timeout": "连接测试花费太久；请确认端点，或稍后重试。",
   "recform.model.current": "{model}（当前）",
   "recform.hint.customModel":
     "自定义端点请手动输入模型名称（已知名称直接套用能力，否则以行为检测判断）。",
@@ -151,7 +154,7 @@ export const zhCN: Catalog = {
   "about.section.desc": "Nyvox 版本与高级选项。",
   "about.version.label": "版本",
   "about.platform.label": "平台",
-  "about.platform.value": "macOS（Windows 后续迭代）",
+  "about.platform.value": "当前运行平台",
   "about.provider.label": "提供商",
   "about.provider.value": "兼容 OpenAI 的云端 STT（MVP）",
   "about.advanced.title": "高级",
