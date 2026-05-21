@@ -209,18 +209,24 @@ fn replace_token_or_phrase(input: &str, spoken: &str, punctuation: &str) -> Stri
 /// `s2twp` / `tw2sp`, which would substitute regional vocabulary (軟件→軟體).
 /// Converters are built once per direction and reused.
 fn convert_script(text: &str, output_script: OutputScript) -> String {
-    match output_script {
-        OutputScript::Off => text.to_owned(),
-        OutputScript::Traditional => opencc(BuiltinConfig::S2t, &S2T).convert(text),
-        OutputScript::Simplified => opencc(BuiltinConfig::T2s, &T2S).convert(text),
+    let converter = match output_script {
+        OutputScript::Off => return text.to_owned(),
+        OutputScript::Traditional => opencc(BuiltinConfig::S2t, &S2T),
+        OutputScript::Simplified => opencc(BuiltinConfig::T2s, &T2S),
+    };
+    // If the bundled converter ever fails to load, pass text through unchanged
+    // rather than panicking.
+    match converter {
+        Some(cc) => cc.convert(text),
+        None => text.to_owned(),
     }
 }
 
-static S2T: OnceLock<OpenCC> = OnceLock::new();
-static T2S: OnceLock<OpenCC> = OnceLock::new();
+static S2T: OnceLock<Option<OpenCC>> = OnceLock::new();
+static T2S: OnceLock<Option<OpenCC>> = OnceLock::new();
 
-fn opencc(config: BuiltinConfig, cell: &'static OnceLock<OpenCC>) -> &'static OpenCC {
-    cell.get_or_init(|| OpenCC::from_config(config).expect("bundled OpenCC config must load"))
+fn opencc(config: BuiltinConfig, cell: &'static OnceLock<Option<OpenCC>>) -> Option<&'static OpenCC> {
+    cell.get_or_init(|| OpenCC::from_config(config).ok()).as_ref()
 }
 
 /// CJK↔half-width spacing. Spacing rules ported from AutoCorrect (MIT,
@@ -246,6 +252,13 @@ fn spacing_rules() -> &'static [(Regex, &'static str)] {
             (Regex::new(r"([0-9A-Za-z])(\p{Han})").unwrap(), "$1 $2"),
             // Number-percent before Han (e.g. 82%中文 -> 82% 中文)
             (Regex::new(r"([0-9]%)(\p{Han})").unwrap(), "$1 $2"),
+            // Letter/number with +/# suffix before Han (C++中文, 300+中文, C#中文)
+            (Regex::new(r"([0-9A-Za-z][+#]+)(\p{Han})").unwrap(), "$1 $2"),
+            // Han before a signed number (中文+100, 中文-5)
+            (Regex::new(r"(\p{Han})([+\-][0-9])").unwrap(), "$1 $2"),
+            // Brackets adjacent to Han (你好(世界) -> 你好 (世界))
+            (Regex::new(r"(\p{Han})([\[(])").unwrap(), "$1 $2"),
+            (Regex::new(r"([\])])(\p{Han})").unwrap(), "$1 $2"),
         ]
     })
 }
@@ -323,7 +336,7 @@ fn normalize_whitespace_preserving_newlines(input: &str) -> String {
 fn is_cjk(character: char) -> bool {
     matches!(
         character as u32,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F
     )
 }
 
@@ -501,5 +514,39 @@ mod tests {
 
         assert_eq!(result.text, "我想用 Nyvox");
         assert!(!result.is_empty);
+    }
+
+    #[test]
+    fn symbol_suffixed_tokens_space_before_cjk() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            ..TextProfile::default()
+        };
+        assert_eq!(processor().process_final("C++中文", profile).text, "C++ 中文");
+        assert_eq!(processor().process_final("300+中文", profile).text, "300+ 中文");
+    }
+
+    #[test]
+    fn brackets_get_space_near_cjk() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            ..TextProfile::default()
+        };
+        assert_eq!(processor().process_final("你好(世界)", profile).text, "你好 (世界)");
+    }
+
+    #[test]
+    fn fullwidth_does_not_promote_time_colon() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            auto_spacing: false,
+            spoken_punctuation: false,
+            punctuation_width: PunctuationWidth::FullWidth,
+            ..TextProfile::default()
+        };
+        assert_eq!(
+            processor().process_final("会议12:30开始", profile).text,
+            "会议12:30开始"
+        );
     }
 }

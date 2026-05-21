@@ -1108,6 +1108,9 @@ fn handle_final_text(
         text,
         TextProfile {
             language: settings.language,
+            output_script: settings.output_script,
+            auto_spacing: settings.auto_spacing,
+            punctuation_width: settings.punctuation_width,
             ..TextProfile::default()
         },
     );

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::insertion::OutputMode;
+use crate::post_processing::{OutputScript, PunctuationWidth};
 use crate::types::{LanguagePreference, StableErrorCode};
 
 const DEFAULT_ENDPOINT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -61,6 +62,13 @@ pub struct VoiceInputSettings {
     pub prompt: String,
     /// Reveals advanced diagnostics / implementation-detail UI when true.
     pub developer_mode: bool,
+    /// Faithful output script normalization (Off / Traditional / Simplified).
+    /// Output-only; distinct from the recognition `language`.
+    pub output_script: OutputScript,
+    /// Insert spaces between CJK and adjacent half-width content.
+    pub auto_spacing: bool,
+    /// Punctuation width normalization (Off / FullWidth).
+    pub punctuation_width: PunctuationWidth,
     /// Resolved endpoint profile (supported paths + realtime session shape +
     /// batch-fallback availability) and the endpoint/model it was measured
     /// against. Used to pick the recognition path without re-resolving every
@@ -305,8 +313,61 @@ impl Default for VoiceInputSettings {
             capture_limits: CaptureLimitSettings::default(),
             prompt: DEFAULT_TRADITIONAL_CHINESE_PROMPT.to_owned(),
             developer_mode: false,
+            output_script: OutputScript::Traditional,
+            auto_spacing: true,
+            punctuation_width: PunctuationWidth::Off,
             profile: EndpointProfile::unknown(),
         }
+    }
+}
+
+fn output_script_to_str(value: OutputScript) -> &'static str {
+    match value {
+        OutputScript::Off => "off",
+        OutputScript::Traditional => "traditional",
+        OutputScript::Simplified => "simplified",
+    }
+}
+
+fn parse_output_script(value: &str) -> Option<OutputScript> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => Some(OutputScript::Off),
+        "traditional" | "trad" | "zh-tw" | "zh-hant" => Some(OutputScript::Traditional),
+        "simplified" | "simp" | "zh-cn" | "zh-hans" => Some(OutputScript::Simplified),
+        _ => None,
+    }
+}
+
+fn punctuation_width_to_str(value: PunctuationWidth) -> &'static str {
+    match value {
+        PunctuationWidth::Off => "off",
+        PunctuationWidth::FullWidth => "full-width",
+    }
+}
+
+fn parse_punctuation_width(value: &str) -> Option<PunctuationWidth> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "leave" | "leave-unchanged" => Some(PunctuationWidth::Off),
+        "full-width" | "fullwidth" | "full" => Some(PunctuationWidth::FullWidth),
+        _ => None,
+    }
+}
+
+/// Locale-derived formatting defaults for settings files that predate these
+/// fields. Chinese-first: zh-CN/Hans → Simplified, other zh and the `system`
+/// sentinel → Traditional, everything else (en/ja/ko/es) → off.
+fn formatting_defaults_for_locale(locale: &str) -> (OutputScript, bool) {
+    let lower = locale.trim().to_ascii_lowercase();
+    if lower.starts_with("zh") {
+        if lower.contains("cn") || lower.contains("hans") || lower.contains("sg") {
+            (OutputScript::Simplified, true)
+        } else {
+            (OutputScript::Traditional, true)
+        }
+    } else if lower == DEFAULT_LOCALE {
+        (OutputScript::Traditional, true)
+    } else {
+        (OutputScript::Off, false)
     }
 }
 
@@ -549,6 +610,9 @@ struct SettingsFile {
     post_roll_ms: u64,
     prompt: String,
     developer_mode: bool,
+    output_script: String,
+    auto_spacing: bool,
+    punctuation_width: String,
     profile_resolved: bool,
     profile_batch_supported: bool,
     profile_sse_supported: bool,
@@ -590,6 +654,10 @@ impl SettingsFile {
             },
             prompt: self.prompt,
             developer_mode: self.developer_mode,
+            output_script: parse_output_script(&self.output_script).unwrap_or(OutputScript::Off),
+            auto_spacing: self.auto_spacing,
+            punctuation_width: parse_punctuation_width(&self.punctuation_width)
+                .unwrap_or(PunctuationWidth::Off),
             profile: EndpointProfile {
                 resolved: self.profile_resolved,
                 batch_supported: self.profile_batch_supported,
@@ -620,6 +688,9 @@ impl SettingsFile {
                 "  \"path_preference\": \"{}\",\n",
                 "  \"partial_transcripts\": {},\n",
                 "  \"output_mode\": \"{}\",\n",
+                "  \"output_script\": \"{}\",\n",
+                "  \"auto_spacing\": {},\n",
+                "  \"punctuation_width\": \"{}\",\n",
                 "  \"onboarding_complete\": {},\n",
                 "  \"onboarding_dismissed\": {},\n",
                 "  \"remote_disclosure_acknowledged\": {},\n",
@@ -654,6 +725,9 @@ impl SettingsFile {
             escape_json(&self.path_preference),
             self.partial_transcripts,
             escape_json(&self.output_mode),
+            escape_json(&self.output_script),
+            self.auto_spacing,
+            escape_json(&self.punctuation_width),
             self.onboarding_complete,
             self.onboarding_dismissed,
             self.remote_disclosure_acknowledged,
@@ -678,17 +752,24 @@ impl SettingsFile {
     }
 
     fn from_json(input: &str) -> Option<Self> {
+        let locale = json_string(input, "locale").unwrap_or_else(|| DEFAULT_LOCALE.to_owned());
+        let (default_script, default_spacing) = formatting_defaults_for_locale(&locale);
         Some(Self {
             activation_mode: json_string(input, "activation_mode")?,
             hotkey: json_string(input, "hotkey")?,
             hotkey_binding: json_string(input, "hotkey_binding")
                 .or_else(|| json_string(input, "hotkey"))?,
             language: json_string(input, "language")?,
-            locale: json_string(input, "locale").unwrap_or_else(|| DEFAULT_LOCALE.to_owned()),
+            locale: locale.clone(),
             endpoint_base_url: json_string(input, "endpoint_base_url")?,
             model: json_string(input, "model")?,
             partial_transcripts: json_bool(input, "partial_transcripts")?,
             output_mode: json_string(input, "output_mode")?,
+            output_script: json_string(input, "output_script")
+                .unwrap_or_else(|| output_script_to_str(default_script).to_owned()),
+            auto_spacing: json_bool(input, "auto_spacing").unwrap_or(default_spacing),
+            punctuation_width: json_string(input, "punctuation_width")
+                .unwrap_or_else(|| "off".to_owned()),
             onboarding_complete: json_bool(input, "onboarding_complete")?,
             onboarding_dismissed: json_bool(input, "onboarding_dismissed").unwrap_or(false),
             remote_disclosure_acknowledged: json_bool(input, "remote_disclosure_acknowledged")?,
@@ -770,6 +851,9 @@ impl From<&VoiceInputSettings> for SettingsFile {
             post_roll_ms: settings.capture_limits.post_roll.as_millis() as u64,
             prompt: settings.prompt.clone(),
             developer_mode: settings.developer_mode,
+            output_script: output_script_to_str(settings.output_script).to_owned(),
+            auto_spacing: settings.auto_spacing,
+            punctuation_width: punctuation_width_to_str(settings.punctuation_width).to_owned(),
             profile_resolved: settings.profile.resolved,
             profile_batch_supported: settings.profile.batch_supported,
             profile_sse_supported: settings.profile.sse_supported,

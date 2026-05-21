@@ -13,20 +13,20 @@
 ## 2. Spacing & punctuation (ported AutoCorrect rules)
 
 - [x] 2.1 Add `regex` to `nyvox-core` (already in the workspace tree via tauri). Do not add `autocorrect`.
-- [ ] 2.2 Port AutoCorrect's spacing rules (MIT — attribute Jason Lee in source) with OnceLock-compiled regexes: WORD strategeries (CJK↔letters/digits incl. `[0-9][%]`→space, ±numbers, +/#, with the `%`/`$`/`\` code-prefix guard), the bracket rule, and the no-space-fullwidth cleanup. Skip backtick/dollar/dash. Use the AutoCorrect CJK class (`\p{Han}|\p{Hangul}|\p{Katakana}|\p{Hiragana}|\p{Bopomofo}`).
-- [ ] 2.3 Port AutoCorrect's `fullwidth.rs` for the Punctuation width = Full option: convert `, . : ! ?` to full-width only in CJK context (`\p{CJ}`), skip `;`, avoid URLs/decimals.
-- [ ] 2.4 Replace `format_mixed_chinese_english` + `cleanup_punctuation_spacing` with the ported rules.
+- [x] 2.2 Port AutoCorrect's spacing rules (MIT — attribute Jason Lee in source) with OnceLock-compiled regexes: WORD strategeries (CJK↔letters/digits incl. `[0-9][%]`→space, ±numbers, +/#, with the `%`/`$`/`\` code-prefix guard), the bracket rule, and the no-space-fullwidth cleanup. Skip backtick/dollar/dash. Use the AutoCorrect CJK class (`\p{Han}|\p{Hangul}|\p{Katakana}|\p{Hiragana}|\p{Bopomofo}`).
+- [x] 2.3 Port AutoCorrect's `fullwidth.rs` for the Punctuation width = Full option: convert `, . : ! ?` to full-width only in CJK context (`\p{CJ}`), skip `;`, avoid URLs/decimals.
+- [x] 2.4 Replace `format_mixed_chinese_english` + `cleanup_punctuation_spacing` with the ported rules.
 
 ## 3. Settings
 
-- [ ] 3.1 Add `output_script` (Off / Traditional / Simplified), `auto_spacing` (bool), `punctuation_width` (Off / FullWidth) with locale-derived defaults (zh-TW→Traditional/on, zh-CN→Simplified/on, otherwise Off/off; punctuation_width Off) and safe parsing of older files. Resolve a `system` locale sentinel to a concrete locale before deriving defaults (Off/off when not Chinese).
+- [x] 3.1 Add `output_script` (Off / Traditional / Simplified), `auto_spacing` (bool), `punctuation_width` (Off / FullWidth) with locale-derived defaults (zh-TW→Traditional/on, zh-CN→Simplified/on, otherwise Off/off; punctuation_width Off) and safe parsing of older files. Resolve a `system` locale sentinel to a concrete locale before deriving defaults (Off/off when not Chinese).
 - [x] 3.2 Extend `TextProfile` to carry these preferences into the processor (settings serialization wiring tracked under 3.1).
 
 ## 4. Post-processing wiring
 
-- [ ] 4.1 Apply steps in order: whitespace-normalize → vocabulary → spoken-punctuation → script conversion → spacing → punctuation-width (Full only), on the final inserted transcript (final-only), across realtime/batch/SSE.
-- [ ] 4.2 Ensure the per-call processor in `handle_final_text` (`src-tauri/src/capture.rs`, ~line 1099) does not rebuild dictionaries/regexes (use the shared singletons).
-- [ ] 4.3 Leave non-Han text (English, digits, punctuation, Japanese kana, Hangul) untouched; never alter the user's wording.
+- [x] 4.1 Apply steps in order: whitespace-normalize → vocabulary → spoken-punctuation → script conversion → spacing → punctuation-width (Full only), on the final inserted transcript (final-only), across realtime/batch/SSE.
+- [x] 4.2 Ensure the per-call processor in `handle_final_text` (`src-tauri/src/capture.rs`, ~line 1099) does not rebuild dictionaries/regexes (use the shared singletons).
+- [x] 4.3 Leave non-Han text (English, digits, punctuation, Japanese kana, Hangul) untouched; never alter the user's wording.
 
 ## 5. Settings UI
 
@@ -40,14 +40,14 @@
 
 ## 7. Tests and validation
 
-- [ ] 7.1 Faithfulness: 軟件 stays 軟件, 視頻 stays 視頻 (never →軟體/影片) in Traditional mode.
-- [ ] 7.2 Disambiguation: 头发→頭髮, 发现→發現.
-- [ ] 7.3 Simplified-leak normalization: 这个→這個, 软件→軟件; Simplified direction 這個→这个 with no vocabulary substitution.
-- [ ] 7.4 Spacing: `82%用到27號`→`82% 用到 27 號`; symbol stays attached to its number; code-prefix `%s` / `$1` not spaced; `C++中文`→`C++ 中文`.
-- [ ] 7.5 Combined conversion+spacing in one transcript: `这个用了82%` (Traditional mode) → `這個用了 82%`.
-- [ ] 7.6 Punctuation width: Off untouched; Full converts `, . ! ?` → full-width in CJK context, skips `;`, leaves `Backbone.js` and `3.14` and URLs intact.
+- [x] 7.1 Faithfulness: 軟件 stays 軟件, 視頻 stays 視頻 (never →軟體/影片) in Traditional mode.
+- [x] 7.2 Disambiguation: 头发→頭髮, 发现→發現.
+- [x] 7.3 Simplified-leak normalization: 这个→這個, 软件→軟件; Simplified direction 這個→这个 with no vocabulary substitution.
+- [x] 7.4 Spacing: `82%用到27號`→`82% 用到 27 號`; symbol stays attached to its number; code-prefix `%s` / `$1` not spaced; `C++中文`→`C++ 中文`.
+- [x] 7.5 Combined conversion+spacing in one transcript: `这个用了82%` (Traditional mode) → `這個用了 82%`.
+- [x] 7.6 Punctuation width: Off untouched; Full converts `, . ! ?` → full-width in CJK context, skips `;`, leaves `Backbone.js` and `3.14` and URLs intact.
 - [ ] 7.7 Non-Han + Japanese-kanji-when-Off untouched; non-Chinese locale unspaced by default.
 - [ ] 7.8 Final-only: the final inserted transcript carries conversion + spacing; the partial preview is shown raw and replaced by the formatted final in one update.
-- [ ] 7.9 Run targeted Rust tests for post-processing.
+- [x] 7.9 Run targeted Rust tests for post-processing.
 - [ ] 7.10 Confirm `regex` is linked into the final release binary (measure real app delta); confirm `t2s` on mixed input.
 - [ ] 7.11 Run `openspec validate improve-cjk-text-output --strict`.
