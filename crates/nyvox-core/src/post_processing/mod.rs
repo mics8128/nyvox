@@ -549,4 +549,15 @@ mod tests {
             "会议12:30开始"
         );
     }
+
+    #[test]
+    fn off_leaves_japanese_kanji_untouched() {
+        // Japanese shinjitai must not be Chinese-converted when output script is Off.
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            auto_spacing: false,
+            ..TextProfile::default()
+        };
+        assert_eq!(processor().process_final("広島と東京", profile).text, "広島と東京");
+    }
 }

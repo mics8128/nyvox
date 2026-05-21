@@ -1,0 +1,27 @@
+# cargo-deny license gate. Nyvox may ship closed-source commercial, so every
+# dependency must be permissive. With `version = 2`, any license not in `allow`
+# fails the check — which denies GPL / AGPL / LGPL (strong copyleft).
+# Run: cargo deny check licenses
+
+[graph]
+all-features = true
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    # Mozilla CA root-certificate data shipped via rustls/reqwest/tungstenite.
+    # Permissive (data license), fine for closed-source commercial use.
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+]

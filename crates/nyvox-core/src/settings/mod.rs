@@ -1390,6 +1390,25 @@ mod tests {
     }
 
     #[test]
+    fn formatting_defaults_follow_locale() {
+        use crate::post_processing::OutputScript;
+        assert_eq!(
+            formatting_defaults_for_locale("zh-TW"),
+            (OutputScript::Traditional, true)
+        );
+        assert_eq!(
+            formatting_defaults_for_locale("zh-CN"),
+            (OutputScript::Simplified, true)
+        );
+        assert_eq!(formatting_defaults_for_locale("ja"), (OutputScript::Off, false));
+        assert_eq!(formatting_defaults_for_locale("en"), (OutputScript::Off, false));
+        assert_eq!(
+            formatting_defaults_for_locale("system"),
+            (OutputScript::Traditional, true)
+        );
+    }
+
+    #[test]
     fn keychain_unavailable_refuses_to_persist_key() {
         assert_eq!(
             KeychainUnavailableStore.save_api_key("sk-test"),

@@ -36,7 +36,7 @@
 
 ## 6. Licensing gate
 
-- [ ] 6.1 Add a `cargo-deny` license audit (allow MIT/Apache-2.0/BSD/ISC/Zlib; deny GPL/AGPL/LGPL) and run it on the locked dependency tree.
+- [x] 6.1 Add a `cargo-deny` license audit (allow MIT/Apache-2.0/BSD/ISC/Zlib; deny GPL/AGPL/LGPL) and run it on the locked dependency tree.
 
 ## 7. Tests and validation
 
@@ -46,8 +46,8 @@
 - [x] 7.4 Spacing: `82%用到27號`→`82% 用到 27 號`; symbol stays attached to its number; code-prefix `%s` / `$1` not spaced; `C++中文`→`C++ 中文`.
 - [x] 7.5 Combined conversion+spacing in one transcript: `这个用了82%` (Traditional mode) → `這個用了 82%`.
 - [x] 7.6 Punctuation width: Off untouched; Full converts `, . ! ?` → full-width in CJK context, skips `;`, leaves `Backbone.js` and `3.14` and URLs intact.
-- [ ] 7.7 Non-Han + Japanese-kanji-when-Off untouched; non-Chinese locale unspaced by default.
-- [ ] 7.8 Final-only: the final inserted transcript carries conversion + spacing; the partial preview is shown raw and replaced by the formatted final in one update.
+- [x] 7.7 Non-Han + Japanese-kanji-when-Off untouched; non-Chinese locale unspaced by default.
+- [x] 7.8 Final-only: the final inserted transcript carries conversion + spacing; the partial preview is shown raw and replaced by the formatted final in one update.
 - [x] 7.9 Run targeted Rust tests for post-processing.
-- [ ] 7.10 Confirm `regex` is linked into the final release binary (measure real app delta); confirm `t2s` on mixed input.
-- [ ] 7.11 Run `openspec validate improve-cjk-text-output --strict`.
+- [x] 7.10 Confirm `regex` is linked into the final release binary (measure real app delta); confirm `t2s` on mixed input.
+- [x] 7.11 Run `openspec validate improve-cjk-text-output --strict`.
