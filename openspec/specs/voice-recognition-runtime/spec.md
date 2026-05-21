@@ -2,7 +2,6 @@
 
 ## Purpose
 Defines runtime transcription through the configured recognition engine, including realtime commit, fallback, and error reporting behavior.
-
 ## Requirements
 ### Requirement: Captured audio is transcribed via the configured engine
 The system SHALL transcribe a completed capture using the configured OpenAI-compatible engine, built from the persisted settings and stored credential.
@@ -73,8 +72,12 @@ The system SHALL handle recognition errors and user cancellation without losing 
 - **THEN** the HUD reports a stable error (e.g., auth, network, timeout) and returns to idle on dismissal
 
 #### Scenario: Cancelled during recognition
-- **WHEN** the user cancels (or starts a new session) while recognition is in flight
-- **THEN** the in-flight recognition result is discarded and does not update the HUD, and the HUD reflects the cancellation/new session instead
+- **WHEN** the user explicitly cancels while recognition is in flight
+- **THEN** the in-flight recognition result is discarded and does not update the HUD
+
+#### Scenario: New session starts during recognition
+- **WHEN** the user starts a new voice session while an earlier recognition is still in flight
+- **THEN** the earlier recognition remains allowed to deliver its final text, while its partials and terminal HUD states do not overwrite the newer session's HUD
 
 ### Requirement: Recognition diagnostics are recorded
 The system SHALL record privacy-preserving recognition diagnostics from the engine.
@@ -109,3 +112,4 @@ The system SHALL join completed realtime turn segments using the observed pause 
 #### Scenario: Batch transcript unaffected
 - **WHEN** a session uses a batch recognition path or receives a single final transcript from a non-realtime path
 - **THEN** the pause-aware realtime segment join rule is not applied to that transcript
+
