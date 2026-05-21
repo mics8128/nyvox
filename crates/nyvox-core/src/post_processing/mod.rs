@@ -209,16 +209,34 @@ fn replace_token_or_phrase(input: &str, spoken: &str, punctuation: &str) -> Stri
 /// `s2twp` / `tw2sp`, which would substitute regional vocabulary (軟件→軟體).
 /// Converters are built once per direction and reused.
 fn convert_script(text: &str, output_script: OutputScript) -> String {
-    let converter = match output_script {
+    let (converter, traditional) = match output_script {
         OutputScript::Off => return text.to_owned(),
-        OutputScript::Traditional => opencc(BuiltinConfig::S2t, &S2T),
-        OutputScript::Simplified => opencc(BuiltinConfig::T2s, &T2S),
+        OutputScript::Traditional => (opencc(BuiltinConfig::S2t, &S2T), true),
+        OutputScript::Simplified => (opencc(BuiltinConfig::T2s, &T2S), false),
     };
     // If the bundled converter ever fails to load, pass text through unchanged
     // rather than panicking.
-    match converter {
+    let converted = match converter {
         Some(cc) => cc.convert(text),
-        None => text.to_owned(),
+        None => return text.to_owned(),
+    };
+    if traditional {
+        fix_s2t_overconversions(&converted)
+    } else {
+        converted
+    }
+}
+
+/// Correct known OpenCC s2t over-disambiguations that hurt faithfulness.
+/// 了/瞭: OpenCC maps 了解→瞭解, but 了 is usually the perfective particle
+/// (e.g. 提供了…), so a stray 瞭解 garbles 提供了解決方案 into 提供瞭解決方案.
+/// Default back to 了 — Taiwan accepts 了解, and genuine 明瞭 / 一目瞭然 are
+/// untouched because they are not the 瞭解 sequence.
+fn fix_s2t_overconversions(text: &str) -> String {
+    if text.contains('瞭') {
+        text.replace("瞭解", "了解")
+    } else {
+        text.to_owned()
     }
 }
 
@@ -548,6 +566,13 @@ mod tests {
             processor().process_final("会议12:30开始", profile).text,
             "会议12:30开始"
         );
+    }
+
+    #[test]
+    fn s2t_does_not_mangle_le_particle_into_liao() {
+        // OpenCC maps 了解→瞭解; the 了 particle in 提供了解决方案 must stay 了.
+        let result = processor().process_final("我提供了解决方案", TextProfile::default());
+        assert_eq!(result.text, "我提供了解決方案");
     }
 
     #[test]
