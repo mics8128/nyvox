@@ -54,37 +54,112 @@ impl EnergyVoiceActivityDetector {
 impl VoiceActivityDetector for EnergyVoiceActivityDetector {
     fn detect(&mut self, audio: &AudioSegment) -> VoiceActivity {
         let rms_dbfs = rms_dbfs(&audio.pcm_i16);
-        // Decide on the loudest short window rather than the whole-segment mean:
-        // leading/trailing silence and mid-utterance pauses dilute the mean and
-        // would drop quiet or sparse speech as "no speech". Quiet takes that pass
-        // here are then lifted by peak normalization at upload time.
-        let peak_window_dbfs = max_window_rms_dbfs(&audio.pcm_i16, VAD_WINDOW_SAMPLES);
-        let is_speech = peak_window_dbfs >= self.config.threshold_dbfs
-            && audio.duration >= self.config.min_speech_duration;
+        // Require a sustained amount of *voiced* audio: sum the duration of windows
+        // whose energy clears the threshold and compare that to min_speech_duration.
+        // Counting voiced windows (not the whole-segment mean) ignores leading or
+        // trailing silence and mid-utterance pauses, so quiet/sparse speech still
+        // registers; requiring sustained voicing rejects a single short transient —
+        // a click, bump, lip-smack, or breath — which would otherwise be sent to the
+        // recognizer and echoed back as the prompt. (AGC can boost such a transient
+        // above the threshold, so a single loud window is not enough on its own.)
+        let voiced = voiced_duration(audio, VAD_WINDOW_SAMPLES, self.config.threshold_dbfs);
+        let is_speech = voiced >= self.config.min_speech_duration;
 
         VoiceActivity {
             is_speech,
             rms_dbfs,
-            speech_duration: if is_speech {
-                audio.duration
-            } else {
-                Duration::ZERO
-            },
+            speech_duration: if is_speech { voiced } else { Duration::ZERO },
         }
     }
 }
 
-/// Loudest window-sized RMS across the segment (dBFS) — more robust than the
-/// whole-segment mean for deciding whether the user spoke at all.
-fn max_window_rms_dbfs(samples: &[i16], window: usize) -> f32 {
-    if samples.is_empty() {
-        return f32::NEG_INFINITY;
+/// Incremental "did the user actually speak" gate, fed RAW capture frames (before
+/// any capture-time gain). It windows the stream at a fixed size across frame
+/// boundaries, counts windows whose energy clears the threshold, and reports speech
+/// once the voiced duration reaches `min_speech_duration`.
+///
+/// Why raw, not the cleaned/AGC'd audio: AGC boosts quiet audio while the gate is
+/// open (e.g. room tone during the gate's hangover after a brief transient), which
+/// can lift non-speech above the energy threshold and make a single click look like
+/// speech. Deciding on the raw signal keeps "no voice → don't send" honest, so a
+/// near-silent take is never sent to the recognizer (where it would echo the prompt).
+#[derive(Clone, Debug)]
+pub struct VoicedDurationGate {
+    config: EnergyVadConfig,
+    sample_rate_hz: u32,
+    /// Leftover (< one window) samples carried to the next frame so windowing is
+    /// continuous regardless of capture frame size.
+    carry: Vec<i16>,
+    voiced_windows: u64,
+}
+
+impl VoicedDurationGate {
+    pub fn new(sample_rate_hz: u32) -> Self {
+        Self::with_config(sample_rate_hz, EnergyVadConfig::default())
     }
-    let window = window.clamp(1, samples.len());
-    samples
+
+    pub fn with_config(sample_rate_hz: u32, config: EnergyVadConfig) -> Self {
+        Self {
+            config,
+            sample_rate_hz: sample_rate_hz.max(1),
+            carry: Vec::with_capacity(VAD_WINDOW_SAMPLES * 2),
+            voiced_windows: 0,
+        }
+    }
+
+    /// Clear accumulated state for a new capture session.
+    pub fn reset(&mut self) {
+        self.carry.clear();
+        self.voiced_windows = 0;
+    }
+
+    /// Feed one raw frame (pre-clean). Complete windows are evaluated immediately;
+    /// the sub-window remainder is carried to the next frame.
+    pub fn push_frame(&mut self, samples: &[i16]) {
+        if samples.is_empty() {
+            return;
+        }
+        self.carry.extend_from_slice(samples);
+        let window = VAD_WINDOW_SAMPLES;
+        let mut consumed = 0;
+        while consumed + window <= self.carry.len() {
+            if rms_dbfs(&self.carry[consumed..consumed + window]) >= self.config.threshold_dbfs {
+                self.voiced_windows += 1;
+            }
+            consumed += window;
+        }
+        self.carry.drain(0..consumed);
+    }
+
+    /// Total voiced duration accumulated so far.
+    pub fn voiced_duration(&self) -> Duration {
+        Duration::from_secs_f64(
+            (self.voiced_windows * VAD_WINDOW_SAMPLES as u64) as f64 / self.sample_rate_hz as f64,
+        )
+    }
+
+    /// True once enough voiced audio has been seen to count as real speech.
+    pub fn is_speech(&self) -> bool {
+        self.voiced_duration() >= self.config.min_speech_duration
+    }
+}
+
+/// Total duration of "voiced" windows — those whose RMS is at or above
+/// `threshold_dbfs`. Windows are `window` samples wide; the segment's own duration
+/// maps samples → time so the result is correct regardless of sample rate.
+fn voiced_duration(audio: &AudioSegment, window: usize, threshold_dbfs: f32) -> Duration {
+    let total = audio.pcm_i16.len();
+    if total == 0 {
+        return Duration::ZERO;
+    }
+    let window = window.clamp(1, total);
+    let voiced_samples: usize = audio
+        .pcm_i16
         .chunks(window)
-        .map(rms_dbfs)
-        .fold(f32::NEG_INFINITY, f32::max)
+        .filter(|chunk| rms_dbfs(chunk) >= threshold_dbfs)
+        .map(|chunk| chunk.len())
+        .sum();
+    audio.duration.mul_f64(voiced_samples as f64 / total as f64)
 }
 
 pub fn rms_dbfs(samples: &[i16]) -> f32 {
@@ -138,23 +213,39 @@ mod tests {
     }
 
     #[test]
-    fn quiet_sparse_speech_is_detected_via_windowed_peak() {
-        // A short quiet burst surrounded by silence: the whole-segment mean would
-        // fall under the threshold (diluted by silence) and be dropped, but the
-        // loudest window is well above it, so it must register as speech.
+    fn sparse_voiced_speech_surrounded_by_silence_is_detected() {
+        // ~240 ms of voiced windows inside 1 s of otherwise-silent audio: the
+        // whole-segment mean is diluted by silence, but the voiced duration clears
+        // min_speech_duration, so it must register as speech (sparse/quiet speech is
+        // not dropped just because of surrounding silence).
         let mut detector = EnergyVoiceActivityDetector::default();
         let mut pcm = vec![0i16; 16_000];
-        for sample in pcm.iter_mut().take(VAD_WINDOW_SAMPLES) {
-            *sample = 500;
+        for sample in pcm.iter_mut().take(VAD_WINDOW_SAMPLES * 8) {
+            *sample = 4_000;
         }
         let audio = AudioSegment::new(SegmentId(2), pcm, Duration::from_secs(1));
 
         let activity = detector.detect(&audio);
 
         assert!(activity.is_speech);
-        // The reported whole-segment mean is far below threshold (it is diluted by
-        // the surrounding silence), proving the decision used the windowed peak.
-        assert!(activity.rms_dbfs < -45.0);
+    }
+
+    #[test]
+    fn short_loud_transient_is_not_speech() {
+        // A single brief loud blip (a click/bump/lip-smack) inside an otherwise
+        // silent recording: it has a loud window but far too little voiced duration,
+        // so it must NOT be treated as speech (and must not be sent to the
+        // recognizer, where it would echo the prompt back).
+        let mut detector = EnergyVoiceActivityDetector::default();
+        let mut pcm = vec![0i16; 16_000];
+        for sample in pcm.iter_mut().take(VAD_WINDOW_SAMPLES * 2) {
+            *sample = 8_000;
+        }
+        let audio = AudioSegment::new(SegmentId(3), pcm, Duration::from_secs(1));
+
+        let activity = detector.detect(&audio);
+
+        assert!(!activity.is_speech);
     }
 
     #[test]
@@ -165,5 +256,41 @@ mod tests {
         let activity = detector.detect(&audio);
 
         assert!(!activity.is_speech);
+    }
+
+    #[test]
+    fn voiced_gate_rejects_a_short_transient_fed_in_chunks() {
+        // A brief loud blip (a couple of windows) followed by lots of silence — fed
+        // in irregular chunk sizes to exercise the carry-over windowing — must NOT
+        // count as speech.
+        let mut gate = VoicedDurationGate::new(16_000);
+        gate.push_frame(&vec![9_000; VAD_WINDOW_SAMPLES * 2]); // ~60 ms loud
+        for _ in 0..40 {
+            gate.push_frame(&vec![0; 333]); // odd-sized silent chunks
+        }
+        assert!(!gate.is_speech());
+        assert!(gate.voiced_duration() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn voiced_gate_accepts_sustained_speech_across_frames() {
+        // ~300 ms of sustained voiced audio, split across odd-sized frames, clears
+        // the gate even though no single frame is a whole number of windows.
+        let mut gate = VoicedDurationGate::new(16_000);
+        let voiced = vec![5_000i16; 4_800]; // 300 ms at 16 kHz
+        for chunk in voiced.chunks(257) {
+            gate.push_frame(chunk);
+        }
+        assert!(gate.is_speech());
+    }
+
+    #[test]
+    fn voiced_gate_reset_clears_accumulation() {
+        let mut gate = VoicedDurationGate::new(16_000);
+        gate.push_frame(&vec![5_000; 4_800]);
+        assert!(gate.is_speech());
+        gate.reset();
+        assert!(!gate.is_speech());
+        assert_eq!(gate.voiced_duration(), Duration::ZERO);
     }
 }

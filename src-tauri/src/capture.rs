@@ -32,7 +32,7 @@ use nyvox_core::settings::{ActivationMode, CaptureLimitSettings, EndpointProfile
 use nyvox_core::types::{
     AudioSegment, RecognitionOptions, SegmentId, SessionId, StableErrorCode, TranscriptResult,
 };
-use nyvox_core::vad::{rms_dbfs, EnergyVoiceActivityDetector, VoiceActivityDetector};
+use nyvox_core::vad::{rms_dbfs, VoicedDurationGate};
 use nyvox_engine_openai::OpenAiCompatibleEngine;
 use tauri::{AppHandle, Manager};
 
@@ -1072,7 +1072,10 @@ struct Worker {
     /// Constructed fresh per session in [`Worker::begin_recording`]. The realtime
     /// worker owns its own cleaner so neither thread shares mutable DSP state.
     cleaner: CaptureAudioCleaner,
-    vad: EnergyVoiceActivityDetector,
+    /// Decides "did the user actually speak" from the RAW captured frames (before
+    /// the cleaner's gain), so AGC can never make non-speech look like speech and a
+    /// near-silent take is never sent to the recognizer.
+    voiced_gate: VoicedDurationGate,
     stream: Option<cpal::Stream>,
     /// Pre-resolved input device + negotiated stream config, primed at startup so
     /// press-time capture skips device enumeration/negotiation. Refreshed only
@@ -1116,7 +1119,7 @@ impl Worker {
             session: CoreVoiceCaptureSession::new(SessionId(0)),
             buffer: BoundedAudioBuffer::default(),
             cleaner: CaptureAudioCleaner::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ),
-            vad: EnergyVoiceActivityDetector::default(),
+            voiced_gate: VoicedDurationGate::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ),
             stream: None,
             device_cache: None,
             mode: ActivationMode::PushToTalk,
@@ -1227,6 +1230,11 @@ impl Worker {
             Ok(segment) => segment,
             Err(_) => return,
         };
+        // Feed the RAW frame (pre-cleaner) to the speech gate so the end-of-segment
+        // "did the user speak" decision is made on real input energy, not on the
+        // AGC-boosted signal.
+        self.voiced_gate.push_frame(&canonical.pcm_i16);
+
         // HUD waveform reflects the RAW input loudness — captured here, before the
         // cleaner applies any gain — so AGC boosting never inflates the bar. Computed
         // only when we are about to emit (throttled by LEVEL_CADENCE).
@@ -1334,6 +1342,8 @@ impl Worker {
         // A fresh cleaner per session so the noise floor, gate, and AGC gain do
         // not carry over from a prior recording. Canonical buffered rate is 16 kHz.
         self.cleaner = CaptureAudioCleaner::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ);
+        // Reset the raw-energy speech gate for the new session.
+        self.voiced_gate.reset();
         self.realtime_degraded = None;
         self.realtime_preserved_text.clear();
         self.awaiting_realtime_final = false;
@@ -1413,8 +1423,10 @@ impl Worker {
 
         let segment = self.current_segment();
 
-        let activity = self.vad.detect(&segment);
-        if activity.is_speech {
+        // Decide on RAW captured energy (accumulated during the session), not the
+        // cleaned/AGC'd buffer: a near-silent or transient-only take is not sent to
+        // the recognizer, so it can never come back as an echoed prompt.
+        if self.voiced_gate.is_speech() {
             let _ = self.session.finish_final_tail();
             self.dispatch(self.payload("state-transition", "recognizing"));
             if self.realtime_tx.is_some()
