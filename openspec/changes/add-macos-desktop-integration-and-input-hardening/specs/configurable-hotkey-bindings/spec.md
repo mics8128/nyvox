@@ -11,12 +11,12 @@ The system SHALL support capture, validation, persistence, and re-registration o
 - **WHEN** the user confirms a valid macOS ordinary chord
 - **THEN** Nyvox persists the binding, unregisters the previous activation binding, registers the new binding, and reports the new active binding in diagnostics
 
-#### Scenario: Save macOS CapsLock prefix chord
-- **WHEN** the user confirms a valid macOS CapsLock prefix chord such as CapsLock+A
-- **THEN** Nyvox persists the binding, unregisters the previous activation binding, registers the chord through the macOS low-level activation module, and reports the new active binding in diagnostics
+#### Scenario: Save macOS right-side modifier
+- **WHEN** the user confirms a valid macOS bare right-side modifier such as right Command
+- **THEN** Nyvox persists the binding, unregisters the previous activation binding, registers it through the macOS low-level activation module, and reports the new active binding in diagnostics
 
-#### Scenario: Activate macOS CapsLock prefix chord
-- **WHEN** the saved macOS activation binding is CapsLock+A and the user presses CapsLock+A
+#### Scenario: Activate macOS right-side modifier
+- **WHEN** the saved macOS activation binding is a bare right-side modifier and the user presses it
 - **THEN** Nyvox starts or stops the voice capture according to the configured activation mode without using the Windows low-level hook
 
 #### Scenario: Reject unsupported macOS special key
@@ -47,7 +47,7 @@ The system SHALL keep hotkey capture and activation registration in platform-spe
 
 #### Scenario: Windows capture strategy
 - **WHEN** the user starts hotkey capture on Windows
-- **THEN** the Windows hotkey module owns native low-level capture and activation registration, preserving Windows-specific low-level bindings without consuming macOS WebView Command/CapsLock logic
+- **THEN** the Windows hotkey module owns native low-level capture and activation registration, preserving Windows-specific low-level bindings without consuming macOS WebView Command/right-modifier logic
 
 #### Scenario: Common hotkey flow
 - **WHEN** common settings or onboarding code needs to capture or register a hotkey

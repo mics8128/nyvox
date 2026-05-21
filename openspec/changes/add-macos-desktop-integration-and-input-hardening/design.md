@@ -50,11 +50,11 @@ Tauri v2 supports tray/menu bar icons through the `tray-icon` feature and `TrayI
 
    Alternative considered: jump straight to InputMethodKit. That would require a separate input-method installation and user workflow, making it too large for this integration change.
 
-5. Scope macOS hotkey setup to ordinary chords plus CapsLock prefix activation.
+5. Scope macOS hotkey setup to ordinary chords plus bare right-side modifier activation.
 
-   The first releaseable goal is reliable capture/validation/save/reset for ordinary activation chords from onboarding and settings, using WebView capture where sufficient and backend validation before persistence. `CapsLock+<key>` is the narrow low-level exception for macOS because it cannot be represented as a standard Tauri shortcut. That exception belongs in the macOS activation module as a CGEvent tap, while Windows keeps its own low-level hook module.
+   The first releaseable goal is reliable capture/validation/save/reset for ordinary activation chords from onboarding and settings, using WebView capture where sufficient and backend validation before persistence. Bare right-side modifiers (right Command, right Option, right Control) are the narrow low-level exception for macOS, registered through a CGEvent tap that observes their physical press/release. `CapsLock` is intentionally excluded: macOS exposes it only as a toggle with no observable hold, so it cannot form a reliable chord (see the optimize-hotkey-registration-flow change). Windows keeps its own low-level hook module.
 
-   Alternative considered: keep macOS on standard shortcuts only. That fails the `CapsLock+<key>` product requirement and silently falls back to the default binding after save.
+   Alternative considered: support `CapsLock+<key>` on macOS. Rejected because CapsLock is a toggle and a true held chord is impossible without a Karabiner-class DriverKit virtual-HID extension.
 
 6. Keep platform behavior behind coarse platform modules.
 
