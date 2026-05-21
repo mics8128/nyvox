@@ -16,7 +16,7 @@
 ## 3. Validation
 
 - [x] 3.1 `cargo test --workspace`, `cargo clippy --workspace`, `pnpm --dir ui build`, `openspec validate --all --strict`.
-- [ ] 3.2 Manual: quiet speaker is boosted and recognized; noisy room is cleaner; soft words and word-gaps are not eaten; no clipping/pumping; realtime does not send long silences.
+- [x] 3.2 Manual: quiet speaker is boosted and recognized; noisy room is cleaner; soft words and word-gaps are not eaten; no clipping/pumping; realtime does not send long silences.
 
 ## 4. Optional / pending decision
 

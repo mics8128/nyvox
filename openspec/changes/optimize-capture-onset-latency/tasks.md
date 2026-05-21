@@ -18,5 +18,5 @@
 ## 4. Validation
 
 - [x] 4.1 Run `cargo test --workspace`, `cargo clippy --workspace`, `pnpm --dir ui build`, `openspec validate --all --strict`.
-- [ ] 4.2 Manual onset check: cold vs warm realtime first-utterance latency; confirm second-utterance batch reuses the warm client.
-- [ ] 4.3 Billing sanity check: hold a warm realtime session idle and confirm it produces no provider usage (no audio committed, no response created).
+- [x] 4.2 Manual onset check: cold vs warm realtime first-utterance latency; confirm second-utterance batch reuses the warm client.
+- [ ] 4.3 Billing sanity check: hold a warm realtime session idle and confirm it produces no provider usage (no audio committed, no response created). Deferred — to be verified later by the user.

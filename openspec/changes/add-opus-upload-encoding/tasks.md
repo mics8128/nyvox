@@ -23,4 +23,4 @@
 ## 5. Validation
 
 - [x] 5.1 `cargo test --workspace`, `cargo clippy --workspace`, `pnpm --dir ui build`, `openspec validate --all --strict`.
-- [ ] 5.2 Manual: compare Opus vs WAV upload size for a sample take (covered by a unit test asserting >4× smaller); confirm `otool -L` shows no external libopus (done). Live transcription-accuracy check still pending a real API key / network.
+- [x] 5.2 Manual: compare Opus vs WAV upload size for a sample take (covered by a unit test asserting >4× smaller); confirm `otool -L` shows no external libopus (done); transcription accuracy confirmed unchanged by the user.
