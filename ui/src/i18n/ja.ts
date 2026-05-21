@@ -68,6 +68,9 @@ export const ja: Catalog = {
   "recform.connection.notConnected": "未接続",
   "recform.connection.fillEndpointModel": "先にエンドポイントとモデルを入力してください",
   "recform.connection.connecting": "接続中…",
+  "recform.connection.savedNeedsTest": "保存済み · 準備できたら接続をテスト",
+  "recform.connection.test": "接続をテスト",
+  "recform.connection.timeout": "接続テストに時間がかかりすぎています。エンドポイントを確認するか、再試行してください。",
   "recform.model.current": "{model}（現在）",
   "recform.hint.customModel":
     "カスタムエンドポイントではモデル名を手動入力してください（既知の名前は能力を直接適用、それ以外は挙動から判定）。",

@@ -68,6 +68,9 @@ export const zhTW: Catalog = {
   "recform.connection.notConnected": "尚未連線",
   "recform.connection.fillEndpointModel": "請先填入端點與模型",
   "recform.connection.connecting": "連線中…",
+  "recform.connection.savedNeedsTest": "已儲存 · 準備好後測試連線",
+  "recform.connection.test": "測試連線",
+  "recform.connection.timeout": "連線測試花太久；請確認端點，或稍後再試。",
   "recform.model.current": "{model}（目前）",
   "recform.hint.customModel":
     "自訂端點請手動輸入模型名稱（已知名稱直接套用能力，否則以行為偵測判斷）。",

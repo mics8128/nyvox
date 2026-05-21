@@ -57,6 +57,14 @@ The test-connection action SHALL perform its network probe without freezing the 
 - **WHEN** the probe completes or fails
 - **THEN** the in-progress state is replaced by the success classification or the failure message
 
+#### Scenario: Custom endpoint edits do not auto-probe
+- **WHEN** the user edits a custom endpoint base URL, model id, or API-key field
+- **THEN** leaving the field persists the edited setup without automatically running the full capability probe, and the user can trigger the probe explicitly with the connection action
+
+#### Scenario: Settings-side probe timeout
+- **WHEN** a connection probe is slow because the endpoint, proxy, or realtime candidate does not respond promptly
+- **THEN** the settings UI exits the in-progress state within a bounded timeout and presents a retryable timeout message instead of remaining on "connecting" indefinitely
+
 ### Requirement: Test connection availability
 The test-connection action SHALL be available wherever recognition setup is edited.
 

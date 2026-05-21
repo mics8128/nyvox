@@ -74,6 +74,9 @@ const REALTIME_WARM_SESSION_TTL: Duration = Duration::from_secs(50 * 60);
 const REALTIME_WARM_POLL: Duration = Duration::from_secs(2);
 /// Back-off after a failed warm open (e.g. transient network) before retrying.
 const REALTIME_WARM_RETRY_BACKOFF: Duration = Duration::from_secs(5);
+/// Settings-side connection probes should fail fast; real recognition keeps the
+/// engine default timeout through `build_engine_config`.
+const CONNECTION_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 // ---------------------------------------------------------------------------
 // UI DTOs (mirror ui/src/lib/types.ts)
@@ -1636,6 +1639,16 @@ pub(crate) fn build_engine_config(
     }
 }
 
+fn build_connection_probe_config(
+    settings: &VoiceInputSettings,
+    credential: &ApiKeyCredential,
+) -> OpenAiCompatibleConfig {
+    OpenAiCompatibleConfig {
+        timeout: CONNECTION_PROBE_TIMEOUT,
+        ..build_engine_config(settings, credential)
+    }
+}
+
 /// Discover the configured endpoint's model ids via `GET /v1/models`. One call
 /// that doubles as the API-key auth check, reachability check, and discovery.
 /// Returns ids intersected with the catalog (annotated) plus unknown ids as
@@ -1653,7 +1666,7 @@ async fn discover_models(app: AppHandle) -> DiscoverModelsResult {
 
     let settings_for_probe = settings.clone();
     let discovery = tauri::async_runtime::spawn_blocking(move || {
-        let config = build_engine_config(&settings_for_probe, &credential);
+        let config = build_connection_probe_config(&settings_for_probe, &credential);
         OpenAiCompatibleEngine::new(config).map(|engine| engine.discover_models())
     })
     .await;
@@ -1757,7 +1770,7 @@ async fn resolve_recognition_connection(app: AppHandle) -> ConnectionTestResult 
     let measured_model = settings.model.clone();
     let settings_for_probe = settings.clone();
     let probe = tauri::async_runtime::spawn_blocking(move || {
-        let config = build_engine_config(&settings_for_probe, &credential);
+        let config = build_connection_probe_config(&settings_for_probe, &credential);
         let options = RecognitionOptions {
             language_preference: settings_for_probe.language,
             model: None,

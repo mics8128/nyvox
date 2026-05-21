@@ -456,6 +456,20 @@ button.ghost {
   color: var(--bad);
 }
 
+.connection-controls {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.connection-controls button {
+  flex: 0 0 auto;
+}
+
 .form-hint {
   color: var(--text-faint);
   font-size: 0.8rem;

@@ -68,6 +68,9 @@ export const zhCN: Catalog = {
   "recform.connection.notConnected": "尚未连接",
   "recform.connection.fillEndpointModel": "请先填写端点与模型",
   "recform.connection.connecting": "连接中…",
+  "recform.connection.savedNeedsTest": "已保存 · 准备好后测试连接",
+  "recform.connection.test": "测试连接",
+  "recform.connection.timeout": "连接测试花费太久；请确认端点，或稍后重试。",
   "recform.model.current": "{model}（当前）",
   "recform.hint.customModel":
     "自定义端点请手动输入模型名称（已知名称直接套用能力，否则以行为检测判断）。",

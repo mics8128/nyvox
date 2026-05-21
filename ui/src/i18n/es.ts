@@ -68,6 +68,9 @@ export const es: Catalog = {
   "recform.connection.notConnected": "Sin conexión",
   "recform.connection.fillEndpointModel": "Introduce primero el endpoint y el modelo",
   "recform.connection.connecting": "Conectando…",
+  "recform.connection.savedNeedsTest": "Guardado · prueba la conexión cuando esté listo",
+  "recform.connection.test": "Probar conexión",
+  "recform.connection.timeout": "La prueba de conexión tarda demasiado; revisa el endpoint o inténtalo de nuevo.",
   "recform.model.current": "{model} (actual)",
   "recform.hint.customModel":
     "Para un endpoint personalizado, introduce el nombre del modelo manualmente (los nombres conocidos aplican la capacidad directamente; el resto se detecta por comportamiento).",

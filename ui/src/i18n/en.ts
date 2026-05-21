@@ -72,6 +72,9 @@ export const en = {
   "recform.connection.notConnected": "Not connected",
   "recform.connection.fillEndpointModel": "Enter the endpoint and model first",
   "recform.connection.connecting": "Connecting…",
+  "recform.connection.savedNeedsTest": "Saved · test connection when ready",
+  "recform.connection.test": "Test connection",
+  "recform.connection.timeout": "Connection test is taking too long; check the endpoint or try again.",
   "recform.model.current": "{model} (current)",
   "recform.hint.customModel":
     "For a custom endpoint, enter the model name manually (known names apply capability directly; otherwise capability is detected from behavior).",

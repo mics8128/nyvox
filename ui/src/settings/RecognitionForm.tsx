@@ -21,6 +21,8 @@ import { errorMessageFrom, resultMessage } from "../lib/errors";
 const DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1";
 // Debounce for the reactive validate-and-discover cascade.
 const REACTIVE_DELAY_MS = 600;
+const CONNECTION_TIMEOUT_MS = 20_000;
+const CONNECTION_TIMEOUT_CODE = "connection-timeout";
 
 type Pill = { kind: "idle" | "checking" | "ok" | "warn" | "error"; text: string };
 
@@ -52,6 +54,19 @@ export function RecognitionForm(props: {
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeq = useRef(0);
   const mounted = useRef(true);
+
+  function connectionTimedOut(error: unknown) {
+    return error instanceof Error && error.message === CONNECTION_TIMEOUT_CODE;
+  }
+
+  function resolveWithTimeout(): Promise<ConnectionTestResult> {
+    return Promise.race([
+      resolveRecognitionConnection(),
+      new Promise<ConnectionTestResult>((_, reject) => {
+        window.setTimeout(() => reject(new Error(CONNECTION_TIMEOUT_CODE)), CONNECTION_TIMEOUT_MS);
+      }),
+    ]);
+  }
 
   // The single reactive cascade: persist key (when entered) + endpoint + model,
   // discover models (auth + reachability + list), then resolve capability and
@@ -108,7 +123,7 @@ export function RecognitionForm(props: {
           setDiscoveryUnavailable(false);
         }
 
-        const resolved = await resolveRecognitionConnection();
+        const resolved = await resolveWithTimeout();
         if (!active()) return;
         setResult(resolved);
         setWarnings(resolved.warnings);
@@ -122,6 +137,43 @@ export function RecognitionForm(props: {
         } else {
           setPill({ kind: "error", text: resultMessage(resolved.message, t) });
         }
+      } catch (e) {
+        if (!active()) return;
+        setPill({
+          kind: "error",
+          text: connectionTimedOut(e)
+            ? t("recform.connection.timeout")
+            : errorMessageFrom(e, t),
+        });
+      }
+    },
+    [apiKey, onSaved, t],
+  );
+
+  const saveDraft = useCallback(
+    async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
+      const seq = ++requestSeq.current;
+      const active = () => mounted.current && seq === requestSeq.current;
+      const ep = nextEndpoint.trim();
+      const md = nextModel.trim();
+      if (ep === "" || md === "") {
+        if (!active()) return;
+        setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
+        return;
+      }
+      try {
+        const key = apiKey.trim();
+        if (key !== "") {
+          await saveApiKey(key);
+          if (!active()) return;
+          setApiKey("");
+        }
+        const updated = await saveRecognitionSettings(ep, md, nextCustom);
+        if (!active()) return;
+        onSaved(updated);
+        setResult(null);
+        setWarnings([]);
+        setPill({ kind: "warn", text: t("recform.connection.savedNeedsTest") });
       } catch (e) {
         if (!active()) return;
         setPill({ kind: "error", text: errorMessageFrom(e, t) });
@@ -160,7 +212,11 @@ export function RecognitionForm(props: {
   function runCascadeAfterFieldBlur() {
     window.setTimeout(() => {
       if (document.hasFocus()) {
-        void runCascade(endpoint, model, custom);
+        if (custom) {
+          void saveDraft(endpoint, model, custom);
+        } else {
+          void runCascade(endpoint, model, custom);
+        }
       }
     }, 0);
   }
@@ -174,7 +230,11 @@ export function RecognitionForm(props: {
     setCustom(next);
     const nextEndpoint = next ? endpoint : DEFAULT_OPENAI_ENDPOINT;
     if (!next) setEndpoint(DEFAULT_OPENAI_ENDPOINT);
-    scheduleCascade(nextEndpoint, model, next);
+    if (next) {
+      void saveDraft(nextEndpoint, model, next);
+    } else {
+      scheduleCascade(nextEndpoint, model, next);
+    }
   }
 
   function onSelectModel(id: string) {
@@ -255,10 +315,20 @@ export function RecognitionForm(props: {
 
       <div className="form-row">
         <span>Connection</span>
-        <span className={`status-pill pill-${pill.kind}`}>
-          {pill.kind === "checking" ? "● " : ""}
-          {pill.text}
-        </span>
+        <div className="connection-controls">
+          <span className={`status-pill pill-${pill.kind}`}>
+            {pill.kind === "checking" ? "● " : ""}
+            {pill.text}
+          </span>
+          <button
+            className="primary"
+            type="button"
+            disabled={pill.kind === "checking"}
+            onClick={() => void runCascade(endpoint, model, custom)}
+          >
+            {t("recform.connection.test")}
+          </button>
+        </div>
       </div>
 
       <label className="form-row">
