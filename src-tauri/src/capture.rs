@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use nyvox_core::audio::{
-    normalize_to_canonical_audio, reduce_basic_noise_i16, BoundedAudioBuffer, CapturedAudioFormat,
-    StreamingLinearResampler,
+    normalize_to_canonical_audio, BoundedAudioBuffer, CaptureAudioCleaner, CapturedAudioFormat,
+    GateState, StreamingLinearResampler,
 };
 use nyvox_core::diagnostics::sanitize_endpoint_host;
 use nyvox_core::engine::{
@@ -59,6 +59,11 @@ const PARTIAL_CADENCE: Duration = Duration::from_millis(100);
 /// timeout). Polled at [`REALTIME_FINAL_POLL`] so the deadline is enforced.
 const REALTIME_FINAL_DEADLINE: Duration = Duration::from_secs(5);
 const REALTIME_FINAL_POLL: Duration = Duration::from_millis(200);
+/// Realtime stream sample rate (the resampler converts every device frame to it).
+const REALTIME_SAMPLE_RATE_HZ: u32 = 24_000;
+/// Pre-roll lead-in retained while the realtime gate is closed so a speech onset
+/// after skipped non-speech is not clipped. ~200 ms, matching the capture pre-roll.
+const REALTIME_PRE_ROLL: Duration = Duration::from_millis(200);
 
 /// Commands the capture worker thread consumes. Sent by the hotkey handler, the
 /// cancel command, and the cpal callback (audio frames).
@@ -107,6 +112,49 @@ enum RealtimeCaptureCommand {
     },
     Commit,
     Cancel,
+}
+
+/// Bounded ring of the most recent cleaned realtime samples kept while the gate is
+/// closed. When the gate reopens after suppressed non-speech, the buffered
+/// lead-in is prepended to the first speech frame so the onset is not clipped.
+struct RealtimePreRoll {
+    capacity_samples: usize,
+    samples: VecDeque<i16>,
+}
+
+impl RealtimePreRoll {
+    fn new(sample_rate_hz: u32, duration: Duration) -> Self {
+        let capacity_samples =
+            (duration.as_secs_f64() * sample_rate_hz as f64).round() as usize;
+        Self {
+            capacity_samples,
+            samples: VecDeque::with_capacity(capacity_samples),
+        }
+    }
+
+    /// Retain a closed-gate frame as pre-roll, dropping the oldest samples beyond
+    /// the configured lead-in window.
+    fn push(&mut self, frame: &[i16]) {
+        if self.capacity_samples == 0 {
+            return;
+        }
+        self.samples.extend(frame.iter().copied());
+        while self.samples.len() > self.capacity_samples {
+            self.samples.pop_front();
+        }
+    }
+
+    /// Drain the buffered lead-in (oldest first) and prepend it to `frame`, then
+    /// clear the ring so each onset prepends the lead-in at most once.
+    fn take_lead_in(&mut self, frame: Vec<i16>) -> Vec<i16> {
+        if self.samples.is_empty() {
+            return frame;
+        }
+        let mut out = Vec::with_capacity(self.samples.len() + frame.len());
+        out.extend(self.samples.drain(..));
+        out.extend(frame);
+        out
+    }
 }
 
 /// Map a dBFS reading to a 0..1 level for the HUD waveform.
@@ -446,6 +494,11 @@ fn run_realtime_recognition(
         }
     };
     let mut resampler: Option<StreamingLinearResampler> = None;
+    // Realtime cleanup runs on this thread (never the cpal callback). Its gate
+    // drives whether sustained non-speech is skipped; the pre-roll ring keeps the
+    // most recent ~200 ms so a speech onset after a skip is not clipped.
+    let mut cleaner = CaptureAudioCleaner::new(REALTIME_SAMPLE_RATE_HZ);
+    let mut pre_roll = RealtimePreRoll::new(REALTIME_SAMPLE_RATE_HZ, REALTIME_PRE_ROLL);
     let mut transcript_state = RealtimeTranscriptState::default();
     let mut partials = PartialTranscriptCoalescer::new(PARTIAL_CADENCE);
 
@@ -476,22 +529,36 @@ fn run_realtime_recognition(
                 if pcm_i16.is_empty() {
                     continue;
                 }
-                reduce_basic_noise_i16(&mut pcm_i16);
-                if let Err(code) = session.append_audio(RealtimeAudioFrame {
-                    pcm_i16,
-                    format: resampler.target_format(),
-                    capture_time,
-                }) {
-                    let _ = session.close();
-                    fail_or_defer_with_text(
-                        &app,
-                        &control_tx,
-                        code,
-                        &transcript_state.preserved_text(),
-                        &recognition_gen,
-                        gen,
-                    );
-                    return;
+                let format = resampler.target_format();
+                let gate = cleaner.process_frame(&mut pcm_i16);
+                // Suppress sustained non-speech: once the gate is closed past the
+                // hangover, stop appending and just retain the frame as pre-roll.
+                // On reopen, prepend the buffered pre-roll so the onset is intact.
+                // Brief intra-speech pauses keep the gate open (hangover) and stream.
+                let to_append = match gate {
+                    GateState::Closed => {
+                        pre_roll.push(&pcm_i16);
+                        None
+                    }
+                    GateState::Open => Some(pre_roll.take_lead_in(pcm_i16)),
+                };
+                if let Some(pcm_i16) = to_append {
+                    if let Err(code) = session.append_audio(RealtimeAudioFrame {
+                        pcm_i16,
+                        format,
+                        capture_time,
+                    }) {
+                        let _ = session.close();
+                        fail_or_defer_with_text(
+                            &app,
+                            &control_tx,
+                            code,
+                            &transcript_state.preserved_text(),
+                            &recognition_gen,
+                            gen,
+                        );
+                        return;
+                    }
                 }
                 loop {
                     match session.poll_event(Duration::ZERO) {
@@ -999,6 +1066,10 @@ struct Worker {
     frame_tx: SyncSender<CaptureFrame>,
     session: CoreVoiceCaptureSession,
     buffer: BoundedAudioBuffer,
+    /// Stateful capture cleanup for the buffered/batch path (canonical 16 kHz).
+    /// Constructed fresh per session in [`Worker::begin_recording`]. The realtime
+    /// worker owns its own cleaner so neither thread shares mutable DSP state.
+    cleaner: CaptureAudioCleaner,
     vad: EnergyVoiceActivityDetector,
     stream: Option<cpal::Stream>,
     mode: ActivationMode,
@@ -1038,6 +1109,7 @@ impl Worker {
             frame_tx,
             session: CoreVoiceCaptureSession::new(SessionId(0)),
             buffer: BoundedAudioBuffer::default(),
+            cleaner: CaptureAudioCleaner::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ),
             vad: EnergyVoiceActivityDetector::default(),
             stream: None,
             mode: ActivationMode::PushToTalk,
@@ -1148,7 +1220,10 @@ impl Worker {
             Ok(segment) => segment,
             Err(_) => return,
         };
-        reduce_basic_noise_i16(&mut canonical.pcm_i16);
+        // Buffered/batch path: clean every frame but keep the whole utterance in
+        // the buffer (leading/trailing silence is only attenuated, never dropped),
+        // so the batch recognizer never loses spoken words.
+        self.cleaner.process_frame(&mut canonical.pcm_i16);
         if let Some(tx) = self.realtime_tx.clone() {
             let command = RealtimeCaptureCommand::Frame {
                 samples: samples.to_vec(),
@@ -1203,6 +1278,9 @@ impl Worker {
         self.next_session_id += 1;
         self.session.set_activation_mode(self.mode);
         self.buffer = BoundedAudioBuffer::new(to_capture_limits(&settings.capture_limits));
+        // A fresh cleaner per session so the noise floor, gate, and AGC gain do
+        // not carry over from a prior recording. Canonical buffered rate is 16 kHz.
+        self.cleaner = CaptureAudioCleaner::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ);
         self.realtime_degraded = None;
         self.realtime_preserved_text.clear();
         self.awaiting_realtime_final = false;
