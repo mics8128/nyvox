@@ -70,19 +70,31 @@ The system SHALL require recognition engines to accept 16 kHz mono signed 16-bit
 - **THEN** the engine rejects the request with an audio format error and does not attempt recognition
 
 ### Requirement: Pluggable upload audio encoding
-The system SHALL encode canonical PCM audio into provider upload payloads through a replaceable upload audio encoder, with WAV as the MVP default.
+The system SHALL encode canonical PCM audio into provider upload payloads through a replaceable upload audio encoder. On the batch and SSE paths the system SHALL prefer a compressed Ogg/Opus payload when the configured endpoint supports it, and SHALL fall back to the WAV encoder otherwise. Any compressed codec SHALL be linked into the application so that the end user does not install any additional software. The realtime path is unaffected and continues to send raw PCM16.
 
-#### Scenario: Default WAV encoder used
-- **WHEN** the OpenAI-compatible batch or SSE path prepares a canonical audio segment for upload in the MVP configuration
-- **THEN** the backend uses the default upload encoder to produce a 16 kHz mono PCM WAV multipart payload with content type, filename, duration, encoded size, and codec/container metadata
+#### Scenario: Opus preferred when supported
+- **WHEN** the OpenAI-compatible batch or SSE path prepares a canonical 16 kHz mono segment for upload and the configured endpoint is known or proven to accept Opus
+- **THEN** the backend produces a 16 kHz mono Ogg/Opus multipart payload at a speech-tuned bitrate, with content type, filename, duration, encoded size, and codec/container metadata
 
-#### Scenario: Future compressed encoder configured
-- **WHEN** a future WebM/Opus, M4A/AAC, MP3, or provider-specific encoder is enabled after capability verification
-- **THEN** the backend can use the smaller provider-supported payload without changing voice session lifecycle, capture, post-processing, or insertion behavior
+#### Scenario: WAV used as default and fallback
+- **WHEN** the endpoint's Opus support is unknown or unproven, or Opus encoding fails for an upload
+- **THEN** the backend uses the WAV encoder to produce a 16 kHz mono PCM WAV multipart payload with content type, filename, duration, encoded size, and codec/container metadata
 
 #### Scenario: Encoder unsupported by provider
 - **WHEN** the selected upload encoder is not supported by the configured endpoint or fails provider capability probing
 - **THEN** the engine refuses that encoder or falls back to the verified WAV encoder and surfaces the downgrade in diagnostics
+
+#### Scenario: Compressed codec needs no end-user install
+- **WHEN** the application ships with the compressed (Opus) encoder
+- **THEN** the codec is vendored and statically linked into the application, so using compressed uploads requires no separately installed runtime library on the end user's machine
+
+#### Scenario: Realtime path stays PCM16
+- **WHEN** audio is sent on the realtime path
+- **THEN** it remains raw 16-bit PCM per the realtime contract, and compression applies only to file-based uploads
+
+#### Scenario: Selected codec recorded in diagnostics
+- **WHEN** an upload payload is encoded for a session
+- **THEN** diagnostics record the selected encoder/codec and the encoded size without persisting raw audio, transcript text, API keys, or target application text
 
 ### Requirement: Streaming partial transcript path
 The system SHALL provide streaming recognition paths that emit partial transcript deltas and SHALL distinguish verified realtime or SSE streaming behavior from batch fallback. For SSE, the engine SHALL determine each event's type from the `event:` line when present and otherwise from the `data:` JSON payload's `type` field, since some OpenAI-compatible endpoints (including OpenAI's transcription endpoint) send only `data:` lines.

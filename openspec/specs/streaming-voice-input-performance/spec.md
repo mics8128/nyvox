@@ -90,7 +90,7 @@ The system SHALL render realtime partial transcript updates at a bounded cadence
 - **THEN** the final text replaces any partial text and is treated as authoritative for post-processing and insertion
 
 ### Requirement: Optional realtime warm path
-The system SHALL support a bounded warm path for verified realtime configurations to reduce first-utterance latency without sending audio before the user starts recording.
+The system SHALL support a bounded warm path for verified realtime configurations to reduce first-utterance latency without sending audio before the user starts recording. When realtime is the active path and the prerequisites hold (verified configuration, credential present, remote disclosure acknowledged), the system SHALL keep the realtime path warm proactively and SHALL NOT incur any provider token or usage cost while the warm session is idle.
 
 #### Scenario: Configuration verified
 - **WHEN** the saved configuration has passed realtime verification and warming is enabled
@@ -103,6 +103,22 @@ The system SHALL support a bounded warm path for verified realtime configuration
 #### Scenario: Cold connection during short utterance
 - **WHEN** recording begins before the realtime connection is ready
 - **THEN** the system stores early audio in a bounded local buffer and appends it in order once the realtime session becomes ready
+
+#### Scenario: Proactive warming when realtime is the active path
+- **WHEN** realtime is the active recognition path and the prerequisites hold (verified config, credential present, disclosure acknowledged)
+- **THEN** the system warms a realtime session in the background ahead of the next utterance — at app start, after a warm-signature-affecting settings/credential change, and after a warm session has been consumed — so the next first utterance is usually warm
+
+#### Scenario: Warm session refreshed before limits
+- **WHEN** a warm realtime session approaches its idle window or the provider session-duration limit
+- **THEN** the system refreshes (re-warms) the session so a warm session stays available, closing the prior one
+
+#### Scenario: Warm path is cost-free while idle
+- **WHEN** a realtime session is warm and idle (connected, session configured, no microphone audio appended)
+- **THEN** the system appends and commits no audio and creates no response, so no provider tokens or usage are billed while warm — only the free idle connection is held
+
+#### Scenario: Warming stops when realtime is no longer the active path
+- **WHEN** the active recognition path is no longer realtime, or the user revokes the remote disclosure
+- **THEN** the system closes and clears any warm realtime session rather than holding an unused connection
 
 ### Requirement: Opt-in live streaming smoke test
 The system SHALL provide an explicit live smoke test that uses the already saved Nyvox recognition settings and stored API key to validate real API streaming behavior.
@@ -189,11 +205,23 @@ The system SHALL make live partial-transcript preview availability follow the de
 - **THEN** the HUD shows a waiting/recognizing state without implying live-while-speaking partial text, and there is no user setting that claims to enable live preview on a non-streaming provider
 
 ### Requirement: Capture onset latency is minimized
-The system SHALL begin microphone capture before performing per-session setup work (settings load, session/buffer construction, recognition-path selection) so device-startup latency overlaps that work and less audio is lost at the start of an utterance.
+The system SHALL begin microphone capture before performing per-session setup work (settings load, session/buffer construction, recognition-path selection) so device-startup latency overlaps that work and less audio is lost at the start of an utterance. The system SHALL also pre-cache input-device readiness so press-time capture does not pay device enumeration/negotiation cost, without holding the microphone open while idle.
 
 #### Scenario: Setup overlaps device warmup
 - **WHEN** a capture session starts
 - **THEN** the microphone stream is opened first and frames captured during device warmup are retained for the session rather than dropped while per-session setup runs
+
+#### Scenario: Device readiness pre-cached
+- **WHEN** the application has started (and on input-device changes)
+- **THEN** the system resolves and caches the input device and stream configuration so a hotkey press only builds and starts the stream, without enumerating devices or renegotiating configuration at press time
+
+#### Scenario: Microphone not held open while idle
+- **WHEN** no capture session is active
+- **THEN** the microphone stream is not opened or held, so the OS microphone indicator stays off and no audio is captured while idle
+
+#### Scenario: Cached device became unavailable
+- **WHEN** the cached input device is no longer available at press time
+- **THEN** the system falls back to live device enumeration for that session and refreshes the cache, rather than failing to capture
 
 ### Requirement: SSE streaming failure falls back to batch recognition
 When a session runs over the SSE streaming path and that stream fails (for example a streaming/parse failure or a stream that cannot complete), the system SHALL recognize the buffered audio over the plain batch path before surfacing a failure, so a streaming hiccup yields a clean single transcript instead of a hard error. The system SHALL still produce exactly one terminal recognition outcome per session.
@@ -205,4 +233,19 @@ When a session runs over the SSE streaming path and that stream fails (for examp
 #### Scenario: Batch recovery also fails
 - **WHEN** the plain batch recovery after an SSE failure itself fails
 - **THEN** the system reports a stable terminal failure and preserves any partial transcript already shown
+
+### Requirement: Recognition reuses a warm HTTP client
+The system SHALL reuse a shared HTTP client across recognition sessions so the connection pool, DNS cache, and TLS sessions to the recognition host stay warm between utterances, rather than constructing a fresh client per recognition. Per-request timeouts SHALL preserve the configured recognition timeout.
+
+#### Scenario: Second utterance reuses the warm client
+- **WHEN** a recognition runs after a previous recognition to the same host
+- **THEN** it reuses the shared HTTP client (warm connection pool / DNS / TLS) instead of building a new client and paying a fresh handshake
+
+#### Scenario: Per-request timeout preserved
+- **WHEN** a recognition request is issued through the shared client
+- **THEN** the configured recognition timeout is applied per request, so moving the timeout off the client does not change effective request timeout behavior
+
+#### Scenario: Client sharing is privacy-neutral
+- **WHEN** the shared client is used across sessions
+- **THEN** no API key, transcript body, target application text, or raw audio is cached or logged as a result of sharing the client
 
