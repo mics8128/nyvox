@@ -220,7 +220,7 @@ The onboarding wizard SHALL let macOS users configure the activation hotkey inst
 - **THEN** Nyvox keeps the previous valid binding and shows a remediation message before the user proceeds
 
 ### Requirement: Language selection in settings
-The settings shell SHALL expose a Language control that lists the supported locales and applies the selected locale.
+The settings shell SHALL expose a Language control that lists the supported locales and applies the selected locale, including Korean (`ko`) as a first-class selectable UI language.
 
 #### Scenario: Choose a language
 - **WHEN** the user opens General settings and selects a language from the Language control
@@ -228,7 +228,11 @@ The settings shell SHALL expose a Language control that lists the supported loca
 
 #### Scenario: Language control lists supported locales
 - **WHEN** the user opens the Language control
-- **THEN** it lists exactly the supported locales with their readable names and indicates the active one
+- **THEN** it lists exactly the supported locales with their readable names, including Korean (`ko`) displayed as `한국어`, and indicates the active one
+
+#### Scenario: Korean selected
+- **WHEN** the user selects Korean from the Language control
+- **THEN** settings, onboarding, HUD, diagnostics, and native labels use Korean where localized strings are available, with English fallback only for unexpected missing keys
 
 ### Requirement: Output script selection in settings
 The settings shell SHALL expose an Output script control in the Output section with three options — Off, Traditional, and Simplified — each shown with a short description of its effect, and SHALL apply and persist the selection. The control's initial value SHALL be derived from the active UI locale (Traditional for zh-TW, Simplified for zh-CN, Off otherwise) until the user changes it.

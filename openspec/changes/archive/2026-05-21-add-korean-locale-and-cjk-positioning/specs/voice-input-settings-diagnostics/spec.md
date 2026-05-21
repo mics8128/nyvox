@@ -58,6 +58,8 @@ The system SHALL expose recognition backend status, including configured endpoin
 - **WHEN** the endpoint or model has changed since the profile was measured
 - **THEN** diagnostics report the profile as stale and that capability will be re-resolved on the next connection
 
+## ADDED Requirements
+
 ### Requirement: Korean formatting defaults
 The system SHALL treat Korean (`ko`, including OS variants such as `ko-KR`) as a supported UI locale but not as a Chinese output-formatting locale. Locale-derived defaults for Korean SHALL keep output script normalization Off, Chinese auto-spacing Off, punctuation width Off, and other Chinese-only formatting disabled unless the user explicitly opts in.
 

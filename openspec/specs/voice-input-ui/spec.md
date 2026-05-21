@@ -2,7 +2,6 @@
 
 ## Purpose
 Defines the user-facing voice input HUD states, compact live feedback, and basic settings UI expectations.
-
 ## Requirements
 ### Requirement: Voice input HUD lifecycle
 The system SHALL provide a lightweight HUD/pill as the primary user interface during active voice input sessions, with the live transcript as its primary content. The HUD pill SHALL present, at most, a single compact state indicator, the live transcript text, and a cancel affordance during active capture; it SHALL NOT display the endpoint host, elapsed recording time, or other diagnostic metadata.
@@ -63,11 +62,11 @@ The system SHALL use the HUD to recover from insertion, target, network, and rec
 - **THEN** the HUD shows a non-error empty-input outcome and does not offer insertion retry
 
 ### Requirement: First-run onboarding
-The system SHALL guide new users through first-run onboarding before allowing production voice recognition sessions, using highly concise copy and only displaying necessary instructions to minimize user friction.
+The system SHALL guide new users through first-run onboarding before allowing production voice recognition sessions, using highly concise copy and only displaying necessary instructions to minimize user friction. The onboarding disclosure SHALL cover both remote audio recognition and active-window-title context sharing when that setting is enabled or offered.
 
 #### Scenario: Remote recognition disclosure not acknowledged
 - **WHEN** the user has not acknowledged the remote-recognition disclosure
-- **THEN** onboarding explains that MVP audio is sent to the configured OpenAI-compatible endpoint, shows the sanitized endpoint host when available, states that API keys are stored in Keychain, and states that raw audio is not saved by default
+- **THEN** onboarding explains that MVP audio is sent to the configured OpenAI-compatible endpoint, explains that the active window title may also be sent as recognition context when active-title sharing is enabled, shows the sanitized endpoint host when available, states that API keys are stored in Keychain, and states that raw audio is not saved by default
 
 #### Scenario: Endpoint and credential setup
 - **WHEN** onboarding reaches recognition setup
@@ -81,9 +80,9 @@ The system SHALL guide new users through first-run onboarding before allowing pr
 - **WHEN** onboarding reaches input setup
 - **THEN** the user can configure or accept a default hotkey and choose the MVP activation behavior supported by the current build
 
-#### Scenario: Test dictation
-- **WHEN** onboarding setup is complete
-- **THEN** the user can run a test dictation that exercises the HUD, capture, recognition, post-processing, and selected output mode before onboarding is marked complete
+#### Scenario: Active-title sharing choice visible
+- **WHEN** onboarding presents remote-recognition disclosure or privacy settings
+- **THEN** the user can see whether active window titles will be sent as provider context and can disable that sharing without disabling local title diagnostics
 
 ### Requirement: Settings information architecture
 The system SHALL organize the MVP settings UI into clear, clutter-free sections that match the voice input workflow, utilizing concise descriptions and eliminating wordy or redundant explanations.
@@ -168,3 +167,4 @@ The HUD SHALL present a recoverable recognition transport failure as a continuat
 #### Scenario: Total failure after fallback
 - **WHEN** the batch fallback also fails, or the original failure was non-recoverable
 - **THEN** the HUD shows the failure recovery card, preserving the last partial transcript when available
+
