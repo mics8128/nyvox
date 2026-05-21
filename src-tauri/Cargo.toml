@@ -27,6 +27,8 @@ sys-locale = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nyvox-platform-macos = { path = "../crates/nyvox-platform-macos" }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nyvox-platform-windows = { path = "../crates/nyvox-platform-windows" }

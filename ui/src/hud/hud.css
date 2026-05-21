@@ -1,3 +1,18 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Reset so the transparent overlay has no stray margin and never scrolls. */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
 #hud-root {
   width: 100vw;
   min-height: 100vh;
@@ -6,6 +21,7 @@
   justify-content: center;
   padding: 6px;
   background: transparent;
+  overflow: hidden;
 }
 
 /* ---- Pill ---- */
@@ -15,11 +31,12 @@
   gap: 8px;
   width: 100%;
   max-width: 268px;
-  padding: 7px 10px;
+  /* Fixed height so recording / recognizing / tail-finalizing don't jitter. */
+  height: 40px;
+  padding: 0 12px;
   border-radius: 13px;
   background: rgba(18, 21, 28, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   color: var(--text);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
@@ -147,7 +164,6 @@
   border-radius: 13px;
   background: rgba(18, 21, 28, 0.96);
   border: 1px solid rgba(224, 99, 90, 0.35);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
   color: var(--text);
   display: flex;
   flex-direction: column;
