@@ -191,20 +191,6 @@ struct UiDiagnostics {
     insertion_clipboard_restores_completed: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct HotkeyCaptureResult {
-    ok: bool,
-    binding: Option<String>,
-    error: Option<String>,
-}
-
-/// Live in-progress chord streamed from the native capture path so the settings
-/// window can preview the binding while keys are still held.
-#[derive(Clone, Debug, Serialize)]
-struct HotkeyCaptureProgress {
-    chord: String,
-}
-
 /// Result of validating a captured candidate without registering or saving it,
 /// so the UI can show the normalized label or the localized reason immediately.
 #[derive(Clone, Debug, Serialize)]
@@ -1329,9 +1315,6 @@ fn validate_hotkey_binding(binding: String) -> HotkeyValidation {
 #[tauri::command]
 fn cancel_hotkey_capture(app: AppHandle) -> bool {
     let cancelled = hotkey::cancel_capture();
-    if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
-        runtime.clear_capture();
-    }
     register_hotkey(&app);
     cancelled
 }
@@ -1342,91 +1325,7 @@ fn start_hotkey_capture(app: AppHandle) -> Result<(), String> {
     if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
         runtime.clear_activation();
     }
-
-    let (tx, rx) = std::sync::mpsc::channel::<hotkey::CaptureUpdate>();
-    let runtime = app
-        .try_state::<hotkey::HotkeyRuntime>()
-        .ok_or_else(|| "Hotkey runtime unavailable".to_owned())?;
-    match runtime.start_capture(tx) {
-        Ok(hotkey::HotkeyCaptureStart::Native) => {}
-        Ok(hotkey::HotkeyCaptureStart::WebviewFallback) => return Ok(()),
-        Err(error) => {
-            register_hotkey(&app);
-            return Err(error);
-        }
-    }
-
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        // Stream live progress until a terminal result arrives, with an overall
-        // capture deadline so a stuck session still resolves.
-        let deadline = Instant::now() + Duration::from_secs(8);
-        let result = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break Err("capture-timeout".to_owned());
-            }
-            match rx.recv_timeout(remaining) {
-                Ok(hotkey::CaptureUpdate::Progress(chord)) => {
-                    let _ =
-                        handle.emit("hotkey-capture-progress", HotkeyCaptureProgress { chord });
-                }
-                Ok(hotkey::CaptureUpdate::Done(result)) => break result,
-                Err(_) => break Err("capture-timeout".to_owned()),
-            }
-        };
-        if let Some(runtime) = handle.try_state::<hotkey::HotkeyRuntime>() {
-            runtime.clear_capture();
-        }
-        register_hotkey(&handle);
-        let payload = match result {
-            Ok(binding) => match parse_captured_hotkey_binding(&binding) {
-                Ok(parsed) => HotkeyCaptureResult {
-                    ok: true,
-                    binding: Some(parsed.normalized),
-                    error: None,
-                },
-                Err(error) => HotkeyCaptureResult {
-                    ok: false,
-                    binding: None,
-                    error: Some(error),
-                },
-            },
-            Err(error) => HotkeyCaptureResult {
-                ok: false,
-                binding: None,
-                error: Some(error),
-            },
-        };
-        let _ = handle.emit("hotkey-capture-result", payload);
-    });
-
     Ok(())
-}
-
-fn parse_captured_hotkey_binding(
-    binding: &str,
-) -> Result<nyvox_core::settings::HotkeyBinding, String> {
-    hotkey::parse_binding(binding)
-        .or_else(|_| hotkey::parse_binding(&generic_modifier_chord(binding)))
-}
-
-fn generic_modifier_chord(binding: &str) -> String {
-    let parts = binding.split('+').collect::<Vec<_>>();
-    if parts.len() <= 1 {
-        return binding.to_owned();
-    }
-    parts
-        .into_iter()
-        .map(|part| match part {
-            "LControl" | "RControl" => "Control",
-            "LShift" | "RShift" => "Shift",
-            "LAlt" | "RAlt" => "Alt",
-            "LSuper" | "RSuper" => "Super",
-            other => other,
-        })
-        .collect::<Vec<_>>()
-        .join("+")
 }
 
 /// Save (or clear, when empty) the API key in the platform credential store.
@@ -1474,8 +1373,8 @@ fn save_activation_mode(app: AppHandle, mode: String) -> Result<UiSettings, Stri
 /// UI); otherwise a supported tag. Returns a stable code on an unsupported value.
 #[tauri::command]
 fn save_locale(app: AppHandle, locale: String) -> Result<UiSettings, String> {
-    let valid = locale == "system"
-        || nyvox_core::settings::SUPPORTED_LOCALES.contains(&locale.as_str());
+    let valid =
+        locale == "system" || nyvox_core::settings::SUPPORTED_LOCALES.contains(&locale.as_str());
     if !valid {
         return Err(format!("unsupported-locale:{locale}"));
     }
@@ -2210,7 +2109,6 @@ fn quit_nyvox(app: &AppHandle) {
     let _ = app.global_shortcut().unregister_all();
     if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
         runtime.clear_activation();
-        runtime.clear_capture();
     }
     hide_hud_window(app);
     app.exit(0);

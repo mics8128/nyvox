@@ -42,22 +42,6 @@ pub struct HotkeyDiagnostics {
     pub remediation: &'static str,
 }
 
-pub enum HotkeyCaptureStart {
-    Native,
-    WebviewFallback,
-}
-
-/// Updates streamed from a native capture session: live in-progress chords while
-/// keys are held, then a single terminal result. Only the native path uses this;
-/// the WebView path renders its own in-progress state in the settings window.
-// Constructed only by the Windows native capture module today; other platforms
-// only match on these variants.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub enum CaptureUpdate {
-    Progress(String),
-    Done(Result<String, String>),
-}
-
 struct PlatformRegistration {
     diagnostics: HotkeyDiagnostics,
     activation_guard: Option<platform::ActivationHotkeyGuard>,
@@ -81,7 +65,6 @@ impl Default for HotkeyDiagnostics {
 #[derive(Default)]
 pub struct HotkeyRuntime {
     activation: Mutex<Option<platform::ActivationHotkeyGuard>>,
-    capture: Mutex<Option<platform::CaptureHookGuard>>,
 }
 
 impl HotkeyRuntime {
@@ -93,32 +76,6 @@ impl HotkeyRuntime {
 
     pub fn clear_activation(&self) {
         self.replace_activation(None);
-    }
-
-    fn replace_capture(&self, guard: Option<platform::CaptureHookGuard>) {
-        if let Ok(mut current) = self.capture.lock() {
-            *current = guard;
-        }
-    }
-
-    pub fn start_capture(
-        &self,
-        tx: mpsc::Sender<CaptureUpdate>,
-    ) -> Result<HotkeyCaptureStart, String> {
-        self.replace_capture(None);
-        match platform::start_capture(tx)? {
-            platform::PlatformCaptureStart::Native(guard) => {
-                self.replace_capture(Some(guard));
-                Ok(HotkeyCaptureStart::Native)
-            }
-            platform::PlatformCaptureStart::WebviewFallback => {
-                Ok(HotkeyCaptureStart::WebviewFallback)
-            }
-        }
-    }
-
-    pub fn clear_capture(&self) {
-        self.replace_capture(None);
     }
 }
 
@@ -166,8 +123,8 @@ fn reserved_binding_reason(binding: &HotkeyBinding) -> Option<&'static str> {
     if is_shift_only_chord(&tokens) {
         return Some("reserved-hotkey-shift-character");
     }
-    // The Super key is the Windows key on Windows (reserved for the shell) but the
-    // Command key on macOS, where bare right Command is a valid activation key.
+    // Super is the Windows key off macOS, where it is reserved for shell behavior.
+    // On macOS, bare right Command remains a supported low-level modifier.
     #[cfg(target_os = "macos")]
     let reserved_super: &[&str] = &["Super", "LSuper"];
     #[cfg(not(target_os = "macos"))]
@@ -212,50 +169,22 @@ fn supported_binding(binding: &HotkeyBinding) -> bool {
     #[cfg(target_os = "macos")]
     {
         binding.keys.len() == 1
-            && matches!(binding.keys[0].token.as_str(), "RSuper" | "RAlt" | "RControl")
+            && matches!(
+                binding.keys[0].token.as_str(),
+                "RSuper" | "RAlt" | "RControl"
+            )
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if binding.keys.len() == 1 {
+        binding.keys.len() == 1 && {
             let token = binding.keys[0].token.as_str();
-            return token == "RControl"
+            token == "RControl"
                 || token == "RAlt"
                 || token == "AppsKey"
                 || is_supported_function_key(token)
-                || is_supported_media_key(token);
+                || is_supported_media_key(token)
         }
-        is_capslock_prefix_binding(binding)
     }
-}
-
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-fn is_capslock_prefix_binding(binding: &HotkeyBinding) -> bool {
-    let tokens = binding
-        .keys
-        .iter()
-        .map(|key| key.token.as_str())
-        .collect::<Vec<_>>();
-    tokens.len() == 2
-        && tokens[0] == "CapsLock"
-        && !matches!(
-            tokens[1],
-            "CapsLock"
-                | "Escape"
-                | "Tab"
-                | "LControl"
-                | "RControl"
-                | "Control"
-                | "CmdOrCtrl"
-                | "LShift"
-                | "RShift"
-                | "Shift"
-                | "LAlt"
-                | "RAlt"
-                | "Alt"
-                | "LSuper"
-                | "RSuper"
-                | "Super"
-        )
 }
 
 fn is_single_character_key(token: &str) -> bool {
@@ -295,11 +224,11 @@ fn contains_any(tokens: &[&str], expected: &[&str]) -> bool {
 }
 
 pub fn cancel_capture() -> bool {
-    platform::cancel_capture()
+    false
 }
 
 pub fn capture_strategy() -> &'static str {
-    platform::capture_strategy()
+    "webview"
 }
 
 pub fn register_activation_hotkey(
@@ -310,6 +239,17 @@ pub fn register_activation_hotkey(
     let _ = app.global_shortcut().unregister_all();
     if let Some(runtime) = app.try_state::<HotkeyRuntime>() {
         runtime.replace_activation(None);
+    }
+
+    let invalid_reason = reserved_binding_reason(binding)
+        .map(str::to_owned)
+        .or_else(|| {
+            (!supported_binding(binding)).then(|| "unsupported-low-level-hotkey".to_owned())
+        });
+    if let Some(reason) = invalid_reason {
+        let diagnostics = register_standard_or_default(app, binding, true);
+        update_status(app, Some(reason), diagnostics.clone());
+        return diagnostics;
     }
 
     let registration = platform::register_activation_hotkey(app, binding, tx);
@@ -391,30 +331,23 @@ mod platform {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
-        TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG,
-        WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
+        SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+        MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WM_USER,
     };
 
     use super::{
-        register_standard_or_default, CaptureUpdate, HotkeyBackendKind, HotkeyDiagnostics,
-        PlatformRegistration,
+        register_standard_or_default, HotkeyBackendKind, HotkeyDiagnostics, PlatformRegistration,
     };
     use crate::capture::CaptureCommand;
 
     const LLKHF_INJECTED: u32 = 0x10;
 
     static HOOK_STATE: OnceLock<Mutex<Option<HookState>>> = OnceLock::new();
-    static CAPTURE_STATE: OnceLock<Mutex<Option<CaptureHookState>>> = OnceLock::new();
 
     #[derive(Debug)]
     pub struct ActivationHotkeyGuard {
-        thread_id: u32,
-        join: Option<thread::JoinHandle<()>>,
-    }
-
-    #[derive(Debug)]
-    pub struct CaptureHookGuard {
         thread_id: u32,
         join: Option<thread::JoinHandle<()>>,
     }
@@ -453,97 +386,13 @@ mod platform {
         }
     }
 
-    #[allow(dead_code)]
-    #[allow(dead_code)]
-    pub enum PlatformCaptureStart {
-        Native(CaptureHookGuard),
-        WebviewFallback,
+    fn ensure_thread_message_queue() {
+        let mut msg = MSG::default();
+        let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
     }
 
-    pub fn start_capture(
-        tx: mpsc::Sender<CaptureUpdate>,
-    ) -> Result<PlatformCaptureStart, String> {
-        CaptureHookGuard::install(tx).map(PlatformCaptureStart::Native)
-    }
-
-    pub fn capture_strategy() -> &'static str {
-        "native"
-    }
-
-    impl CaptureHookGuard {
-        pub fn install(tx: mpsc::Sender<CaptureUpdate>) -> Result<Self, String> {
-            let (ready_tx, ready_rx) = mpsc::channel();
-            let join = thread::spawn(move || {
-                let thread_id = unsafe { GetCurrentThreadId() };
-                let hook = unsafe {
-                    SetWindowsHookExW(
-                        WH_KEYBOARD_LL,
-                        Some(capture_hook_proc),
-                        current_module_handle(),
-                        0,
-                    )
-                };
-                let hook = match hook {
-                    Ok(hook) if !hook.is_invalid() => hook,
-                    _ => {
-                        let _ = ready_tx.send(Err("capture-hook-install-failed".to_owned()));
-                        return;
-                    }
-                };
-
-                *capture_state().lock().expect("hotkey capture state lock") =
-                    Some(CaptureHookState {
-                        pressed: Vec::new(),
-                        seen: Vec::new(),
-                        completed: false,
-                        tx,
-                    });
-                let _ = ready_tx.send(Ok(thread_id));
-
-                let mut msg = MSG::default();
-                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-                    unsafe {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                }
-
-                *capture_state().lock().expect("hotkey capture state lock") = None;
-                let _ = unsafe { UnhookWindowsHookEx(hook) };
-            });
-
-            let thread_id = ready_rx
-                .recv()
-                .map_err(|_| "capture-hook-thread-stopped".to_owned())??;
-            Ok(Self {
-                thread_id,
-                join: Some(join),
-            })
-        }
-    }
-
-    impl Drop for CaptureHookGuard {
-        fn drop(&mut self) {
-            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-            if let Some(join) = self.join.take() {
-                let _ = join.join();
-            }
-        }
-    }
-
-    pub fn cancel_capture() -> bool {
-        let mut guard = capture_state().lock().expect("hotkey capture state lock");
-        let Some(state) = guard.as_mut() else {
-            return false;
-        };
-        if state.completed {
-            return false;
-        }
-        state.completed = true;
-        let _ = state
-            .tx
-            .send(CaptureUpdate::Done(Err("capture-cancelled".to_owned())));
-        true
+    fn post_quit_to_hook_thread(thread_id: u32) -> bool {
+        unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
     }
 
     impl ActivationHotkeyGuard {
@@ -572,6 +421,7 @@ mod platform {
                     active: false,
                     tx,
                 });
+                ensure_thread_message_queue();
                 let _ = ready_tx.send(Ok(thread_id));
 
                 let mut msg = MSG::default();
@@ -598,9 +448,12 @@ mod platform {
 
     impl Drop for ActivationHotkeyGuard {
         fn drop(&mut self) {
-            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-            if let Some(join) = self.join.take() {
-                let _ = join.join();
+            if post_quit_to_hook_thread(self.thread_id) {
+                if let Some(join) = self.join.take() {
+                    let _ = join.join();
+                }
+            } else {
+                let _ = self.join.take();
             }
         }
     }
@@ -644,75 +497,15 @@ mod platform {
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
-    unsafe extern "system" fn capture_hook_proc(
-        code: i32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        if code >= 0 {
-            let event = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-            let message = wparam.0 as u32;
-            let key_down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-            let key_up = message == WM_KEYUP || message == WM_SYSKEYUP;
-            if (key_down || key_up) && event.flags.0 & LLKHF_INJECTED == 0 {
-                handle_capture_event(
-                    native_key_from_event(
-                        event.vkCode,
-                        event.scanCode,
-                        event.flags & LLKHF_EXTENDED == LLKHF_EXTENDED,
-                    ),
-                    key_down,
-                );
-                return LRESULT(1);
-            }
-        }
-        unsafe { CallNextHookEx(None, code, wparam, lparam) }
-    }
-
-    fn handle_capture_event(key: NativeKey, key_down: bool) {
-        let mut guard = capture_state().lock().expect("hotkey capture state lock");
-        let Some(state) = guard.as_mut() else {
-            return;
-        };
-        if state.completed {
-            return;
-        }
-
-        if key_down {
-            if key.vk == Some(0x1B) && state.seen.is_empty() {
-                state.completed = true;
-                let _ = state
-                    .tx
-                    .send(CaptureUpdate::Done(Err("capture-cancelled".to_owned())));
-                return;
-            }
-            if !state.pressed.contains(&key) {
-                state.pressed.push(key);
-            }
-            if !state.seen.contains(&key) {
-                state.seen.push(key);
-            }
-        } else {
-            state.pressed.retain(|pressed| *pressed != key);
-            if state.pressed.is_empty() && !state.seen.is_empty() {
-                state.completed = true;
-                let seen = state.seen.clone();
-                let _ = state.tx.send(CaptureUpdate::Done(native_keys_to_binding(seen)));
-                return;
-            }
-        }
-
-        // Stream the in-progress chord so the settings window can preview it live.
-        if let Ok(chord) = native_keys_to_binding(state.seen.clone()) {
-            let _ = state.tx.send(CaptureUpdate::Progress(chord));
-        }
-    }
-
     fn handle_key_event(key: NativeKey, key_down: bool) -> bool {
         let mut guard = state().lock().expect("hotkey hook state lock");
         let Some(state) = guard.as_mut() else {
             return false;
         };
+        handle_key_event_for_state(state, key, key_down)
+    }
+
+    fn handle_key_event_for_state(state: &mut HookState, key: NativeKey, key_down: bool) -> bool {
         let Some(required) = state
             .required
             .iter()
@@ -770,17 +563,6 @@ mod platform {
 
     fn state() -> &'static Mutex<Option<HookState>> {
         HOOK_STATE.get_or_init(|| Mutex::new(None))
-    }
-
-    fn capture_state() -> &'static Mutex<Option<CaptureHookState>> {
-        CAPTURE_STATE.get_or_init(|| Mutex::new(None))
-    }
-
-    struct CaptureHookState {
-        pressed: Vec<NativeKey>,
-        seen: Vec<NativeKey>,
-        completed: bool,
-        tx: mpsc::Sender<CaptureUpdate>,
     }
 
     fn native_key_from_event(vk: u32, scan: u32, extended: bool) -> NativeKey {
@@ -889,80 +671,6 @@ mod platform {
         };
         Some(vk)
     }
-
-    fn native_keys_to_binding(keys: Vec<NativeKey>) -> Result<String, String> {
-        let mut parts = Vec::new();
-        for key in keys {
-            let part = native_key_to_binding(key)?;
-            if !parts.contains(&part) {
-                parts.push(part);
-            }
-        }
-        if parts.is_empty() {
-            Err("key-not-observable".to_owned())
-        } else {
-            Ok(parts.join("+"))
-        }
-    }
-
-    fn native_key_to_binding(key: NativeKey) -> Result<String, String> {
-        if let Some(vk) = key.vk.and_then(vk_to_binding) {
-            return Ok(vk);
-        }
-        if let Some(scan) = key.scan {
-            return Ok(format!("sc{scan:03X}"));
-        }
-        if let Some(vk) = key.vk {
-            return Ok(format!("vk{vk:02X}"));
-        }
-        Err("key-not-observable".to_owned())
-    }
-
-    fn vk_to_binding(vk: u32) -> Option<String> {
-        let name = match vk {
-            0x08 => Some("Backspace"),
-            0x09 => Some("Tab"),
-            0x0D => Some("Enter"),
-            0x1B => Some("Escape"),
-            0x14 => Some("CapsLock"),
-            0x20 => Some("Space"),
-            0x21 => Some("PageUp"),
-            0x22 => Some("PageDown"),
-            0x23 => Some("End"),
-            0x24 => Some("Home"),
-            0x25 => Some("Left"),
-            0x26 => Some("Up"),
-            0x27 => Some("Right"),
-            0x28 => Some("Down"),
-            0x2D => Some("Insert"),
-            0x2E => Some("Delete"),
-            0x5D => Some("AppsKey"),
-            0xA0 => Some("LShift"),
-            0xA1 => Some("RShift"),
-            0xA2 => Some("LControl"),
-            0xA3 => Some("RControl"),
-            0xA4 => Some("LAlt"),
-            0xA5 => Some("RAlt"),
-            0xAD => Some("Volume_Mute"),
-            0xAE => Some("Volume_Down"),
-            0xAF => Some("Volume_Up"),
-            0xB0 => Some("Media_Next"),
-            0xB1 => Some("Media_Prev"),
-            0xB2 => Some("Media_Stop"),
-            0xB3 => Some("Media_Play_Pause"),
-            _ => None,
-        };
-        if let Some(name) = name {
-            return Some(name.to_owned());
-        }
-        if (0x30..=0x39).contains(&vk) || (0x41..=0x5A).contains(&vk) {
-            return char::from_u32(vk).map(|ch| ch.to_string());
-        }
-        if (0x70..=0x87).contains(&vk) {
-            return Some(format!("F{}", vk - 0x70 + 1));
-        }
-        None
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -977,8 +685,7 @@ mod platform {
     use tauri::AppHandle;
 
     use super::{
-        register_standard_or_default, CaptureUpdate, HotkeyBackendKind, HotkeyDiagnostics,
-        PlatformRegistration,
+        register_standard_or_default, HotkeyBackendKind, HotkeyDiagnostics, PlatformRegistration,
     };
     use crate::capture::CaptureCommand;
 
@@ -1049,15 +756,6 @@ mod platform {
         join: Option<thread::JoinHandle<()>>,
     }
 
-    #[derive(Debug)]
-    pub struct CaptureHookGuard;
-
-    #[allow(dead_code)]
-    pub enum PlatformCaptureStart {
-        Native(CaptureHookGuard),
-        WebviewFallback,
-    }
-
     // macOS low-level activation is limited to bare right-side modifiers (right
     // Command, right Option, right Control), which CGEventTap observes as reliable
     // flagsChanged press/release events. CapsLock is a toggle (no observable hold)
@@ -1104,20 +802,6 @@ mod platform {
             activation_guard: None,
             failure: None,
         }
-    }
-
-    pub fn start_capture(
-        _tx: mpsc::Sender<CaptureUpdate>,
-    ) -> Result<PlatformCaptureStart, String> {
-        Ok(PlatformCaptureStart::WebviewFallback)
-    }
-
-    pub fn capture_strategy() -> &'static str {
-        "webview"
-    }
-
-    pub fn cancel_capture() -> bool {
-        false
     }
 
     impl ActivationHotkeyGuard {
@@ -1228,7 +912,11 @@ mod platform {
     }
 
     fn handle_event(state: &mut EventTapState, key: MacKey, event_type: u32) {
-        let Some(required) = state.required.iter().copied().find(|required| *required == key)
+        let Some(required) = state
+            .required
+            .iter()
+            .copied()
+            .find(|required| *required == key)
         else {
             return;
         };
@@ -1353,19 +1041,11 @@ mod platform {
     use nyvox_core::settings::HotkeyBinding;
     use tauri::AppHandle;
 
-    use super::{register_standard_or_default, CaptureUpdate, PlatformRegistration};
+    use super::{register_standard_or_default, PlatformRegistration};
     use crate::capture::CaptureCommand;
 
     #[derive(Debug)]
     pub struct ActivationHotkeyGuard;
-
-    #[derive(Debug)]
-    pub struct CaptureHookGuard;
-
-    pub enum PlatformCaptureStart {
-        Native(CaptureHookGuard),
-        WebviewFallback,
-    }
 
     pub fn register_activation_hotkey(
         app: &AppHandle,
@@ -1378,40 +1058,28 @@ mod platform {
             failure: None,
         }
     }
-
-    pub fn start_capture(
-        _tx: mpsc::Sender<CaptureUpdate>,
-    ) -> Result<PlatformCaptureStart, String> {
-        Err("unsupported-platform".to_owned())
-    }
-
-    pub fn capture_strategy() -> &'static str {
-        "unsupported"
-    }
-
-    pub fn cancel_capture() -> bool {
-        false
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Windows low-level supports the CapsLock prefix and bare right modifiers.
+    // Non-macOS low-level support is limited to a small set of bare special keys.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn validation_allows_low_level_bindings_off_macos() {
-        assert_eq!(
-            parse_binding("CapsLock+A").unwrap().normalized,
-            "CapsLock+A"
-        );
+        assert_eq!(parse_binding("RSuper").unwrap_err(), "reserved-hotkey-win");
         assert_eq!(parse_binding("RControl").unwrap().normalized, "RControl");
         assert_eq!(parse_binding("RAlt").unwrap().normalized, "RAlt");
+        assert_eq!(parse_binding("AppsKey").unwrap().normalized, "AppsKey");
+        assert_eq!(parse_binding("F13").unwrap().normalized, "F13");
+        assert_eq!(
+            parse_binding("CapsLock+A").unwrap_err(),
+            "unsupported-low-level-hotkey"
+        );
     }
 
-    // macOS low-level supports bare right modifiers (incl. right Command) but not
-    // the CapsLock prefix.
+    // macOS low-level supports bare right modifiers (incl. right Command).
     #[cfg(target_os = "macos")]
     #[test]
     fn validation_macos_allows_right_modifiers_rejects_capslock() {
@@ -1459,8 +1127,14 @@ mod tests {
             parse_binding("Space").unwrap_err(),
             "reserved-hotkey-single-key"
         );
-        assert_eq!(parse_binding("F5").unwrap_err(), "reserved-hotkey-single-key");
-        assert_eq!(parse_binding("Up").unwrap_err(), "reserved-hotkey-single-key");
+        assert_eq!(
+            parse_binding("F5").unwrap_err(),
+            "reserved-hotkey-single-key"
+        );
+        assert_eq!(
+            parse_binding("Up").unwrap_err(),
+            "reserved-hotkey-single-key"
+        );
     }
 
     #[test]
@@ -1475,14 +1149,6 @@ mod tests {
     fn validation_rejects_super_chord_on_every_platform() {
         // The generic Super (Windows key) in a chord is reserved everywhere.
         assert_eq!(parse_binding("Super+A").unwrap_err(), "reserved-hotkey-win");
-    }
-
-    // Bare right Super is the Windows key off macOS (reserved) but right Command
-    // on macOS (a supported activation key, covered above).
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn validation_rejects_bare_right_super_off_macos() {
-        assert_eq!(parse_binding("RSuper").unwrap_err(), "reserved-hotkey-win");
     }
 
     #[test]

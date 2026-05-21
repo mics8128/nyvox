@@ -212,7 +212,7 @@ export const ja: Catalog = {
     "使用可：Cmd／Ctrl／Option／Shift を含む組み合わせ（例：Cmd+Shift+Space）、または単独の 右 Cmd／右 Option／右 Ctrl。",
   "input.rules.macos.disallowed": "使用不可：単独キー、Shift+文字、CapsLock、Esc。",
   "input.rules.windows.allowed":
-    "使用可：Ctrl／Alt／Shift を含む組み合わせ、または 右 Ctrl／右 Alt、CapsLock+キー、F13–F24。",
+    "使用可：Ctrl／Alt／Shift を含む組み合わせ、または 右 Ctrl／右 Alt、F13–F24、メニューキー、メディアキー。",
   "input.rules.windows.disallowed": "使用不可：単独キー、Shift+文字、Esc、Win キー、Alt+F4／Tab。",
   "input.capture.title": "取り込み",
   "input.capture.maxDuration.label": "最大時間",
@@ -241,7 +241,6 @@ export const ja: Catalog = {
   "hotkey.mod.rightAlt": "右 Alt",
   "hotkey.mod.win": "Win",
   "hotkey.mod.leftWin": "左 Win",
-  "hotkey.mod.rightWin": "右 Win",
   "hotkey.mod.menu": "メニューキー",
   "hotkey.mod.playPause": "再生／一時停止",
   "hotkey.mod.stop": "停止",
@@ -320,9 +319,9 @@ export const ja: Catalog = {
   "error.SecureInputBlocked": "セキュア入力欄を検出しました。テキストは保持されました。",
   "error.capture-timeout": "キーが録音されませんでした。",
   "error.capture-cancelled": "録音をキャンセルしました。",
-  "error.capture-hook-install-failed": "ネイティブのホットキー録音を開始できませんでした。",
+  "error.capture-hook-install-failed": "低レベルホットキーリスナーを開始できませんでした。",
   "error.capture-hook-thread-stopped": "ホットキー録音が予期せず停止しました。もう一度お試しください。",
-  "error.hook-install-failed": "ネイティブのホットキー録音を開始できませんでした。",
+  "error.hook-install-failed": "低レベルホットキーリスナーを開始できませんでした。",
   "error.key-not-observable": "このキーは取得できません。別のホットキーを選んでください。",
   "error.macos-event-tap-install-failed":
     "macOS の低レベルホットキー監視を開始できませんでした。「入力監視」権限を有効にして Nyvox を再起動してください。",
@@ -332,12 +331,12 @@ export const ja: Catalog = {
     "macOS の低レベルホットキー監視の開始に失敗しました。Nyvox を再起動して再試行してください。",
   "error.unsupported-macos-low-level-hotkey":
     "macOS の低レベルホットキーは単独の 右 Cmd／右 Option／右 Ctrl のみ対応します。",
-  "error.unsupported-platform": "このプラットフォームはまだネイティブのホットキー録音に対応していません。",
+  "error.unsupported-platform": "このプラットフォームはまだホットキー録音に対応していません。",
   "error.unsupported-low-level-hotkey":
-    "macOS では標準の組み合わせ（例：Cmd+Shift+Space）、または単独の 右 Cmd／右 Option／右 Ctrl を使用してください。他のプラットフォームでは 右 Ctrl／右 Alt、CapsLock+キー、F13–F24、メニューキー、またはメディアキーを使用してください。",
+    "macOS では標準の組み合わせ（例：Cmd+Shift+Space）、または単独の 右 Cmd／右 Option／右 Ctrl を使用してください。他のプラットフォームでは 右 Ctrl／右 Alt、F13–F24、メニューキー、またはメディアキーを使用してください。",
   "error.reserved-hotkey-escape": "Esc は録音のキャンセル用に予約されており、ホットキーにできません。",
   "error.reserved-hotkey-capslock-single":
-    "CapsLock は単独でホットキーにできません。組み合わせを使うか、macOS では単独の 右 Cmd／右 Option／右 Ctrl を使用してください。",
+    "CapsLock はホットキーにできません。標準の組み合わせ、または macOS では単独の 右 Cmd／右 Option／右 Ctrl を使用してください。",
   "error.reserved-hotkey-single-character": "1 文字の英字や数字は誤操作しやすいため、修飾キーを追加してください。",
   "error.reserved-hotkey-single-key": "単独キーは誤操作しやすいため、修飾キーを追加してください。",
   "error.reserved-hotkey-shift-character":

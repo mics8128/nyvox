@@ -489,8 +489,7 @@ fn generic_hotkey_part(part: &str) -> &str {
         "RShift" => "Right Shift",
         "LAlt" => "Left Alt",
         "RAlt" => "Right Alt",
-        "LSuper" => "Left Win",
-        "RSuper" => "Right Win",
+        "LSuper" | "RSuper" => "Win",
         "AppsKey" => "Menu",
         "Media_Play_Pause" => "Play/Pause",
         "Media_Stop" => "Stop",
@@ -536,8 +535,14 @@ mod tests {
 
     #[test]
     fn macos_marks_side_specific_modifiers() {
-        assert_eq!(display_hotkey_label_with_style("RSuper", "macos"), "右 Command");
-        assert_eq!(display_hotkey_label_with_style("RAlt", "macos"), "右 Option");
+        assert_eq!(
+            display_hotkey_label_with_style("RSuper", "macos"),
+            "右 Command"
+        );
+        assert_eq!(
+            display_hotkey_label_with_style("RAlt", "macos"),
+            "右 Option"
+        );
         assert_eq!(
             display_hotkey_label_with_style("RControl", "macos"),
             "右 Control"

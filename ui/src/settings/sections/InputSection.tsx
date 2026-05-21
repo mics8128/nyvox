@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import {
   cancelHotkeyCapture,
   resetHotkeyBinding,
@@ -84,62 +83,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     };
   }, [candidate, t]);
 
-  // Native capture path streams the in-progress chord for live preview.
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<{ chord: string }>("hotkey-capture-progress", (event) => {
-      if (disposed || !captureActiveRef.current) return;
-      setLiveChord(displayHotkeyLabel(event.payload.chord, style, t));
-    }).then((cleanup) => {
-      if (disposed) cleanup();
-      else unlisten = cleanup;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [style, t]);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<{ ok: boolean; binding?: string; error?: string }>(
-      "hotkey-capture-result",
-      (event) => {
-        if (disposed || !captureActiveRef.current) {
-          return;
-        }
-        setCapturing(false);
-        captureActiveRef.current = false;
-        pressedRef.current.clear();
-        seenRef.current = [];
-        setLiveChord("");
-        if (event.payload.ok && event.payload.binding) {
-          setCandidate(event.payload.binding);
-        } else {
-          setCandidate(null);
-          setMessage(
-            event.payload.error
-              ? errorMessageFrom(event.payload.error, t)
-              : t("input.message.captureFailed"),
-          );
-        }
-      },
-    ).then((cleanup) => {
-      if (disposed) {
-        cleanup();
-      } else {
-        unlisten = cleanup;
-      }
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [t]);
-
-  // WebView capture path: build the chord locally and preview it live.
+  // Build the chord locally and preview it live.
   useEffect(() => {
     if (!capturing || !browserCaptureEnabled) {
       return;
@@ -158,23 +102,8 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       }
     }
 
-    // CapsLock is a toggle: the browser often never fires its keyup on physical
-    // release, so completion is driven by the non-toggle keys — finish once a
-    // real key has been seen and every non-CapsLock key is released.
-    function nonCapsHeld(): number {
-      let count = 0;
-      pressedRef.current.forEach((token) => {
-        if (token !== "CapsLock") count += 1;
-      });
-      return count;
-    }
-
-    function hasNonCapsSeen(): boolean {
-      return seenRef.current.some((token) => token !== "CapsLock");
-    }
-
     function readyToFinish(): boolean {
-      return hasNonCapsSeen() && nonCapsHeld() === 0;
+      return seenRef.current.length > 0 && pressedRef.current.size === 0;
     }
 
     function previewLive() {
@@ -219,11 +148,14 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       }
       stopEvent(event);
       clearFinishTimer();
-      const token = keyToken(event, { commandAsCmdOrCtrl: browserCaptureEnabled });
+      const token = keyToken(event, {
+        commandAsCmdOrCtrl: browserCaptureEnabled,
+        allowRightSuper: style === "macos",
+      });
       if (!token) {
         return;
       }
-      if (token === "Escape" && !hasNonCapsSeen()) {
+      if (token === "Escape" && seenRef.current.length === 0) {
         finish(null);
         return;
       }
@@ -237,7 +169,10 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         return;
       }
       stopEvent(event);
-      const token = keyToken(event, { commandAsCmdOrCtrl: browserCaptureEnabled });
+      const token = keyToken(event, {
+        commandAsCmdOrCtrl: browserCaptureEnabled,
+        allowRightSuper: style === "macos",
+      });
       if (token) {
         remember(token);
         pressedRef.current.delete(event.code || token);
@@ -501,7 +436,7 @@ function displayHotkeyPart(part: string, style: string, t: Translate): string {
     case "LSuper":
       return t("hotkey.mod.leftWin");
     case "RSuper":
-      return t("hotkey.mod.rightWin");
+      return t("hotkey.mod.win");
     case "AppsKey":
       return t("hotkey.mod.menu");
     case "Media_Play_Pause":
@@ -542,7 +477,10 @@ function genericModifierToken(token: string): string {
   }
 }
 
-function keyToken(event: KeyboardEvent, options: { commandAsCmdOrCtrl: boolean }): string | null {
+function keyToken(
+  event: KeyboardEvent,
+  options: { commandAsCmdOrCtrl: boolean; allowRightSuper: boolean },
+): string | null {
   switch (event.code) {
     case "ControlLeft":
       return "LControl";
@@ -562,13 +500,11 @@ function keyToken(event: KeyboardEvent, options: { commandAsCmdOrCtrl: boolean }
     case "MetaLeft":
       return options.commandAsCmdOrCtrl ? "LSuper" : null;
     case "MetaRight":
-      return options.commandAsCmdOrCtrl ? "RSuper" : null;
+      return options.commandAsCmdOrCtrl && options.allowRightSuper ? "RSuper" : null;
     case "Space":
       return "Space";
     case "Escape":
       return "Escape";
-    case "CapsLock":
-      return "CapsLock";
     case "Tab":
       return "Tab";
     case "Enter":
