@@ -16,19 +16,22 @@ The user wants: stronger but cheap noise handling, AGC for quiet speech, and not
    One instance per session (state: noise-floor estimate, gate open/closed + hangover counter, smoothed AGC gain). Both paths construct and feed it; this preserves the "same cleanup on both paths" invariant. DC removal stays per frame.
 
 2. **Adaptive noise floor (cheap).**
-   Track a slow estimate of background level from per-frame RMS: fast to follow downward (new quiet floor) and slow to rise, so it estimates noise, not speech. The gate and AGC reference this floor instead of fixed dBFS, so the system adapts to the room.
+   Track a slow estimate of background level from per-frame RMS: fast to follow downward (new quiet floor) and slow to rise, so it estimates noise, not speech. **Only adapt the floor while the gate is closed** (so sustained speech is never learned as floor), and keep an **absolute minimum open threshold near -50 dBFS** so a dead-silent room can't drop the floor so low that faint room tone re-opens the gate. Suggested rates (per ~20–30 ms frame): downward/quiet ≈ 0.15–0.25, upward/noisier ≈ 0.005–0.02. The gate and AGC reference this floor instead of fixed dBFS.
 
 3. **Balanced gate: hysteresis + hangover.**
-   Open threshold = floor + open-margin (e.g. +9 dB); close threshold = floor + close-margin (e.g. +4–5 dB, lower → hysteresis). Once open, stay open through a hangover hold (~200–300 ms) so word gaps and trailing speech are not eaten. When closed, attenuate to a soft min gain (not hard mute). Bias every threshold/timing toward keeping speech.
+   Open threshold = floor + **9 dB**; close threshold = floor + **4 dB** (lower → hysteresis). Once open, stay open through a **250 ms hangover** (sits between the existing 200 ms pre-roll and 300 ms post-roll) so word gaps and trailing speech are not eaten; resume closed-state floor learning only after the hangover. When closed, attenuate to a soft min gain (not hard mute). Bias every threshold/timing toward keeping speech.
 
 4. **AGC for quiet speech, capped + limited.**
-   Target RMS ≈ -20…-23 dBFS. Gain = clamp(target/current, 1.0, MAX_GAIN ≈ 6–8× / +16–18 dB), applied only while the gate is open (never boosts pure noise), smoothed with attack/release to avoid pumping, and followed by a limiter (scale down if peak would clip i16). Quiet speakers get boosted; loud speech is left alone and never clipped.
+   Target RMS ≈ **-22 dBFS**. Gain = clamp(target/current, 1.0, MAX_GAIN ≈ **+15 dB**) — clarity over loudness — applied only while the gate is open (never boosts pure noise), smoothed with attack/release to avoid pumping, followed by a limiter with a **-1 dBFS** ceiling (scale down if a peak would exceed it). Quiet speakers get boosted; loud speech is left alone and never clipped.
 
-5. **Realtime: do not append sustained non-speech.**
-   Use the gate state: once closed for the hangover period, stop appending frames to the realtime stream; when the gate reopens, append the existing pre-roll lead-in first so the onset is intact. Brief intra-speech pauses (< hangover) keep streaming. This reduces uploaded bytes and avoids provider input cost for silence, while the pre-roll prevents clipped onsets. The buffered/batch path keeps the whole utterance (it may trim only leading/trailing silence) so nothing spoken is lost.
+5. **Realtime: do not append sustained non-speech (also a cost win).**
+   Use the gate state: once closed for the hangover period, stop appending frames to the realtime stream; when the gate reopens, append a short **pre-roll lead-in** first so the onset is intact, then resume. Brief intra-speech pauses (< hangover) keep streaming. **Cost note:** Realtime transcription is billed by audio **duration processed**, and the docs warn that continuously streamed silence still counts — the current realtime worker appends every cleaned frame immediately (`capture.rs:458–480`), so it is paying for silence today; not sending sustained non-speech reduces both bytes and billed duration. Implementation detail (Codex): the realtime worker currently has no reopen/pre-roll path, so add a small ring buffer of the most recent ~pre-roll frames to prepend on reopen, or capture cannot avoid clipping the first words after a skip. The buffered/batch path keeps the whole utterance (trim only leading/trailing silence) so nothing spoken is lost.
 
 6. **Tuning seam.**
-   Keep all constants (margins, hangover, target, max gain, floor adaptation rates) named in one place for future configurability; optionally a later "cleanup strength" setting. No new user setting required for v1.
+   Keep all constants (margins, hangover, target, max gain, limiter ceiling, min open threshold, floor adaptation rates) named in one place for future configurability; optionally a later "cleanup strength" setting. No new user setting required for v1.
+
+7. **Threading: the cleaner lives on the processing thread, not the cpal callback (Codex).**
+   The cpal input callback only converts samples and `try_send`s frames (`capture.rs:1440–1455`); the buffered worker and the realtime worker are separate threads (`capture.rs:965–988`, `capture.rs:370–384`). Each owns its own `CaptureAudioCleaner` (one per session per processing thread), so there are no locks or shared mutable state on the audio path and no callback-thread DSP cost.
 
 ## Risks / Trade-offs
 

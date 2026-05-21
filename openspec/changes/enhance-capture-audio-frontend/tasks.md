@@ -9,8 +9,8 @@
 
 ## 2. Wire both capture paths (src-tauri)
 
-- [ ] 2.1 Construct one `CaptureAudioCleaner` per session; feed buffered frames (`on_frame`) and realtime frames through it (replacing `reduce_basic_noise_i16`).
-- [ ] 2.2 Realtime: skip appending sustained non-speech (gate closed past hangover); prepend pre-roll lead-in on reopen; keep brief intra-speech pauses streaming.
+- [ ] 2.1 Construct one `CaptureAudioCleaner` per session, owned by each processing thread (buffered worker + realtime worker), NOT the cpal callback (callback stays convert+`try_send` only); replace `reduce_basic_noise_i16` on both paths.
+- [ ] 2.2 Realtime: skip appending sustained non-speech (gate closed past hangover); add a small ring buffer of the most recent ~pre-roll frames and prepend it on reopen so onsets aren't clipped (the realtime worker has no reopen/pre-roll path today); keep brief intra-speech pauses streaming.
 - [ ] 2.3 Buffered/batch: preserve the whole utterance (trim only leading/trailing silence, never spoken words).
 
 ## 3. Validation

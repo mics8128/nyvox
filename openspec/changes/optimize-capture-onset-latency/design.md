@@ -20,13 +20,17 @@ Billing is verified: idle Realtime WebSocket sessions are free; cost accrues onl
 
    Alternative considered: cache engines keyed by config. Rejected — the client (pool/DNS/TLS) is the expensive part and is config-independent; sharing just the client is simpler and covers it.
 
-2. **Proactive, sustained, cost-free realtime warming.**
-   Keep `realtime_warming_enabled` gated on `remote_disclosure_acknowledged`. Trigger `start_realtime_warm` at: app startup (when realtime is the active path and prerequisites hold), settings/credential changes that change the warm signature, and immediately after a warm session is consumed by a session. Refresh before the idle window expires and before the provider's 60-min session cap. Warming only opens the session + sends `session.update`; it never appends/commits audio, so no tokens/usage are billed (verified). On any signature change / disclosure-off / network failure, close and clear (existing `clear_realtime_warm`).
+2. **Proactive, sustained, cost-free-while-idle realtime warming.**
+   Tighten `realtime_warming_enabled` to gate on BOTH `remote_disclosure_acknowledged` AND "realtime is the active path" (the persisted profile proves realtime and the user preference selects it, i.e. the next session would actually open realtime) — today it checks disclosure only. Trigger `start_realtime_warm` at: app startup (when those hold), settings/credential changes that change the warm signature or the active path, and immediately after a warm session is consumed. Refresh before the idle window and before the provider's 60-min session cap. Warming only opens the session + sends `session.update`; it **never appends/commits audio**, so no audio duration is processed.
 
-   Alternative considered: warm regardless of path preference. Rejected — only warm when realtime is actually the path that will be used, to avoid pointless connections.
+   Billing nuance (transcription sessions are billed by audio duration, not connection time; bandwidth/connections are free): zero-idle-cost is strongly indicated but not explicitly documented for the idle transcription case, so it is treated as a verify-then-rely item (see tasks). On any signature/active-path change, disclosure-off, or network failure, close and clear (existing `clear_realtime_warm`).
+
+   Alternative considered: warm regardless of path preference. Rejected — only warm when realtime is actually the path that will be used, to avoid pointless connections (and any duration billing if a warm session were ever fed audio).
 
 3. **Pre-cache device readiness, do not hold the mic open.**
-   At startup and on device-change, resolve the default input device + chosen stream config and cache them, so press-time `open_input_stream` skips enumeration/negotiation and only builds+plays the stream. The mic is opened only at press time (no continuous capture, mic indicator stays off while idle). Invalidate the cache on device-change events; fall back to live enumeration if the cached device is gone.
+   At startup, resolve the default input device + chosen stream config and cache them, so press-time `open_input_stream` skips enumeration/negotiation and only builds+plays the stream. The mic is opened only at press time (no continuous capture, mic indicator stays off while idle).
+
+   Invalidation mechanism (Codex flagged there is no current device-change hook): there is no cpal device-change event on macOS, so use a **cheap press-time validation** — compare the cached device's id/name against the current default input device; if it differs or the device is gone, re-enumerate and refresh the cache for that session. Optionally (enhancement) register a CoreAudio property listener on `kAudioHardwarePropertyDefaultInputDevice` via small FFI to refresh proactively, but the press-time check is the baseline and is sufficient for correctness.
 
    Alternative considered: open and hold a muted stream. Rejected — lights the mic indicator and conflicts with the privacy posture for marginal extra savings.
 

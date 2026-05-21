@@ -6,14 +6,14 @@
 
 ## 2. Proactive, cost-free realtime warming
 
-- [ ] 2.1 Trigger `start_realtime_warm` proactively when realtime is the active path and prerequisites hold: at app startup, on warm-signature-affecting settings/credential change, and immediately after a warm session is consumed.
+- [ ] 2.1 Tighten `realtime_warming_enabled` to require BOTH `remote_disclosure_acknowledged` AND realtime being the active path (profile proves realtime + user preference selects it). Trigger `start_realtime_warm` proactively when those hold: at app startup, on warm-signature/active-path-affecting settings/credential change, and immediately after a warm session is consumed.
 - [ ] 2.2 Refresh (re-warm) before the idle window and before the provider 60-min session limit; keep `clear_realtime_warm` on disclosure-off / signature change / network failure / realtime no longer active.
 - [ ] 2.3 Assert warming appends/commits NO audio and creates no response while idle (cost-free); keep the `remote_disclosure_acknowledged` gate.
 
 ## 3. Pre-cache microphone device readiness
 
-- [ ] 3.1 Resolve and cache the input device + stream config at startup and on device-change; press-time `open_input_stream` reuses the cache and only builds/plays the stream.
-- [ ] 3.2 Do not open/hold the mic while idle (indicator stays off); fall back to live enumeration when the cached device is gone and refresh the cache.
+- [ ] 3.1 Resolve and cache the input device + stream config at startup; press-time `open_input_stream` reuses the cache and only builds/plays the stream.
+- [ ] 3.2 Invalidation: at press time cheaply validate the cached device id/name against the current default input device (no cpal change event exists); re-enumerate + refresh the cache when it differs or the device is gone. Do not open/hold the mic while idle (indicator stays off).
 
 ## 4. Validation
 
