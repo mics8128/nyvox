@@ -50,6 +50,12 @@ export type UiSettings = {
   language_profile: string;
   partial_transcripts: boolean;
   output_mode: string;
+  // Faithful output script normalization: "off" | "traditional" | "simplified".
+  output_script: string;
+  // Insert spaces between CJK and adjacent half-width content.
+  auto_spacing: boolean;
+  // Punctuation width normalization: "off" | "full-width".
+  punctuation_width: string;
   launch_at_login: boolean;
   listening_paused: boolean;
   desktop_integration_available: boolean;

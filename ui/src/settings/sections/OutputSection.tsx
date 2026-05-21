@@ -1,12 +1,85 @@
+import { useState } from "react";
+import { saveAutoSpacing, saveOutputScript, savePunctuationWidth } from "../../lib/api";
 import type { UiSettings } from "../../lib/types";
 import { Card, Field, Section, StatusBadge } from "../components";
 import { useT } from "../../i18n";
 
-export function OutputSection(props: { settings: UiSettings }) {
-  const { settings } = props;
+export function OutputSection(props: {
+  settings: UiSettings;
+  onSettingsChanged: (updated: UiSettings) => void;
+}) {
+  const { settings, onSettingsChanged } = props;
   const t = useT();
+  const [busy, setBusy] = useState(false);
+
+  async function changeScript(value: string) {
+    if (value === settings.output_script || busy) return;
+    setBusy(true);
+    try {
+      onSettingsChanged(
+        await saveOutputScript(value as "off" | "traditional" | "simplified"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleSpacing(enabled: boolean) {
+    setBusy(true);
+    try {
+      onSettingsChanged(await saveAutoSpacing(enabled));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changePunctuation(value: string) {
+    if (value === settings.punctuation_width || busy) return;
+    setBusy(true);
+    try {
+      onSettingsChanged(await savePunctuationWidth(value as "off" | "full-width"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Section title={t("output.section.title")} description={t("output.section.desc")}>
+      <Card title={t("output.format.title")}>
+        <Field label={t("output.script.label")} hint={t("output.script.hint")}>
+          <select
+            value={settings.output_script}
+            disabled={busy}
+            onChange={(e) => changeScript(e.currentTarget.value)}
+          >
+            <option value="off">{t("output.script.off")}</option>
+            <option value="traditional">{t("output.script.traditional")}</option>
+            <option value="simplified">{t("output.script.simplified")}</option>
+          </select>
+        </Field>
+        <Field label={t("output.spacing.label")} hint={t("output.spacing.hint")}>
+          <label className="toggle-row">
+            <input
+              type="checkbox"
+              checked={settings.auto_spacing}
+              disabled={busy}
+              onChange={(e) => toggleSpacing(e.currentTarget.checked)}
+            />
+            <span>{settings.auto_spacing ? t("output.state.on") : t("output.state.off")}</span>
+          </label>
+        </Field>
+        <Field label={t("output.punctuation.label")} hint={t("output.punctuation.hint")}>
+          <select
+            value={settings.punctuation_width}
+            disabled={busy}
+            onChange={(e) => changePunctuation(e.currentTarget.value)}
+          >
+            <option value="off">{t("output.punctuation.off")}</option>
+            <option value="full-width">{t("output.punctuation.full")}</option>
+          </select>
+        </Field>
+      </Card>
+
       <Card title={t("output.mode.title")}>
         <Field label={t("output.behavior.label")}>{t("output.behavior.value")}</Field>
         <Field label={t("output.directInsert.label")} hint={t("output.directInsert.hint")}>

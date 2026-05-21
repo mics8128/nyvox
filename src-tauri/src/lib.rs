@@ -115,6 +115,12 @@ struct UiSettings {
     prompt: String,
     /// Reveals advanced diagnostics / implementation-detail UI when true.
     developer_mode: bool,
+    /// Faithful output script normalization: "off" / "traditional" / "simplified".
+    output_script: &'static str,
+    /// Insert spaces between CJK and adjacent half-width content.
+    auto_spacing: bool,
+    /// Punctuation width normalization: "off" / "full-width".
+    punctuation_width: &'static str,
     /// Resolved endpoint profile for the *current* endpoint/model from the
     /// persisted resolution (fields are defaults / `false` when stale).
     profile: UiEndpointProfile,
@@ -1013,6 +1019,16 @@ fn to_ui_settings_with_app(app: Option<&AppHandle>, settings: VoiceInputSettings
         remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
         raw_audio_retention: "off",
         developer_mode: settings.developer_mode,
+        output_script: match settings.output_script {
+            nyvox_core::post_processing::OutputScript::Off => "off",
+            nyvox_core::post_processing::OutputScript::Traditional => "traditional",
+            nyvox_core::post_processing::OutputScript::Simplified => "simplified",
+        },
+        auto_spacing: settings.auto_spacing,
+        punctuation_width: match settings.punctuation_width {
+            nyvox_core::post_processing::PunctuationWidth::Off => "off",
+            nyvox_core::post_processing::PunctuationWidth::FullWidth => "full-width",
+        },
         path_preference: path_preference_label(&settings),
         custom_endpoint: settings.custom_endpoint,
         fallback_model: settings.fallback_model.clone(),
@@ -1522,6 +1538,44 @@ fn save_locale(app: AppHandle, locale: String) -> Result<UiSettings, String> {
     if let Some(state) = app.try_state::<DesktopIntegrationState>() {
         state.relabel(tray_labels(resolve_native_locale(&settings.locale)));
     }
+    Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
+#[tauri::command]
+fn save_output_script(app: AppHandle, value: String) -> Result<UiSettings, String> {
+    let parsed = match value.as_str() {
+        "off" => nyvox_core::post_processing::OutputScript::Off,
+        "traditional" => nyvox_core::post_processing::OutputScript::Traditional,
+        "simplified" => nyvox_core::post_processing::OutputScript::Simplified,
+        other => return Err(format!("unsupported-output-script:{other}")),
+    };
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.output_script = parsed;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
+#[tauri::command]
+fn save_auto_spacing(app: AppHandle, enabled: bool) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.auto_spacing = enabled;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
+#[tauri::command]
+fn save_punctuation_width(app: AppHandle, value: String) -> Result<UiSettings, String> {
+    let parsed = match value.as_str() {
+        "off" => nyvox_core::post_processing::PunctuationWidth::Off,
+        "full-width" => nyvox_core::post_processing::PunctuationWidth::FullWidth,
+        other => return Err(format!("unsupported-punctuation-width:{other}")),
+    };
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.punctuation_width = parsed;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings_with_app(Some(&app), settings))
 }
 
@@ -2554,6 +2608,9 @@ pub fn run() {
             save_fallback_model,
             save_activation_mode,
             save_locale,
+            save_output_script,
+            save_auto_spacing,
+            save_punctuation_width,
             save_recognition_prompt,
             set_developer_mode,
             save_api_key,

@@ -84,6 +84,25 @@ export function saveRecognitionPrompt(prompt: string): Promise<UiSettings> {
   return invoke<UiSettings>("save_recognition_prompt", { prompt });
 }
 
+// Persist the faithful output script normalization direction.
+export function saveOutputScript(
+  value: "off" | "traditional" | "simplified",
+): Promise<UiSettings> {
+  return invoke<UiSettings>("save_output_script", { value });
+}
+
+// Persist whether to insert spaces between CJK and half-width content.
+export function saveAutoSpacing(enabled: boolean): Promise<UiSettings> {
+  return invoke<UiSettings>("save_auto_spacing", { enabled });
+}
+
+// Persist the punctuation width normalization ("off" | "full-width").
+export function savePunctuationWidth(
+  value: "off" | "full-width",
+): Promise<UiSettings> {
+  return invoke<UiSettings>("save_punctuation_width", { value });
+}
+
 export function setDeveloperMode(enabled: boolean): Promise<UiSettings> {
   return invoke<UiSettings>("set_developer_mode", { enabled });
 }

@@ -90,7 +90,9 @@ export function SettingsShell(props: {
             }}
           />
         )}
-        {active === "output" && <OutputSection settings={settings} />}
+        {active === "output" && (
+          <OutputSection settings={settings} onSettingsChanged={onSettingsChanged} />
+        )}
         {active === "privacy" && (
           <PrivacySection settings={settings} diagnostics={diagnostics} />
         )}

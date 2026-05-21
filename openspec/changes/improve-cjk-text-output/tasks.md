@@ -30,9 +30,9 @@
 
 ## 5. Settings UI
 
-- [ ] 5.1 Add an Output script control (Off / Traditional / Simplified) and a grouped "Chinese text formatting" block (Auto spacing on/off, Punctuation width leave-as-is/full-width) in Output settings, each with a one-line description.
-- [ ] 5.2 Localize controls and descriptions in all five UI languages.
-- [ ] 5.3 Seed defaults from the resolved active locale.
+- [x] 5.1 Add an Output script control (Off / Traditional / Simplified) and a grouped "Chinese text formatting" block (Auto spacing on/off, Punctuation width leave-as-is/full-width) in Output settings, each with a one-line description.
+- [x] 5.2 Localize controls and descriptions in all five UI languages.
+- [x] 5.3 Seed defaults from the resolved active locale.
 
 ## 6. Licensing gate
 
