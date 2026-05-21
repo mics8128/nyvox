@@ -227,6 +227,10 @@ struct UiLocalSessionDiagnosticEvent {
     kind: String,
     hud_state: String,
     text_present: bool,
+    /// Recognized/inserted text. Populated ONLY in developer mode (in-memory
+    /// dev-only buffer; never persisted or uploaded). Lets developers see the
+    /// actual post-processed output (e.g. 繁簡 conversion, spacing) for debugging.
+    text: Option<String>,
     error_code: Option<String>,
     message: Option<String>,
     endpoint_host: Option<String>,
@@ -719,6 +723,8 @@ impl LocalDiagnosticsState {
             kind: payload.kind.clone(),
             hud_state: payload.hud_state.clone(),
             text_present: payload.text.as_ref().is_some_and(|text| !text.is_empty()),
+            // Dev-only: this recorder only runs when developer_mode is on.
+            text: payload.text.clone(),
             error_code: payload.error_code.clone(),
             message: payload.message.clone(),
             endpoint_host: payload.endpoint_host.clone(),

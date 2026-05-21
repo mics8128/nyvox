@@ -120,6 +120,8 @@ export type UiLocalSessionDiagnosticEvent = {
   kind: string;
   hud_state: string;
   text_present: boolean;
+  // Recognized/inserted text — present only in developer mode (dev-only, never persisted).
+  text: string | null;
   error_code: string | null;
   message: string | null;
   endpoint_host: string | null;

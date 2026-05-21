@@ -154,6 +154,11 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
                     ? ` · dropped levels ${event.dropped_audio_level_events}`
                     : ""}
                 </div>
+                {event.text ? (
+                  <div className="diagnostics-event-text">
+                    <code>{event.text}</code>
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>
