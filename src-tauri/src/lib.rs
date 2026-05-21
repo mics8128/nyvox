@@ -2,6 +2,7 @@ mod capture;
 mod hotkey;
 mod platform;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -211,6 +212,19 @@ struct UiDiagnostics {
     insertion_error_code: Option<&'static str>,
     insertion_clipboard_snapshots_saved: u64,
     insertion_clipboard_restores_completed: u64,
+    local_session_events: Vec<UiLocalSessionDiagnosticEvent>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct UiLocalSessionDiagnosticEvent {
+    sequence: u64,
+    kind: String,
+    hud_state: String,
+    text_present: bool,
+    error_code: Option<String>,
+    message: Option<String>,
+    endpoint_host: Option<String>,
+    dropped_audio_level_events: u64,
 }
 
 /// Result of validating a captured candidate without registering or saving it,
@@ -670,6 +684,62 @@ struct RealtimeWarmState {
     maintainer_running: Arc<AtomicBool>,
 }
 
+#[derive(Default)]
+struct SessionEventSequence(AtomicU64);
+
+impl SessionEventSequence {
+    fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst) + 1
+    }
+}
+
+#[derive(Default)]
+struct LocalDiagnosticsState(Mutex<LocalDiagnosticsBuffer>);
+
+#[derive(Default)]
+struct LocalDiagnosticsBuffer {
+    events: VecDeque<UiLocalSessionDiagnosticEvent>,
+}
+
+const LOCAL_DIAGNOSTICS_EVENT_LIMIT: usize = 80;
+
+impl LocalDiagnosticsState {
+    fn record_session_event(&self, payload: &SessionEventPayload) {
+        if payload.kind == "audio-level" {
+            return;
+        }
+        let event = UiLocalSessionDiagnosticEvent {
+            sequence: payload.sequence,
+            kind: payload.kind.clone(),
+            hud_state: payload.hud_state.clone(),
+            text_present: payload.text.as_ref().is_some_and(|text| !text.is_empty()),
+            error_code: payload.error_code.clone(),
+            message: payload.message.clone(),
+            endpoint_host: payload.endpoint_host.clone(),
+            dropped_audio_level_events: payload.dropped_audio_level_events,
+        };
+        if let Ok(mut buffer) = self.0.lock() {
+            if buffer.events.len() >= LOCAL_DIAGNOSTICS_EVENT_LIMIT {
+                buffer.events.pop_front();
+            }
+            buffer.events.push_back(event);
+        }
+    }
+
+    fn snapshot(&self) -> Vec<UiLocalSessionDiagnosticEvent> {
+        self.0
+            .lock()
+            .map(|buffer| buffer.events.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn clear(&self) {
+        if let Ok(mut buffer) = self.0.lock() {
+            buffer.events.clear();
+        }
+    }
+}
+
 impl Default for RealtimeWarmState {
     fn default() -> Self {
         Self {
@@ -1054,6 +1124,16 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         .unwrap_or_default();
     let desktop_state = app.try_state::<DesktopIntegrationState>();
     let launch_at_login_state = platform::launch_at_login_enabled(&app);
+    let local_session_events = if settings.developer_mode {
+        app.try_state::<LocalDiagnosticsState>()
+            .map(|state| state.snapshot())
+            .unwrap_or_default()
+    } else {
+        if let Some(state) = app.try_state::<LocalDiagnosticsState>() {
+            state.clear();
+        }
+        Vec::new()
+    };
 
     UiDiagnostics {
         microphone_ready: snapshot.permissions.microphone_ready,
@@ -1126,6 +1206,7 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         insertion_clipboard_snapshots_saved: platform::clipboard_diagnostics().snapshots_saved,
         insertion_clipboard_restores_completed: platform::clipboard_diagnostics()
             .restores_completed,
+        local_session_events,
     }
 }
 
@@ -1461,6 +1542,11 @@ fn set_developer_mode(app: AppHandle, enabled: bool) -> Result<UiSettings, Strin
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
     settings.developer_mode = enabled;
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    if !enabled {
+        if let Some(state) = app.try_state::<LocalDiagnosticsState>() {
+            state.clear();
+        }
+    }
     Ok(to_ui_settings(settings))
 }
 
@@ -2140,7 +2226,10 @@ fn play_feedback(sound: FeedbackSound) {
 
 /// Broadcast a session event to the HUD window and apply the show/hide rule.
 /// This is the seam the capture/recognition runtime calls for each event.
-pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
+pub fn dispatch_session_event(app: &AppHandle, mut payload: SessionEventPayload) {
+    if let Some(sequence) = app.try_state::<SessionEventSequence>() {
+        payload.sequence = sequence.next();
+    }
     // Walkie-talkie style cue: a tick when capture starts, a pop when it stops
     // listening (entering recognition, or ending on silence). Only on real state
     // transitions, so frequent audio-level/partial events don't retrigger it.
@@ -2176,7 +2265,22 @@ pub fn dispatch_session_event(app: &AppHandle, payload: SessionEventPayload) {
         HudVisibility::HideNow => hide_hud_window(app),
         HudVisibility::Keep => {}
     }
+    record_local_session_diagnostics(app, &payload);
     let _ = app.emit_to(HUD_LABEL, "session-event", payload);
+}
+
+fn record_local_session_diagnostics(app: &AppHandle, payload: &SessionEventPayload) {
+    if payload.kind == "audio-level" {
+        return;
+    }
+    let enabled = load_settings(app).developer_mode;
+    if let Some(state) = app.try_state::<LocalDiagnosticsState>() {
+        if enabled {
+            state.record_session_event(payload);
+        } else {
+            state.clear();
+        }
+    }
 }
 
 #[tauri::command]
@@ -2425,6 +2529,8 @@ pub fn run() {
         .manage(DesktopIntegrationState::default())
         .manage(hotkey::HotkeyRuntime::default())
         .manage(RealtimeWarmState::default())
+        .manage(SessionEventSequence::default())
+        .manage(LocalDiagnosticsState::default())
         .invoke_handler(tauri::generate_handler![
             // settings window
             get_voice_input_settings,
@@ -2777,6 +2883,64 @@ mod tests {
         assert!(status.failed());
         status.record_success(hotkey::HotkeyDiagnostics::default());
         assert!(!status.failed());
+    }
+
+    fn diagnostic_payload(kind: &str) -> SessionEventPayload {
+        SessionEventPayload {
+            sequence: 42,
+            kind: kind.to_owned(),
+            hud_state: "recognizing".to_owned(),
+            text: Some("private transcript".to_owned()),
+            normalized_level: Some(0.5),
+            error_code: Some("RecognitionTimeout".to_owned()),
+            message: Some("session-rerecognizing".to_owned()),
+            endpoint_host: Some("api.openai.com".to_owned()),
+            dropped_audio_level_events: 3,
+        }
+    }
+
+    #[test]
+    fn local_diagnostics_records_privacy_safe_session_metadata() {
+        let state = LocalDiagnosticsState::default();
+        state.record_session_event(&diagnostic_payload("diagnostics"));
+
+        let events = state.snapshot();
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.sequence, 42);
+        assert_eq!(event.kind, "diagnostics");
+        assert_eq!(event.hud_state, "recognizing");
+        assert!(event.text_present);
+        assert_eq!(event.error_code.as_deref(), Some("RecognitionTimeout"));
+        assert_eq!(event.message.as_deref(), Some("session-rerecognizing"));
+        assert_eq!(event.endpoint_host.as_deref(), Some("api.openai.com"));
+        assert_eq!(event.dropped_audio_level_events, 3);
+    }
+
+    #[test]
+    fn local_diagnostics_skips_audio_level_and_can_clear() {
+        let state = LocalDiagnosticsState::default();
+        state.record_session_event(&diagnostic_payload("audio-level"));
+        assert!(state.snapshot().is_empty());
+
+        state.record_session_event(&diagnostic_payload("state-transition"));
+        assert_eq!(state.snapshot().len(), 1);
+        state.clear();
+        assert!(state.snapshot().is_empty());
+    }
+
+    #[test]
+    fn local_diagnostics_is_bounded() {
+        let state = LocalDiagnosticsState::default();
+        for sequence in 0..(LOCAL_DIAGNOSTICS_EVENT_LIMIT as u64 + 5) {
+            let mut payload = diagnostic_payload("state-transition");
+            payload.sequence = sequence;
+            state.record_session_event(&payload);
+        }
+
+        let events = state.snapshot();
+        assert_eq!(events.len(), LOCAL_DIAGNOSTICS_EVENT_LIMIT);
+        assert_eq!(events[0].sequence, 5);
     }
 
     #[test]

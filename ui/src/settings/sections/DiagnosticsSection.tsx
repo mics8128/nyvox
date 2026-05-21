@@ -39,6 +39,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
     message?: string;
     details?: string;
   }>({ status: "idle" });
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
 
   async function runRealtimeSmoke() {
     setSmoke({ status: "running" });
@@ -54,6 +55,15 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         status: "error",
         message: errorMessageFrom(error, t),
       });
+    }
+  }
+
+  async function copyLocalSessionEvents() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(d.local_session_events, null, 2));
+      setCopyState("copied");
+    } catch {
+      setCopyState("error");
     }
   }
 
@@ -110,6 +120,43 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
               {smoke.details ? ` (${smoke.details})` : ""}
             </span>
           </Field>
+        )}
+      </Card>
+
+      <Card title="Local Session Events">
+        <div className="section-toolbar">
+          <button
+            onClick={copyLocalSessionEvents}
+            disabled={d.local_session_events.length === 0}
+          >
+            Copy diagnostics
+          </button>
+          {copyState === "copied" && <span className="muted">Copied</span>}
+          {copyState === "error" && <span className="copy-error">Copy failed</span>}
+        </div>
+        {d.local_session_events.length === 0 ? (
+          <p className="muted">No local session events recorded.</p>
+        ) : (
+          <div className="diagnostics-events" aria-label="Local session events">
+            {d.local_session_events.slice().reverse().map((event) => (
+              <div className="diagnostics-event" key={`${event.sequence}-${event.kind}-${event.hud_state}`}>
+                <div>
+                  <code>#{event.sequence}</code>{" "}
+                  <code>{event.kind}</code>{" "}
+                  <code>{event.hud_state}</code>
+                </div>
+                <div className="muted">
+                  text {event.text_present ? "present" : "none"}
+                  {event.error_code ? ` · error ${event.error_code}` : ""}
+                  {event.message ? ` · message ${event.message}` : ""}
+                  {event.endpoint_host ? ` · host ${event.endpoint_host}` : ""}
+                  {event.dropped_audio_level_events
+                    ? ` · dropped levels ${event.dropped_audio_level_events}`
+                    : ""}
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </Card>
 

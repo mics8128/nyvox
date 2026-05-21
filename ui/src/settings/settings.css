@@ -168,6 +168,27 @@ code {
   font-size: 0.82rem;
 }
 
+.diagnostics-events {
+  display: grid;
+  gap: 8px;
+}
+
+.diagnostics-event {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.diagnostics-event:first-child {
+  border-top: 0;
+}
+
+.copy-error {
+  color: var(--bad);
+  font-size: 0.86rem;
+}
+
 /* ---- Badges ---- */
 .badge {
   display: inline-flex;

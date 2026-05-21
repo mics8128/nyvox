@@ -106,6 +106,18 @@ export type UiDiagnostics = {
   insertion_error_code: string | null;
   insertion_clipboard_snapshots_saved: number;
   insertion_clipboard_restores_completed: number;
+  local_session_events: UiLocalSessionDiagnosticEvent[];
+};
+
+export type UiLocalSessionDiagnosticEvent = {
+  sequence: number;
+  kind: string;
+  hud_state: string;
+  text_present: boolean;
+  error_code: string | null;
+  message: string | null;
+  endpoint_host: string | null;
+  dropped_audio_level_events: number;
 };
 
 // A model offered for selection: a discovered id annotated with catalog metadata

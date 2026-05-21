@@ -408,7 +408,9 @@ fn run_recognition(
         }
         Err(code) => emit_failure(&app, code, &last_partial),
     }
-    eprintln!("[recognition] diagnostics: {:?}", engine.diagnostics());
+    if settings.developer_mode {
+        eprintln!("[recognition] diagnostics: {:?}", engine.diagnostics());
+    }
 }
 
 fn spawn_realtime_recognition(
