@@ -291,8 +291,98 @@ struct DesktopIntegrationState {
     listening_paused: AtomicBool,
     menu_bar_available: AtomicBool,
     tray: Mutex<Option<TrayIcon>>,
+    open_item: Mutex<Option<MenuItem<Wry>>>,
     start_at_login_item: Mutex<Option<CheckMenuItem<Wry>>>,
     pause_item: Mutex<Option<CheckMenuItem<Wry>>>,
+    quit_item: Mutex<Option<MenuItem<Wry>>>,
+    labels: Mutex<TrayLabels>,
+}
+
+/// Localized text for the macOS menu-bar status item, picked per UI locale.
+#[derive(Clone, Copy)]
+struct TrayLabels {
+    open_settings: &'static str,
+    start_at_login: &'static str,
+    pause_listening: &'static str,
+    quit: &'static str,
+    tooltip_listening: &'static str,
+    tooltip_paused: &'static str,
+}
+
+impl Default for TrayLabels {
+    fn default() -> Self {
+        tray_labels("en")
+    }
+}
+
+fn tray_labels(locale: &str) -> TrayLabels {
+    match locale {
+        "zh-TW" => TrayLabels {
+            open_settings: "開啟設定",
+            start_at_login: "登入時啟動",
+            pause_listening: "暫停聆聽",
+            quit: "結束 Nyvox",
+            tooltip_listening: "Nyvox 聆聽中",
+            tooltip_paused: "Nyvox 已暫停",
+        },
+        "zh-CN" => TrayLabels {
+            open_settings: "打开设置",
+            start_at_login: "登录时启动",
+            pause_listening: "暂停聆听",
+            quit: "退出 Nyvox",
+            tooltip_listening: "Nyvox 聆听中",
+            tooltip_paused: "Nyvox 已暂停",
+        },
+        "ja" => TrayLabels {
+            open_settings: "設定を開く",
+            start_at_login: "ログイン時に起動",
+            pause_listening: "待ち受けを一時停止",
+            quit: "Nyvox を終了",
+            tooltip_listening: "Nyvox 待ち受け中",
+            tooltip_paused: "Nyvox 一時停止中",
+        },
+        "es" => TrayLabels {
+            open_settings: "Abrir Ajustes",
+            start_at_login: "Iniciar al arrancar sesión",
+            pause_listening: "Pausar escucha",
+            quit: "Salir de Nyvox",
+            tooltip_listening: "Nyvox escuchando",
+            tooltip_paused: "Nyvox en pausa",
+        },
+        _ => TrayLabels {
+            open_settings: "Open Settings",
+            start_at_login: "Start at Login",
+            pause_listening: "Pause Listening",
+            quit: "Quit Nyvox",
+            tooltip_listening: "Nyvox listening",
+            tooltip_paused: "Nyvox paused",
+        },
+    }
+}
+
+/// Resolve the stored UI locale preference ("system" or a tag) to a concrete
+/// supported tag for native (Rust-built) surfaces like the menu bar.
+fn resolve_native_locale(pref: &str) -> &'static str {
+    let candidate = if pref == "system" {
+        sys_locale::get_locale().unwrap_or_default()
+    } else {
+        pref.to_owned()
+    };
+    let lower = candidate.to_lowercase();
+    if lower.starts_with("ja") {
+        return "ja";
+    }
+    if lower.starts_with("es") {
+        return "es";
+    }
+    if lower.starts_with("zh") {
+        return if lower.contains("tw") || lower.contains("hk") || lower.contains("hant") {
+            "zh-TW"
+        } else {
+            "zh-CN"
+        };
+    }
+    "en"
 }
 
 impl DesktopIntegrationState {
@@ -319,13 +409,57 @@ impl DesktopIntegrationState {
         self.set_menu_bar_available(true);
     }
 
-    fn set_menu_items(&self, start_at_login: CheckMenuItem<Wry>, pause: CheckMenuItem<Wry>) {
+    fn set_menu_items(
+        &self,
+        open: MenuItem<Wry>,
+        start_at_login: CheckMenuItem<Wry>,
+        pause: CheckMenuItem<Wry>,
+        quit: MenuItem<Wry>,
+        labels: TrayLabels,
+    ) {
+        if let Ok(mut current) = self.open_item.lock() {
+            *current = Some(open);
+        }
         if let Ok(mut current) = self.start_at_login_item.lock() {
             *current = Some(start_at_login);
         }
         if let Ok(mut current) = self.pause_item.lock() {
             *current = Some(pause);
         }
+        if let Ok(mut current) = self.quit_item.lock() {
+            *current = Some(quit);
+        }
+        if let Ok(mut current) = self.labels.lock() {
+            *current = labels;
+        }
+    }
+
+    /// Re-label the menu-bar items and tooltip when the UI locale changes.
+    fn relabel(&self, labels: TrayLabels) {
+        if let Ok(current) = self.open_item.lock() {
+            if let Some(item) = current.as_ref() {
+                let _ = item.set_text(labels.open_settings);
+            }
+        }
+        if let Ok(current) = self.start_at_login_item.lock() {
+            if let Some(item) = current.as_ref() {
+                let _ = item.set_text(labels.start_at_login);
+            }
+        }
+        if let Ok(current) = self.pause_item.lock() {
+            if let Some(item) = current.as_ref() {
+                let _ = item.set_text(labels.pause_listening);
+            }
+        }
+        if let Ok(current) = self.quit_item.lock() {
+            if let Some(item) = current.as_ref() {
+                let _ = item.set_text(labels.quit);
+            }
+        }
+        if let Ok(mut current) = self.labels.lock() {
+            *current = labels;
+        }
+        self.update_tray_tooltip();
     }
 
     fn update_start_at_login_item(&self, enabled: bool) {
@@ -345,12 +479,13 @@ impl DesktopIntegrationState {
     }
 
     fn update_tray_tooltip(&self) {
+        let labels = self.labels.lock().map(|g| *g).unwrap_or_default();
         if let Ok(current) = self.tray.lock() {
             if let Some(tray) = current.as_ref() {
                 let tooltip = if self.listening_paused() {
-                    "Nyvox paused"
+                    labels.tooltip_paused
                 } else {
-                    "Nyvox listening"
+                    labels.tooltip_listening
                 };
                 let _ = tray.set_tooltip(Some(tooltip));
             }
@@ -1348,6 +1483,9 @@ fn save_locale(app: AppHandle, locale: String) -> Result<UiSettings, String> {
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
     settings.locale = locale;
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    if let Some(state) = app.try_state::<DesktopIntegrationState>() {
+        state.relabel(tray_labels(resolve_native_locale(&settings.locale)));
+    }
     Ok(to_ui_settings_with_app(Some(&app), settings))
 }
 
@@ -2079,17 +2217,18 @@ fn quit_nyvox(app: &AppHandle) {
 }
 
 fn create_menu_bar_status_item(app: &tauri::App) {
+    let labels = tray_labels(resolve_native_locale(&load_settings(app.handle()).locale));
     let open = MenuItem::with_id(
         app,
         TRAY_MENU_OPEN_SETTINGS,
-        "Open Settings",
+        labels.open_settings,
         true,
         None::<&str>,
     );
     let start_at_login = CheckMenuItem::with_id(
         app,
         TRAY_MENU_START_AT_LOGIN,
-        "Start at Login",
+        labels.start_at_login,
         true,
         platform::launch_at_login_enabled(app.handle()).unwrap_or(false),
         None::<&str>,
@@ -2097,12 +2236,12 @@ fn create_menu_bar_status_item(app: &tauri::App) {
     let pause = CheckMenuItem::with_id(
         app,
         TRAY_MENU_PAUSE,
-        "Pause Listening",
+        labels.pause_listening,
         true,
         false,
         None::<&str>,
     );
-    let quit = MenuItem::with_id(app, TRAY_MENU_QUIT, "Quit Nyvox", true, None::<&str>);
+    let quit = MenuItem::with_id(app, TRAY_MENU_QUIT, labels.quit, true, None::<&str>);
     let Ok((open, start_at_login, pause, quit)) = open
         .and_then(|open| start_at_login.map(|start_at_login| (open, start_at_login)))
         .and_then(|(open, start_at_login)| pause.map(|pause| (open, start_at_login, pause)))
@@ -2120,7 +2259,7 @@ fn create_menu_bar_status_item(app: &tauri::App) {
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .tooltip("Nyvox listening")
+        .tooltip(labels.tooltip_listening)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             TRAY_MENU_OPEN_SETTINGS => show_settings_window(app),
             TRAY_MENU_START_AT_LOGIN => {
@@ -2152,7 +2291,13 @@ fn create_menu_bar_status_item(app: &tauri::App) {
     match builder.build(app) {
         Ok(tray) => {
             if let Some(state) = app.try_state::<DesktopIntegrationState>() {
-                state.set_menu_items(start_at_login.clone(), pause.clone());
+                state.set_menu_items(
+                    open.clone(),
+                    start_at_login.clone(),
+                    pause.clone(),
+                    quit.clone(),
+                    labels,
+                );
                 state.set_tray(tray);
             }
         }

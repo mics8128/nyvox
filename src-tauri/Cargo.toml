@@ -23,6 +23,7 @@ nyvox-engine-openai = { path = "../crates/nyvox-engine-openai" }
 serde.workspace = true
 tauri-plugin-global-shortcut = "2.3.1"
 cpal = "0.17.3"
+sys-locale = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nyvox-platform-macos = { path = "../crates/nyvox-platform-macos" }
