@@ -27,8 +27,9 @@ sys-locale = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nyvox-platform-macos = { path = "../crates/nyvox-platform-macos" }
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder"] }
+# Non-activating NSPanel so the HUD floats over other apps' full-screen Spaces
+# (a plain NSWindow cannot, even with fullScreenAuxiliary + a high level).
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nyvox-platform-windows = { path = "../crates/nyvox-platform-windows" }

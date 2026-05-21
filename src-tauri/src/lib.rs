@@ -48,6 +48,18 @@ const HUD_WIDTH: f64 = 280.0;
 const HUD_DEFAULT_HEIGHT: f64 = 52.0;
 const HUD_RECOVERY_HEIGHT: f64 = 154.0;
 
+// macOS: the NSPanel class used for the HUD. Never becomes the key window, so it
+// cannot steal keyboard focus from the user's active app while dictating.
+#[cfg(target_os = "macos")]
+tauri_nspanel::tauri_panel! {
+    panel!(HudPanel {
+        config: {
+            can_become_key_window: false,
+            is_floating_panel: true
+        }
+    })
+}
+
 const KEYRING_SERVICE: &str = "dev.nyvox.app";
 const KEYRING_USER: &str = "openai-api-key";
 const REALTIME_WARM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -2004,6 +2016,60 @@ fn position_hud(app: &AppHandle, target_height: f64) {
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
+/// macOS: convert the HUD window into a non-activating NSPanel so it floats over
+/// other apps' full-screen Spaces (a plain NSWindow cannot).
+#[cfg(target_os = "macos")]
+fn configure_hud_panel(app: &AppHandle) {
+    use tauri_nspanel::{CollectionBehavior, PanelLevel, StyleMask, WebviewWindowExt};
+    let Some(window) = app.get_webview_window(HUD_LABEL) else {
+        return;
+    };
+    let Ok(panel) = window.to_panel::<HudPanel>() else {
+        return;
+    };
+    // Never activate Nyvox or take key focus from the user's active app.
+    panel.set_style_mask(StyleMask::empty().nonactivating_panel().into());
+    panel.set_level(PanelLevel::Floating.value());
+    // Show on the active Space, including another app's full-screen Space.
+    panel.set_collection_behavior(
+        CollectionBehavior::new()
+            .full_screen_auxiliary()
+            .can_join_all_spaces()
+            .stationary()
+            .into(),
+    );
+}
+
+/// Show the HUD without stealing focus: the NSPanel on macOS, the plain window
+/// elsewhere (and as a fallback if the panel conversion ever fails).
+fn hud_present(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri_nspanel::ManagerExt;
+        if let Ok(panel) = app.get_webview_panel(HUD_LABEL) {
+            panel.show();
+            return;
+        }
+    }
+    if let Some(window) = app.get_webview_window(HUD_LABEL) {
+        let _ = window.show();
+    }
+}
+
+fn hud_dismiss(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri_nspanel::ManagerExt;
+        if let Ok(panel) = app.get_webview_panel(HUD_LABEL) {
+            panel.hide();
+            return;
+        }
+    }
+    if let Some(window) = app.get_webview_window(HUD_LABEL) {
+        let _ = window.hide();
+    }
+}
+
 fn show_hud_window(app: &AppHandle, target_height: f64) {
     // Newer event: cancel any scheduled hide.
     app.state::<HudLifecycle>()
@@ -2013,20 +2079,15 @@ fn show_hud_window(app: &AppHandle, target_height: f64) {
         let _ = window.set_size(Size::Logical(LogicalSize::new(HUD_WIDTH, target_height)));
     }
     position_hud(app, target_height);
-    if let Some(window) = app.get_webview_window(HUD_LABEL) {
-        let _ = window.show();
-        // Deliberately not calling set_focus: the HUD must not steal focus
-        // from the user's active application.
-    }
+    // Not focused on purpose: the HUD must not steal focus from the active app.
+    hud_present(app);
 }
 
 fn hide_hud_window(app: &AppHandle) {
     app.state::<HudLifecycle>()
         .hide_gen
         .fetch_add(1, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window(HUD_LABEL) {
-        let _ = window.hide();
-    }
+    hud_dismiss(app);
 }
 
 fn schedule_hide(app: &AppHandle, delay_ms: u64) {
@@ -2036,9 +2097,7 @@ fn schedule_hide(app: &AppHandle, delay_ms: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(delay_ms));
         if holder.load(Ordering::SeqCst) == token {
-            if let Some(window) = app.get_webview_window(HUD_LABEL) {
-                let _ = window.hide();
-            }
+            hud_dismiss(&app);
         }
     });
 }
@@ -2311,8 +2370,11 @@ fn create_menu_bar_status_item(app: &tauri::App) {
 pub fn run() {
     use tauri_plugin_global_shortcut::ShortcutState;
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_keyring::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_keyring::init());
+    // macOS-only: register the NSPanel plugin so the HUD can become a panel.
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+    builder
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_ARG]),
@@ -2405,13 +2467,12 @@ pub fn run() {
             if let Some(hud) = handle.get_webview_window(HUD_LABEL) {
                 let _ = hud.set_visible_on_all_workspaces(true);
                 let _ = hud.set_always_on_top(true);
-                // tao's visible-on-all-workspaces omits fullScreenAuxiliary, so the
-                // HUD would hide behind a maximized/full-screen window without this.
-                #[cfg(target_os = "macos")]
-                if let Ok(ns_window) = hud.ns_window() {
-                    platform::configure_hud_overlay(ns_window);
-                }
             }
+            // macOS: convert the HUD into a non-activating NSPanel so it floats over
+            // other apps' full-screen Spaces — a plain NSWindow cannot, even with
+            // fullScreenAuxiliary and a raised window level.
+            #[cfg(target_os = "macos")]
+            configure_hud_panel(&handle);
             let sender = capture::start_capture_worker(&handle);
             app.manage(CaptureChannel(Mutex::new(sender)));
             let settings = load_settings(&handle);
