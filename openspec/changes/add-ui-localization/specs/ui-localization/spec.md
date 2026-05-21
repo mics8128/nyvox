@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Supported locales
-The system SHALL provide a defined set of supported locales with Traditional Chinese as the default, and SHALL be structured so additional locales can be added without changing call sites.
+The system SHALL provide a defined set of supported locales with English (`en`) as the fallback locale, and SHALL be structured so additional locales can be added without changing call sites.
 
 #### Scenario: Initial locale set
 - **WHEN** the application enumerates available languages
-- **THEN** it offers Traditional Chinese (`zh-TW`, default), English (`en`), Simplified Chinese (`zh-CN`), Japanese (`ja`), and Spanish (`es`)
+- **THEN** it offers Traditional Chinese (`zh-TW`), English (`en`, fallback), Simplified Chinese (`zh-CN`), Japanese (`ja`), and Spanish (`es`)
 
 #### Scenario: Adding a locale
 - **WHEN** a new locale catalog is added to the catalog set
@@ -16,14 +16,14 @@ The system SHALL choose the active locale from the operating system locale on fi
 
 #### Scenario: System locale detected on first run
 - **WHEN** no locale override is stored and the OS locale matches a supported locale
-- **THEN** the application starts in that locale, otherwise it falls back to the default locale
+- **THEN** the application starts in that locale, otherwise it falls back to English (`en`)
 
 #### Scenario: Manual override persists
 - **WHEN** the user selects a different language
 - **THEN** the application applies it immediately, persists the choice, and uses it on the next launch regardless of the OS locale
 
 ### Requirement: Message catalog with fallback
-The UI SHALL render user-facing text from a keyed message catalog with one catalog per locale, and SHALL fall back to the default locale for any missing key rather than showing a raw key or blank text.
+The UI SHALL render user-facing text from a keyed message catalog with one catalog per locale, and SHALL fall back to English (`en`) for any missing key rather than showing a raw key or blank text.
 
 #### Scenario: Localized key present
 - **WHEN** a string key exists in the active locale catalog
@@ -31,7 +31,7 @@ The UI SHALL render user-facing text from a keyed message catalog with one catal
 
 #### Scenario: Missing key falls back
 - **WHEN** a string key is absent from the active locale catalog
-- **THEN** the UI shows the default-locale text for that key, never a raw key identifier
+- **THEN** the UI shows the English (`en`) text for that key, never a raw key identifier
 
 ### Requirement: Locale applied across all windows
 The active locale SHALL apply consistently to every user-facing surface, including the settings window, onboarding, and the HUD window.

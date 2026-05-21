@@ -18,7 +18,7 @@ Nyvox is a Tauri + React app. All user-facing text is hard-coded in Traditional 
 ## Decisions
 
 1. **Keyed catalog + lightweight provider, not a heavy i18n framework.**
-   Use a small typed message catalog (a record per locale keyed by stable message ids) plus a React context/hook (`t(key, params)`). Keys are typed so missing keys are caught at build time for the default locale; runtime lookups fall back to the default locale for non-default catalogs. This keeps the bundle small and avoids coupling to a large dependency.
+   Use a small typed message catalog (a record per locale keyed by stable message ids) plus a React context/hook (`t(key, params)`). The English (`en`) catalog is the typed source of truth, so missing keys are caught at build time; runtime lookups in any other locale fall back to `en`. This keeps the bundle small and avoids coupling to a large dependency. (`zh-TW`, the current authored language, is migrated to a full catalog alongside `en`.)
 
    Alternative considered: `i18next`/`react-intl`. Rejected for now — heavier than needed for a fixed key set and a handful of locales; the typed-record approach gives compile-time safety for the default locale.
 
@@ -27,8 +27,8 @@ Nyvox is a Tauri + React app. All user-facing text is hard-coded in Traditional 
 
    Alternative considered: backend holds catalogs and localizes by a passed locale. Rejected — splits translations across two languages/runtimes and duplicates the catalog; the UI is the single source of wording.
 
-3. **Locale source: OS detection + persisted override; default zh-TW.**
-   Add a persisted `locale` preference in core settings (default: a sentinel "system"). On load, resolve: stored override if set, else nearest supported match to the OS locale, else `zh-TW`. A backend command exposes the resolved locale and the system locale; a setter persists the override and the UI re-renders. The HUD reads the same resolved locale (shared settings) so all windows match.
+3. **Locale source: OS detection + persisted override; `en` fallback.**
+   Add a persisted `locale` preference in core settings (default: a sentinel "system"). On load, resolve: stored override if set, else nearest supported match to the OS locale, else `en`. A backend command exposes the resolved locale and the system locale; a setter persists the override and the UI re-renders. The HUD reads the same resolved locale (shared settings) so all windows match.
 
    Alternative considered: store only the concrete locale (no "system" sentinel). Rejected — keeping a "follow system" option is friendlier and survives OS-language changes.
 
@@ -53,7 +53,7 @@ Nyvox is a Tauri + React app. All user-facing text is hard-coded in Traditional 
 
 Rollback: keep zh-TW as default and authoritative; reverting the catalog wiring restores current behavior since zh-TW text is preserved as the default catalog.
 
-## Open Questions
+## Resolved Decisions
 
-- Default fallback locale for missing keys: keep `zh-TW` (authoring language) or fall back to `en`? (Leaning zh-TW as the authored source, with `en` as a secondary.)
-- Do we gate non-zh-TW locales behind a "provisional" label in the picker until reviewed?
+- Fallback locale for missing keys and for an unsupported OS locale is English (`en`); `en` is the typed source of truth, `zh-TW` is migrated to a full catalog alongside it.
+- No "provisional" labels in the picker — all locales (`en`, `zh-CN`, `ja`, `es`) are translated outright for the initial release.

@@ -28,7 +28,7 @@
 
 ## 6. Translations and validation
 
-- [ ] 6.1 Populate `en`, `zh-CN`, `ja`, `es` catalogs (provisional where needed, marked for review); keep `zh-TW` authoritative.
+- [ ] 6.1 Translate all catalogs outright (no provisional labels): `en` (complete, the fallback/source of truth), `zh-TW`, `zh-CN`, `ja`, `es`.
 - [ ] 6.2 Run `cargo test --workspace` and `pnpm --dir ui build`; fix failures.
 - [ ] 6.3 Run `openspec validate --all --strict`.
 - [ ] 6.4 Manually verify locale switching across settings, onboarding, and HUD, including a fallback (missing key) and an error rendered from a stable code.
