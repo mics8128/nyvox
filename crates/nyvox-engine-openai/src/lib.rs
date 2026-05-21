@@ -2054,11 +2054,15 @@ impl OpusEncoderHandle {
         Ok(handle)
     }
 
-    /// The encoder lookahead (algorithmic delay) in 48 kHz samples, used as the
-    /// `OpusHead` pre-skip. libopus reports this at the encoder's own rate, but
-    /// `OPUS_GET_LOOKAHEAD` is documented in 48 kHz samples regardless of input
-    /// rate, so it is written into the header directly.
-    fn lookahead(&self) -> Result<u16, StableErrorCode> {
+    /// The `OpusHead` pre-skip on the 48 kHz Opus timeline.
+    ///
+    /// `OPUS_GET_LOOKAHEAD` returns the encoder's algorithmic delay in samples at
+    /// the encoder's *input* rate (libopus computes it as `Fs/400 +
+    /// delay_compensation`, both scaled by the input `Fs`), but RFC 7845 requires
+    /// the `OpusHead` pre-skip field in 48 kHz samples. So the input-rate lookahead
+    /// is converted to the 48 kHz timeline (`×3` for our 16 kHz input) before it is
+    /// written to the header and used in the granule-position math.
+    fn pre_skip_48k(&self) -> Result<u16, StableErrorCode> {
         let mut lookahead = 0_i32;
         // SAFETY: GET CTL on a valid encoder, writing through a valid pointer.
         let result = unsafe {
@@ -2071,7 +2075,8 @@ impl OpusEncoderHandle {
         if result != libopus_sys::OPUS_OK as i32 || lookahead < 0 {
             return Err(StableErrorCode::EncoderFailure);
         }
-        u16::try_from(lookahead).map_err(|_| StableErrorCode::EncoderFailure)
+        let pre_skip_48k = lookahead as u64 * OPUS_GRANULE_PER_INPUT_SAMPLE;
+        u16::try_from(pre_skip_48k).map_err(|_| StableErrorCode::EncoderFailure)
     }
 
     /// Encode one 20 ms frame (`OPUS_FRAME_SAMPLES_16K` samples) into a packet.
@@ -2138,7 +2143,7 @@ fn encode_ogg_opus(samples: &[i16]) -> Result<Vec<u8>, StableErrorCode> {
     use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 
     let encoder = OpusEncoderHandle::new()?;
-    let pre_skip = encoder.lookahead()?;
+    let pre_skip = encoder.pre_skip_48k()?;
 
     let serial: u32 = 0x6E_79_76_78; // "nyvx"
     let mut output = Vec::new();
