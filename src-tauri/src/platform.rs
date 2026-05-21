@@ -80,6 +80,10 @@ mod imp {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
                 | NSWindowCollectionBehavior::Stationary,
         );
+        // Raise above other apps' full-screen content. The default always-on-top
+        // (floating, level 3) does not beat a full-screen app, so use the
+        // screen-saver level (1000, NSScreenSaverWindowLevel).
+        window.setLevel(1000);
     }
 
     pub fn credential_store_label() -> &'static str {
