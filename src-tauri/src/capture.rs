@@ -53,6 +53,9 @@ const REALTIME_QUEUE_CAPACITY: usize = 64;
 const CAPTURE_FRAME_QUEUE_CAPACITY: usize = 128;
 /// HUD partial transcript cadence cap for provider delta bursts.
 const PARTIAL_CADENCE: Duration = Duration::from_millis(100);
+/// A noticeable pause between realtime turn segments becomes a lightweight word
+/// boundary. Shorter pauses keep the existing character-aware join behavior.
+const PAUSE_SPACE_THRESHOLD: Duration = Duration::from_millis(1_000);
 /// Overall budget for the realtime commit→final transcript wait. If no terminal
 /// transcript arrives within this window, finalize falls back to the batch path
 /// instead of blocking on the per-read socket timeout (which is the long HTTP
@@ -124,8 +127,7 @@ struct RealtimePreRoll {
 
 impl RealtimePreRoll {
     fn new(sample_rate_hz: u32, duration: Duration) -> Self {
-        let capacity_samples =
-            (duration.as_secs_f64() * sample_rate_hz as f64).round() as usize;
+        let capacity_samples = (duration.as_secs_f64() * sample_rate_hz as f64).round() as usize;
         Self {
             capacity_samples,
             samples: VecDeque::with_capacity(capacity_samples),
@@ -707,8 +709,25 @@ struct RealtimeTranscriptState {
     final_commit_item: Option<String>,
     accumulated: String,
     current_segment: String,
+    current_segment_started_at: Option<Instant>,
+    last_completed_at: Option<Instant>,
+    pause_join_diagnostics: PauseJoinDiagnostics,
     finalizing: bool,
     finalized: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PauseJoinDiagnostics {
+    existing_join_count: u64,
+    inserted_space_count: u64,
+    last_pause: Option<Duration>,
+    last_decision: Option<PauseJoinDecision>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PauseJoinDecision {
+    ExistingJoin,
+    InsertedSpace,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -725,10 +744,25 @@ impl RealtimeTranscriptState {
     }
 
     fn preserved_text(&self) -> String {
-        join_transcript_segments(&self.accumulated, &self.current_segment)
+        self.preserved_text_at(Instant::now())
+    }
+
+    fn preserved_text_at(&self, now: Instant) -> String {
+        let pause = self
+            .last_completed_at
+            .map(|completed_at| self.current_segment_started_at.unwrap_or(now) - completed_at);
+        join_transcript_segments_with_pause(&self.accumulated, &self.current_segment, pause).0
     }
 
     fn apply(&mut self, event: RealtimeTranscriptEvent) -> RealtimeTranscriptUpdate {
+        self.apply_at(event, Instant::now())
+    }
+
+    fn apply_at(
+        &mut self,
+        event: RealtimeTranscriptEvent,
+        now: Instant,
+    ) -> RealtimeTranscriptUpdate {
         match event {
             RealtimeTranscriptEvent::Ready { .. } => RealtimeTranscriptUpdate::Continue,
             RealtimeTranscriptEvent::Committed { item_id } => {
@@ -742,8 +776,11 @@ impl RealtimeTranscriptState {
                 if !self.accept_item(item_id) {
                     return RealtimeTranscriptUpdate::Continue;
                 }
+                if self.current_segment.is_empty() {
+                    self.current_segment_started_at = Some(now);
+                }
                 self.current_segment.push_str(&text);
-                RealtimeTranscriptUpdate::Preview(self.preserved_text())
+                RealtimeTranscriptUpdate::Preview(self.preserved_text_at(now))
             }
             RealtimeTranscriptEvent::Completed {
                 item_id,
@@ -757,8 +794,22 @@ impl RealtimeTranscriptState {
                 } else {
                     transcript
                 };
-                self.accumulated = join_transcript_segments(&self.accumulated, &completed);
+                let completed = completed.trim();
+                if !completed.is_empty() {
+                    let joins_existing_segment = !self.accumulated.trim().is_empty();
+                    let pause = self.last_completed_at.map(|completed_at| {
+                        self.current_segment_started_at.unwrap_or(now) - completed_at
+                    });
+                    let (joined, decision) =
+                        join_transcript_segments_with_pause(&self.accumulated, completed, pause);
+                    self.accumulated = joined;
+                    if joins_existing_segment {
+                        self.record_pause_join(pause, decision);
+                    }
+                    self.last_completed_at = Some(now);
+                }
                 self.current_segment.clear();
+                self.current_segment_started_at = None;
                 self.current_item = None;
 
                 let matches_final_commit = match (&self.final_commit_item, item_id.as_deref()) {
@@ -786,6 +837,22 @@ impl RealtimeTranscriptState {
         }
     }
 
+    #[cfg(test)]
+    fn pause_join_diagnostics(&self) -> PauseJoinDiagnostics {
+        self.pause_join_diagnostics
+    }
+
+    fn record_pause_join(&mut self, pause: Option<Duration>, decision: PauseJoinDecision) {
+        match decision {
+            PauseJoinDecision::ExistingJoin => self.pause_join_diagnostics.existing_join_count += 1,
+            PauseJoinDecision::InsertedSpace => {
+                self.pause_join_diagnostics.inserted_space_count += 1
+            }
+        }
+        self.pause_join_diagnostics.last_pause = pause;
+        self.pause_join_diagnostics.last_decision = Some(decision);
+    }
+
     fn establish_item(&mut self, item_id: String) {
         if self.current_item.is_none() {
             self.current_item = Some(item_id);
@@ -804,21 +871,33 @@ impl RealtimeTranscriptState {
     }
 }
 
+#[cfg(test)]
 fn join_transcript_segments(left: &str, right: &str) -> String {
+    join_transcript_segments_with_pause(left, right, None).0
+}
+
+fn join_transcript_segments_with_pause(
+    left: &str,
+    right: &str,
+    pause: Option<Duration>,
+) -> (String, PauseJoinDecision) {
     let left = left.trim();
     let right = right.trim();
     if left.is_empty() {
-        return right.to_owned();
+        return (right.to_owned(), PauseJoinDecision::ExistingJoin);
     }
     if right.is_empty() {
-        return left.to_owned();
+        return (left.to_owned(), PauseJoinDecision::ExistingJoin);
+    }
+    if pause.is_some_and(|pause| pause >= PAUSE_SPACE_THRESHOLD) {
+        return (format!("{left} {right}"), PauseJoinDecision::InsertedSpace);
     }
     let left_last = left.chars().next_back().unwrap_or_default();
     let right_first = right.chars().next().unwrap_or_default();
     if is_cjk(left_last) || is_cjk(right_first) {
-        format!("{left}{right}")
+        (format!("{left}{right}"), PauseJoinDecision::ExistingJoin)
     } else {
-        format!("{left} {right}")
+        (format!("{left} {right}"), PauseJoinDecision::ExistingJoin)
     }
 }
 
@@ -1843,6 +1922,119 @@ mod tests {
             RealtimeTranscriptUpdate::Preview("你好world".to_owned())
         );
         assert_eq!(join_transcript_segments("hello", "world"), "hello world");
+    }
+
+    #[test]
+    fn realtime_state_preserves_cjk_join_for_short_pause() {
+        let mut state = RealtimeTranscriptState::default();
+        let started = Instant::now();
+
+        assert_eq!(
+            state.apply_at(
+                RealtimeTranscriptEvent::Completed {
+                    item_id: None,
+                    transcript: "我先看這個".to_owned(),
+                },
+                started
+            ),
+            RealtimeTranscriptUpdate::Preview("我先看這個".to_owned())
+        );
+        assert_eq!(
+            state.apply_at(
+                RealtimeTranscriptEvent::Completed {
+                    item_id: None,
+                    transcript: "然後部署".to_owned(),
+                },
+                started + PAUSE_SPACE_THRESHOLD - Duration::from_millis(1)
+            ),
+            RealtimeTranscriptUpdate::Preview("我先看這個然後部署".to_owned())
+        );
+        assert_eq!(
+            state.pause_join_diagnostics().last_decision,
+            Some(PauseJoinDecision::ExistingJoin)
+        );
+    }
+
+    #[test]
+    fn realtime_state_inserts_space_for_threshold_pause() {
+        let mut state = RealtimeTranscriptState::default();
+        let started = Instant::now();
+
+        let _ = state.apply_at(
+            RealtimeTranscriptEvent::Completed {
+                item_id: None,
+                transcript: "我先看這個".to_owned(),
+            },
+            started,
+        );
+        assert_eq!(
+            state.apply_at(
+                RealtimeTranscriptEvent::Completed {
+                    item_id: None,
+                    transcript: "然後部署".to_owned(),
+                },
+                started + PAUSE_SPACE_THRESHOLD
+            ),
+            RealtimeTranscriptUpdate::Preview("我先看這個 然後部署".to_owned())
+        );
+        assert_eq!(
+            state.pause_join_diagnostics(),
+            PauseJoinDiagnostics {
+                existing_join_count: 0,
+                inserted_space_count: 1,
+                last_pause: Some(PAUSE_SPACE_THRESHOLD),
+                last_decision: Some(PauseJoinDecision::InsertedSpace),
+            }
+        );
+    }
+
+    #[test]
+    fn realtime_state_inserts_space_for_long_pause_without_punctuation() {
+        let mut state = RealtimeTranscriptState::default();
+        let started = Instant::now();
+
+        let _ = state.apply_at(
+            RealtimeTranscriptEvent::Completed {
+                item_id: None,
+                transcript: "今天先處理 issue".to_owned(),
+            },
+            started,
+        );
+        assert_eq!(
+            state.apply_at(
+                RealtimeTranscriptEvent::Completed {
+                    item_id: None,
+                    transcript: "然後再看部署".to_owned(),
+                },
+                started + PAUSE_SPACE_THRESHOLD + Duration::from_millis(500)
+            ),
+            RealtimeTranscriptUpdate::Preview("今天先處理 issue 然後再看部署".to_owned())
+        );
+    }
+
+    #[test]
+    fn realtime_state_uses_pause_spacing_for_in_flight_preview() {
+        let mut state = RealtimeTranscriptState::default();
+        let started = Instant::now();
+
+        let _ = state.apply_at(
+            RealtimeTranscriptEvent::Completed {
+                item_id: None,
+                transcript: "我先看這個".to_owned(),
+            },
+            started,
+        );
+        assert_eq!(
+            state.apply_at(
+                RealtimeTranscriptEvent::Delta {
+                    item_id: Some("item_2".to_owned()),
+                    text: "然後部署".to_owned(),
+                    sequence: 1,
+                },
+                started + PAUSE_SPACE_THRESHOLD
+            ),
+            RealtimeTranscriptUpdate::Preview("我先看這個 然後部署".to_owned())
+        );
     }
 
     #[test]
