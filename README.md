@@ -80,6 +80,7 @@ nyvox/
 
 - macOS (Apple Silicon or Intel) + Xcode Command Line Tools
 - Rust ≥ 1.85 · Node ≥ 20 (24 recommended) · pnpm ≥ 10
+- **CMake** (build machine only) — builds the vendored, statically-linked libopus used for Ogg/Opus upload encoding. End users install nothing; the codec is linked into the app. (`brew install cmake`)
 
 ### Install and run
 

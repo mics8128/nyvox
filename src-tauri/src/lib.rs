@@ -21,7 +21,7 @@ use nyvox_core::settings::{
     ApiKeyCredential, ApiKeyStore, CredentialSource, EndpointProfile, PathPreference,
     PersistentSettingsStore, VoiceInputSettings, DEFAULT_FALLBACK_MODEL,
 };
-use nyvox_core::types::{RecognitionOptions, StableErrorCode};
+use nyvox_core::types::{RecognitionOptions, StableErrorCode, UploadEncoderKind};
 use nyvox_engine_openai::{
     catalog_lookup, EndpointCapabilityReport, OpenAiCompatibleConfig, OpenAiCompatibleEngine,
 };
@@ -972,6 +972,17 @@ fn optimized_streaming_status(
 }
 
 /// Map the persisted profile to the diagnostics `ProviderCapability` summary.
+/// Diagnostics label for the upload encoder the runtime would select for the
+/// current profile. Mirrors [`build_engine_config`]: Ogg/Opus only when a fresh
+/// profile proves the endpoint accepts it, WAV otherwise.
+fn selected_upload_encoder_label(profile: &EndpointProfile) -> &'static str {
+    if profile.opus_upload_supported {
+        "ogg-opus"
+    } else {
+        "wav-pcm16"
+    }
+}
+
 fn profile_to_provider_capability(profile: &EndpointProfile) -> ProviderCapability {
     if !profile.is_known() {
         ProviderCapability::Unknown
@@ -1051,7 +1062,7 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         .unwrap_or_default(),
         model: settings.model.clone(),
         fallback_model: settings.fallback_model.clone(),
-        selected_upload_encoder: "wav-pcm16",
+        selected_upload_encoder: selected_upload_encoder_label(&profile),
         privacy_safe: snapshot.assert_privacy_safe().is_ok(),
         platform: platform::platform_label(),
         credential_store_label: platform::credential_store_label(),
@@ -1427,11 +1438,21 @@ pub(crate) fn build_engine_config(
     settings: &VoiceInputSettings,
     credential: &ApiKeyCredential,
 ) -> OpenAiCompatibleConfig {
+    // Prefer Ogg/Opus uploads only when a fresh profile proves the endpoint
+    // accepts them (OpenAI default); unknown/stale/custom endpoints stay on the
+    // verified WAV encoder. Any Opus init/encode error falls back to WAV
+    // per-upload inside the engine, so this choice never hard-fails a session.
+    let upload_encoder = if settings.fresh_profile().opus_upload_supported {
+        UploadEncoderKind::OggOpus
+    } else {
+        UploadEncoderKind::WavPcm16
+    };
     OpenAiCompatibleConfig {
         base_url: settings.endpoint_base_url.clone(),
         api_key: Some(credential.value.clone()),
         model: settings.model.clone(),
         language: settings.language,
+        upload_encoder,
         ..OpenAiCompatibleConfig::default()
     }
 }
@@ -1607,6 +1628,7 @@ fn persist_profile(
         realtime_supported: report.realtime_supported,
         realtime_shape: report.realtime_shape,
         has_batch_fallback: report.has_batch_fallback,
+        opus_upload_supported: report.opus_upload_supported,
         measured_endpoint: endpoint,
         measured_model: model,
     };
@@ -2545,6 +2567,7 @@ mod tests {
             realtime_supported: realtime,
             realtime_shape: shape,
             has_batch_fallback,
+            opus_upload_supported: false,
             upload_metadata: None,
             warnings: Vec::new(),
             error: None,
@@ -2628,6 +2651,7 @@ mod tests {
             realtime_supported: true,
             realtime_shape: RealtimeShape::ServerVad,
             has_batch_fallback: true,
+            opus_upload_supported: true,
             measured_endpoint: settings.endpoint_base_url.clone(),
             measured_model: settings.model.clone(),
         };

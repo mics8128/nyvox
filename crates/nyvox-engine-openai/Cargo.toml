@@ -19,3 +19,10 @@ serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+# Ogg/Opus upload encoding. libopus is vendored and statically linked so the
+# shipped app needs no separately installed library (`bundled` builds the
+# vendored source, `static` forces a static link — verified with `otool -L`
+# showing no external libopus dylib). Building requires a C toolchain + CMake on
+# the BUILD machine only; end users install nothing. Ogg muxing is pure-Rust.
+libopus_sys = { version = "0.4", default-features = false, features = ["bundled", "static"] }
+ogg = { version = "0.9", default-features = false }

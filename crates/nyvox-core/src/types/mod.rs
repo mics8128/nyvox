@@ -43,6 +43,8 @@ pub struct UploadPayloadMetadata {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UploadEncoderKind {
     WavPcm16,
+    /// Ogg-muxed Opus, the compressed upload encoder (~10x smaller than PCM16).
+    OggOpus,
     WebmOpus,
     M4aAac,
     Mp3,
