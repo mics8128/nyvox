@@ -144,7 +144,7 @@ export const ja: Catalog = {
   "about.section.desc": "Nyvox のバージョンと詳細オプション。",
   "about.version.label": "バージョン",
   "about.platform.label": "プラットフォーム",
-  "about.platform.value": "macOS（Windows は今後対応）",
+  "about.platform.value": "現在の実行プラットフォーム",
   "about.provider.label": "プロバイダー",
   "about.provider.value": "OpenAI 互換のクラウド STT（MVP）",
   "about.advanced.title": "詳細",

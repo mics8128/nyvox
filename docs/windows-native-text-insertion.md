@@ -4,6 +4,8 @@ Nyvox Windows AutoInsert uses native Windows input injection as the primary runt
 
 This path does not require TSF registration and does not read, write, snapshot, restore, or paste through the clipboard.
 
+Readiness diagnostics can confirm that a foreground window exists for an insertion attempt. They cannot prove that the focused control will accept injected Unicode input; compatibility is proven by a successful insertion attempt and failures preserve the final transcript for recovery.
+
 ## Behavior
 
 - Regular Unicode text is sent as UTF-16 code units through `KEYEVENTF_UNICODE` key-down/key-up pairs.

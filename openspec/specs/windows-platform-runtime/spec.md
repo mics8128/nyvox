@@ -56,13 +56,17 @@ The system SHALL report Windows readiness using stable diagnostic fields and Win
 ### Requirement: Windows native insertion diagnostics
 The system SHALL report native Windows text insertion readiness separately from microphone, hotkey, credential, and generic insertion readiness.
 
-#### Scenario: Native insertion ready
-- **WHEN** Nyvox runs on Windows and a foreground text target is available for injected Unicode input
-- **THEN** diagnostics report Windows AutoInsert readiness as healthy and identify the backend as `sendinput-unicode`
+#### Scenario: Native insertion attempt available
+- **WHEN** Nyvox runs on Windows and a foreground window is available for an insertion attempt
+- **THEN** diagnostics report the Windows AutoInsert backend as available for an attempt and identify the backend as `sendinput-unicode`
 
 #### Scenario: Native insertion target missing
-- **WHEN** Nyvox runs on Windows and no foreground insertion target is available
+- **WHEN** Nyvox runs on Windows and no foreground window is available for an insertion attempt
 - **THEN** diagnostics report Windows AutoInsert readiness as unavailable with guidance to focus a writable text target
+
+#### Scenario: Native insertion compatibility proven by insertion
+- **WHEN** a foreground Windows target rejects injected Unicode input despite a foreground window being present
+- **THEN** the insertion attempt returns a stable insertion error, preserves the final transcript for recovery, and does not treat the target as proven compatible
 
 #### Scenario: Native insertion clipboard-free
 - **WHEN** Nyvox reports Windows native insertion diagnostics

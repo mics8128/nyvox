@@ -146,7 +146,7 @@ export const es: Catalog = {
   "about.section.desc": "Versión de Nyvox y opciones avanzadas.",
   "about.version.label": "Versión",
   "about.platform.label": "Plataforma",
-  "about.platform.value": "macOS (Windows en una iteración posterior)",
+  "about.platform.value": "Plataforma de ejecución actual",
   "about.provider.label": "Proveedor",
   "about.provider.value": "STT en la nube compatible con OpenAI (MVP)",
   "about.advanced.title": "Avanzado",

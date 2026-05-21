@@ -152,7 +152,7 @@ export const en = {
   "about.section.desc": "Nyvox version and advanced options.",
   "about.version.label": "Version",
   "about.platform.label": "Platform",
-  "about.platform.value": "macOS (Windows in a later iteration)",
+  "about.platform.value": "Current runtime platform",
   "about.provider.label": "Provider",
   "about.provider.value": "OpenAI-compatible cloud STT (MVP)",
   "about.advanced.title": "Advanced",

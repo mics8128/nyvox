@@ -143,7 +143,7 @@ export const zhTW: Catalog = {
   "about.section.desc": "Nyvox 版本與進階選項。",
   "about.version.label": "版本",
   "about.platform.label": "平台",
-  "about.platform.value": "macOS（Windows 後續迭代）",
+  "about.platform.value": "目前執行平台",
   "about.provider.label": "供應商",
   "about.provider.value": "相容 OpenAI 的雲端 STT（MVP）",
   "about.advanced.title": "進階",

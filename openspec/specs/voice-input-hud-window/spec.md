@@ -24,7 +24,7 @@ The HUD window SHALL be configured as a lightweight, compact, and mini overlay r
 
 #### Scenario: HUD window chrome and behavior
 - **WHEN** the HUD window is created
-- **THEN** it is borderless (no title bar, no traffic-light controls), non-resizable, transparent-capable, always-on-top, visible across all workspaces (so it floats over full-screen apps on macOS), and excluded from the macOS Dock and application switcher (and from the Windows taskbar/Alt-Tab list on future Windows builds)
+- **THEN** it is borderless (no title bar, no traffic-light controls), non-resizable, transparent-capable, always-on-top, visible across all workspaces where the platform supports that behavior, and excluded from the macOS Dock/application switcher and the Windows taskbar
 
 #### Scenario: HUD does not steal focus
 - **WHEN** the HUD window becomes visible during a voice session
