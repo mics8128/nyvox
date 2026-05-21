@@ -15,11 +15,9 @@ import type {
   ModelChoice,
   UiSettings,
 } from "../lib/types";
+import { useT, type Translate } from "../i18n";
+import { errorMessageFrom, resultMessage } from "../lib/errors";
 
-// Default language guidance shown as the Prompts placeholder. The field is
-// seeded with a Traditional-Chinese hint by the backend; an empty field sends no
-// prompt (and therefore no language hint) to the provider.
-const PROMPT_PLACEHOLDER = "繁體中文，可中英混合；可加入專有名詞、語氣或格式指引…";
 const DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1";
 // Debounce for the reactive validate-and-discover cascade.
 const REACTIVE_DELAY_MS = 600;
@@ -38,6 +36,7 @@ export function RecognitionForm(props: {
   onSaved: (updated: UiSettings) => void;
 }) {
   const { settings, credentialPresent, onSaved } = props;
+  const t = useT();
   const [custom, setCustom] = useState(settings.custom_endpoint);
   const [endpoint, setEndpoint] = useState(settings.endpoint_base_url);
   const [model, setModel] = useState(settings.model);
@@ -46,7 +45,7 @@ export function RecognitionForm(props: {
 
   const [models, setModels] = useState<ModelChoice[]>([]);
   const [discoveryUnavailable, setDiscoveryUnavailable] = useState(false);
-  const [pill, setPill] = useState<Pill>({ kind: "idle", text: "尚未連線" });
+  const [pill, setPill] = useState<Pill>({ kind: "idle", text: t("recform.connection.notConnected") });
   const [result, setResult] = useState<ConnectionTestResult | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
 
@@ -60,10 +59,10 @@ export function RecognitionForm(props: {
       const ep = nextEndpoint.trim();
       let md = nextModel.trim();
       if (ep === "" || md === "") {
-        setPill({ kind: "idle", text: "請先填入端點與模型" });
+        setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
         return;
       }
-      setPill({ kind: "checking", text: "連線中…" });
+      setPill({ kind: "checking", text: t("recform.connection.connecting") });
       setResult(null);
       setWarnings([]);
       try {
@@ -91,7 +90,7 @@ export function RecognitionForm(props: {
               onSaved(await saveRecognitionSettings(ep, md, nextCustom));
             }
           } else if (!discovery.discovery_unavailable) {
-            setPill({ kind: "error", text: discovery.message });
+            setPill({ kind: "error", text: resultMessage(discovery.message, t) });
             return;
           }
         } else {
@@ -103,18 +102,18 @@ export function RecognitionForm(props: {
         setResult(resolved);
         setWarnings(resolved.warnings);
         if (resolved.ok) {
-          setPill({ kind: "ok", text: resolved.message });
+          setPill({ kind: "ok", text: resultMessage(resolved.message, t) });
           // Re-read settings so the profile-derived controls (path preference,
           // fallback model) reflect the freshly persisted profile.
           onSaved(await getSettings());
         } else {
-          setPill({ kind: "error", text: resolved.message });
+          setPill({ kind: "error", text: resultMessage(resolved.message, t) });
         }
       } catch (e) {
-        setPill({ kind: "error", text: String(e) });
+        setPill({ kind: "error", text: errorMessageFrom(e, t) });
       }
     },
-    [apiKey, onSaved],
+    [apiKey, onSaved, t],
   );
 
   function scheduleCascade(nextEndpoint: string, nextModel: string, nextCustom: boolean) {
@@ -164,19 +163,19 @@ export function RecognitionForm(props: {
   return (
     <div className="rec-form">
       <div className="form-row">
-        <span>Provider</span>
+        <span>{t("recform.provider")}</span>
         <div className="seg">
           <button
             className={!custom ? "seg-item active" : "seg-item"}
             onClick={() => onToggleCustom(false)}
           >
-            OpenAI（預設）
+            {t("recform.provider.openai")}
           </button>
           <button
             className={custom ? "seg-item active" : "seg-item"}
             onClick={() => onToggleCustom(true)}
           >
-            自訂端點
+            {t("recform.provider.custom")}
           </button>
         </div>
       </div>
@@ -201,7 +200,13 @@ export function RecognitionForm(props: {
         <input
           type="password"
           value={apiKey}
-          placeholder={credentialPresent ? "已儲存（輸入以取代）" : custom ? "（本機代理可留空）" : "sk-…"}
+          placeholder={
+            credentialPresent
+              ? t("recform.apiKey.savedReplace")
+              : custom
+                ? t("recform.apiKey.localProxy")
+                : "sk-…"
+          }
           onChange={(e) => setApiKey(e.currentTarget.value)}
           onBlur={onKeyBlur}
           spellCheck={false}
@@ -223,11 +228,11 @@ export function RecognitionForm(props: {
         {useDropdown ? (
           <select value={model} onChange={(e) => onSelectModel(e.currentTarget.value)}>
             {models.find((m) => m.id === model) ? null : (
-              <option value={model}>{model}（目前）</option>
+              <option value={model}>{t("recform.model.current", { model })}</option>
             )}
             {models.map((m) => (
               <option key={m.id} value={m.id}>
-                {modelLabel(m)}
+                {modelLabel(m, t)}
               </option>
             ))}
           </select>
@@ -244,27 +249,27 @@ export function RecognitionForm(props: {
         )}
       </label>
       {custom ? (
-        <p className="form-hint">自訂端點請手動輸入模型名稱（已知名稱直接套用能力，否則以行為偵測判斷）。</p>
+        <p className="form-hint">{t("recform.hint.customModel")}</p>
       ) : discoveryUnavailable ? (
-        <p className="form-hint">此端點未提供 /v1/models 清單，請手動輸入模型（將以行為偵測判斷能力）。</p>
+        <p className="form-hint">{t("recform.hint.noDiscovery")}</p>
       ) : null}
 
       {/* Path preference: shown only when more than one path is proven. */}
       {profile.offers_path_choice && (
         <div className="form-row">
-          <span>Experience</span>
+          <span>{t("recform.experience")}</span>
           <div className="seg">
             <button
               className={settings.path_preference === "robust" ? "seg-item active" : "seg-item"}
               onClick={() => void onPathPreference("robust")}
             >
-              穩定優先
+              {t("recform.experience.robust")}
             </button>
             <button
               className={settings.path_preference === "realtime" ? "seg-item active" : "seg-item"}
               onClick={() => void onPathPreference("realtime")}
             >
-              即時優先
+              {t("recform.experience.realtime")}
             </button>
           </div>
         </div>
@@ -284,30 +289,26 @@ export function RecognitionForm(props: {
               autoCapitalize="off"
             />
           </label>
-          <p className="form-hint">
-            此模型為即時專用（無 batch 路徑）。若即時串流中斷，將以備援模型透過 batch 重新辨識。
-          </p>
+          <p className="form-hint">{t("recform.fallbackHint")}</p>
         </>
       )}
 
       <label className="form-row">
-        <span>Prompts</span>
+        <span>{t("recform.prompts")}</span>
         <textarea
           className="form-prompt"
           value={prompt}
-          placeholder={PROMPT_PLACEHOLDER}
+          placeholder={t("recform.prompt.placeholder")}
           rows={2}
           onChange={(e) => setPrompt(e.currentTarget.value)}
           onBlur={onPromptBlur}
           spellCheck={false}
         />
       </label>
-      <p className="form-hint">
-        給辨識模型的額外指引（語言、專有名詞、語氣）。預設已帶入繁體中文提示，留空則不送出 prompt。
-      </p>
+      <p className="form-hint">{t("recform.prompt.hint")}</p>
 
       <p className="form-hint">
-        API key 會存進 {settings.credential_store_label}，不會離開本機，也不會顯示回畫面。
+        {t("recform.credential.hint", { store: settings.credential_store_label })}
       </p>
 
       {result && warnings.length > 0 && (
@@ -321,9 +322,9 @@ export function RecognitionForm(props: {
   );
 }
 
-function modelLabel(m: ModelChoice): string {
-  if (!m.in_catalog) return `${m.id}（未知）`;
-  const tags = [m.speed_hint, m.streaming_hint].filter((t) => t).join(" · ");
+function modelLabel(m: ModelChoice, t: Translate): string {
+  if (!m.in_catalog) return t("recform.model.unknownTag", { model: m.id });
+  const tags = [m.speed_hint, m.streaming_hint].filter((tag) => tag).join(" · ");
   const star = m.recommended ? "★ " : "";
   return tags ? `${star}${m.id} · ${tags}` : `${star}${m.id}`;
 }

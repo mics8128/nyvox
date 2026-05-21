@@ -3,12 +3,14 @@ import { getName, getVersion } from "@tauri-apps/api/app";
 import { setDeveloperMode } from "../../lib/api";
 import type { UiSettings } from "../../lib/types";
 import { Card, Field, Section } from "../components";
+import { useT } from "../../i18n";
 
 export function AboutSection(props: {
   settings: UiSettings;
   onSettingsChanged: (updated: UiSettings) => void;
 }) {
   const { settings, onSettingsChanged } = props;
+  const t = useT();
   const [name, setName] = useState<string>("Nyvox");
   const [version, setVersion] = useState<string>("…");
   const [busy, setBusy] = useState(false);
@@ -32,17 +34,17 @@ export function AboutSection(props: {
   }
 
   return (
-    <Section title="About" description="Nyvox 版本與進階選項。">
+    <Section title={t("about.section.title")} description={t("about.section.desc")}>
       <Card title={name}>
-        <Field label="Version">
+        <Field label={t("about.version.label")}>
           <code>{version}</code>
         </Field>
-        <Field label="Platform">macOS（Windows 後續迭代）</Field>
-        <Field label="Provider">OpenAI-compatible cloud STT（MVP）</Field>
+        <Field label={t("about.platform.label")}>{t("about.platform.value")}</Field>
+        <Field label={t("about.provider.label")}>{t("about.provider.value")}</Field>
       </Card>
 
-      <Card title="Advanced">
-        <Field label="Developer mode" hint="顯示診斷與進階實作資訊。一般使用不需要開啟。">
+      <Card title={t("about.advanced.title")}>
+        <Field label={t("about.developer.label")} hint={t("about.developer.hint")}>
           <label className="check">
             <input
               type="checkbox"
@@ -50,7 +52,7 @@ export function AboutSection(props: {
               disabled={busy}
               onChange={(e) => toggleDeveloper(e.currentTarget.checked)}
             />
-            {settings.developer_mode ? "已開啟" : "關閉"}
+            {settings.developer_mode ? t("about.developer.on") : t("about.developer.off")}
           </label>
         </Field>
       </Card>

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { cancelActiveSession, dismissHud, retryInsertion } from "../lib/api";
+import { cancelActiveSession, dismissHud, getSettings, retryInsertion } from "../lib/api";
 import type { SessionEventPayload } from "../lib/types";
+import { I18nProvider, resolveLocale, type Locale } from "../i18n";
 import { MiniTheme } from "./themes/MiniTheme";
 import type { HudView } from "./themes/types";
 
@@ -66,8 +67,26 @@ function hasTauriRuntime(): boolean {
 
 export function HudRoot() {
   const [view, setView] = useState<HudView>(INITIAL);
+  const [locale, setLocale] = useState<Locale>("en");
   const viewRef = useRef(view);
   viewRef.current = view;
+
+  // The HUD is a separate window/entry, so it resolves the active locale itself
+  // from the persisted setting. If settings can't be read (e.g. the DEV fixture
+  // without a Tauri runtime), fall back to the OS-locale resolution of "system".
+  useEffect(() => {
+    let cancelled = false;
+    getSettings()
+      .then((settings) => {
+        if (!cancelled) setLocale(resolveLocale(settings.locale));
+      })
+      .catch(() => {
+        if (!cancelled) setLocale(resolveLocale("system"));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const canUseTauri = hasTauriRuntime();
@@ -123,14 +142,20 @@ export function HudRoot() {
 
   if (view.state === "failed-with-text") {
     return (
-      <Theme.RecoveryCard
-        view={view}
-        onCopy={() => navigator.clipboard.writeText(view.preserved)}
-        onRetry={(text) => retryInsertion(text)}
-        onClose={() => dismissHud()}
-      />
+      <I18nProvider locale={locale}>
+        <Theme.RecoveryCard
+          view={view}
+          onCopy={() => navigator.clipboard.writeText(view.preserved)}
+          onRetry={(text) => retryInsertion(text)}
+          onClose={() => dismissHud()}
+        />
+      </I18nProvider>
     );
   }
 
-  return <Theme.Pill view={view} onCancel={() => cancelActiveSession()} />;
+  return (
+    <I18nProvider locale={locale}>
+      <Theme.Pill view={view} onCancel={() => cancelActiveSession()} />
+    </I18nProvider>
+  );
 }

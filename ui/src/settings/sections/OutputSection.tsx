@@ -1,35 +1,32 @@
 import type { UiSettings } from "../../lib/types";
 import { Card, Field, Section, StatusBadge } from "../components";
+import { useT } from "../../i18n";
 
 export function OutputSection(props: { settings: UiSettings }) {
   const { settings } = props;
+  const t = useT();
   return (
-    <Section
-      title="Output"
-      description="設定辨識後文字的輸出方式與插入行為。"
-    >
-      <Card title="Mode">
-        <Field label="Behavior">
-          AutoInsert first
+    <Section title={t("output.section.title")} description={t("output.section.desc")}>
+      <Card title={t("output.mode.title")}>
+        <Field label={t("output.behavior.label")}>{t("output.behavior.value")}</Field>
+        <Field label={t("output.directInsert.label")} hint={t("output.directInsert.hint")}>
+          <StatusBadge state="ok">{t("output.badge.primary")}</StatusBadge>
         </Field>
-        <Field label="Direct insert" hint="優先把辨識文字直接輸入目前游標所在位置。">
-          <StatusBadge state="ok">primary</StatusBadge>
-        </Field>
-        <Field label="Clipboard" hint="只有在插入失敗後，才由 HUD 的複製或重試動作明確使用。">
-          <StatusBadge state="unknown">recovery</StatusBadge>
+        <Field label={t("output.clipboard.label")} hint={t("output.clipboard.hint")}>
+          <StatusBadge state="unknown">{t("output.badge.recovery")}</StatusBadge>
         </Field>
       </Card>
 
       {settings.developer_mode && (
-        <Card title="Insertion behavior (developer · macOS)">
-          <Field label="Primary path">CGEvent Unicode keyboard event</Field>
-          <Field label="Fallback" hint="自動插入失敗時，於 HUD 提示手動觸發。">
-            pasteboard + ⌘V（save/restore clipboard）
+        <Card title={t("output.dev.title")}>
+          <Field label={t("output.dev.primaryPath.label")}>{t("output.dev.primaryPath.value")}</Field>
+          <Field label={t("output.dev.fallback.label")} hint={t("output.dev.fallback.hint")}>
+            {t("output.dev.fallback.value")}
           </Field>
-          <Field label="Target changed" hint="切換視窗時中止自動輸入，以防寫入錯誤程式。">
-            改走 HUD copy/retry，不靜默插入
+          <Field label={t("output.dev.targetChanged.label")} hint={t("output.dev.targetChanged.hint")}>
+            {t("output.dev.targetChanged.value")}
           </Field>
-          <Field label="Secure input field">偵測到時中止自動插入，保留文字</Field>
+          <Field label={t("output.dev.secureField.label")}>{t("output.dev.secureField.value")}</Field>
         </Card>
       )}
     </Section>

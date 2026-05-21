@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { HudState } from "../../lib/types";
+import { useT, type Translate } from "../../i18n";
+import { errorMessage, resultMessage } from "../../lib/errors";
 import type { HudTheme, HudView } from "./types";
 
 export const MiniTheme: HudTheme = {
@@ -16,6 +18,7 @@ const LEVEL_ACTIVITY_THRESHOLD = 0.03;
 
 function Pill(props: { view: HudView; onCancel: () => void }) {
   const { view, onCancel } = props;
+  const t = useT();
   const isFinal = view.state === "success";
   // The recognized text is the hero: live partial while recognizing, the final
   // transcript on success.
@@ -48,11 +51,13 @@ function Pill(props: { view: HudView; onCancel: () => void }) {
           {text}
         </div>
       ) : (
-        <div className="hud-hint">{hint(view)}</div>
+        <div className="hud-hint">{hint(view, t)}</div>
       )}
-      {isFinal && view.message && <span className="hud-status">{view.message}</span>}
+      {isFinal && view.message && (
+        <span className="hud-status">{resultMessage(view.message, t)}</span>
+      )}
       {ACTIVE_CAPTURE.includes(view.state) && (
-        <button className="hud-cancel" onClick={onCancel} aria-label="Cancel">
+        <button className="hud-cancel" onClick={onCancel} aria-label={t("hud.cancel")}>
           x
         </button>
       )}
@@ -67,6 +72,7 @@ function RecoveryCard(props: {
   onClose: () => void;
 }) {
   const { view, onCopy, onRetry, onClose } = props;
+  const t = useT();
   const [copied, setCopied] = useState(false);
 
   async function copy() {
@@ -80,23 +86,25 @@ function RecoveryCard(props: {
   }
 
   return (
-    <div className="hud-recovery" role="alertdialog" aria-label="Recognition failed">
+    <div className="hud-recovery" role="alertdialog" aria-label={t("hud.recovery.failed")}>
       <div className="hud-recovery-head">
-        <span className="hud-line">{view.message || "辨識失敗"}</span>
+        <span className="hud-line">
+          {view.message ? errorMessage(view.message, t) : t("hud.recovery.failed")}
+        </span>
         {view.errorCode && <code className="hud-error">{view.errorCode}</code>}
       </div>
       {view.preserved && (
         <textarea className="hud-preserved" readOnly value={view.preserved} />
       )}
       <div className="hud-actions">
-        {view.preserved && <button onClick={copy}>{copied ? "已複製" : "Copy"}</button>}
         {view.preserved && (
-          <button onClick={() => onRetry(view.preserved)}>
-            重試
-          </button>
+          <button onClick={copy}>{copied ? t("hud.recovery.copied") : t("hud.recovery.copy")}</button>
+        )}
+        {view.preserved && (
+          <button onClick={() => onRetry(view.preserved)}>{t("hud.recovery.retry")}</button>
         )}
         <button className="hud-close" onClick={onClose}>
-          關閉
+          {t("hud.recovery.close")}
         </button>
       </div>
     </div>
@@ -140,22 +148,22 @@ function StateGlyph(props: { state: HudState; levels: number[] }) {
 }
 
 // Faint neutral placeholder shown only while there is no transcript text yet.
-function hint(view: HudView): string {
+function hint(view: HudView, t: Translate): string {
   switch (view.state) {
     case "recording":
-      return "聆聽中…";
+      return t("hud.hint.recording");
     case "tail-finalizing":
-      return "收尾中…";
+      return t("hud.hint.tailFinalizing");
     case "recognizing":
-      return "辨識中…";
+      return t("hud.hint.recognizing");
     case "inserting":
-      return "插入中…";
+      return t("hud.hint.inserting");
     case "success":
-      return view.message || "完成";
+      return view.message ? resultMessage(view.message, t) : t("hud.hint.success");
     case "cancelled":
-      return "已取消";
+      return t("hud.hint.cancelled");
     case "empty":
-      return "沒有偵測到語音";
+      return t("hud.hint.empty");
     default:
       return "";
   }

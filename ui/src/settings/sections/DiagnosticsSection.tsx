@@ -2,22 +2,25 @@ import { useState } from "react";
 import { testRealtimeStreaming } from "../../lib/api";
 import type { Loadable, UiDiagnostics } from "../../lib/types";
 import { Card, Field, Section, boolBadge } from "../components";
+import { useT } from "../../i18n";
+import { errorMessageFrom, resultMessage } from "../../lib/errors";
 
 export function DiagnosticsSection(props: {
   diagnostics: Loadable<UiDiagnostics>;
   onReload: () => void;
 }) {
   const { diagnostics, onReload } = props;
+  const t = useT();
 
   return (
-    <Section title="Diagnostics" description="檢查權限、供應商與最近一次語音輸入。">
+    <Section title={t("diagnostics.section.title")} description={t("diagnostics.section.desc")}>
       <div className="section-toolbar">
-        <button onClick={onReload}>重新整理</button>
+        <button onClick={onReload}>{t("diagnostics.refresh")}</button>
       </div>
 
-      {diagnostics.status === "loading" && <p className="muted">讀取診斷中…</p>}
+      {diagnostics.status === "loading" && <p className="muted">{t("diagnostics.loading")}</p>}
       {diagnostics.status === "error" && (
-        <Card title="Error">
+        <Card title={t("diagnostics.error.title")}>
           <pre className="error-pre">{diagnostics.message}</pre>
         </Card>
       )}
@@ -30,6 +33,7 @@ export function DiagnosticsSection(props: {
 
 function DiagnosticsBody(props: { value: UiDiagnostics }) {
   const d = props.value;
+  const t = useT();
   const [smoke, setSmoke] = useState<{
     status: "idle" | "running" | "done" | "error";
     message?: string;
@@ -42,13 +46,13 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
       const result = await testRealtimeStreaming();
       setSmoke({
         status: "done",
-        message: result.message,
+        message: resultMessage(result.message, t),
         details: `${result.status} · events ${result.event_counts.ready}/${result.event_counts.committed}/${result.event_counts.delta}/${result.event_counts.completed} · final ${result.final_ms ?? "-"}ms · misses ${result.budget_misses.length ? result.budget_misses.join(",") : "none"}`,
       });
     } catch (error) {
       setSmoke({
         status: "error",
-        message: error instanceof Error ? error.message : String(error),
+        message: errorMessageFrom(error, t),
       });
     }
   }
@@ -69,7 +73,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Credential source">
           <code>{d.credential_source}</code>
         </Field>
-        <Field label="Capability" hint={d.profile_stale ? "profile 已過期，下次連線會重新解析" : undefined}>
+        <Field label="Capability" hint={d.profile_stale ? t("diagnostics.capability.staleHint") : undefined}>
           <code>{d.provider_capability}</code>
         </Field>
         <Field label="Realtime shape">
@@ -96,7 +100,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Privacy-safe">{boolBadge(d.privacy_safe)}</Field>
         <div className="section-toolbar">
           <button onClick={runRealtimeSmoke} disabled={smoke.status === "running"}>
-            {smoke.status === "running" ? "測試中…" : "測試 realtime 串流"}
+            {smoke.status === "running" ? t("diagnostics.realtime.testing") : t("diagnostics.realtime.test")}
           </button>
         </div>
         {smoke.message && (

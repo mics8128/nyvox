@@ -11,16 +11,25 @@ import type { Loadable, UiDiagnostics, UiSettings } from "../lib/types";
 import { boolBadge } from "./components";
 import { InputSection } from "./sections/InputSection";
 import { RecognitionForm } from "./RecognitionForm";
+import { useT, type Translate } from "../i18n";
+import { errorMessageFrom } from "../lib/errors";
 
 type StepId = "disclosure" | "recognition" | "permissions" | "hotkey" | "test";
 
-const STEPS: { id: StepId; label: string }[] = [
-  { id: "disclosure", label: "Disclosure" },
-  { id: "recognition", label: "Provider" },
-  { id: "permissions", label: "Permissions" },
-  { id: "hotkey", label: "Hotkey" },
-  { id: "test", label: "Test dictation" },
+const STEPS: { id: StepId; labelKey: MessageStepKey }[] = [
+  { id: "disclosure", labelKey: "onboarding.step.disclosure" },
+  { id: "recognition", labelKey: "onboarding.step.recognition" },
+  { id: "permissions", labelKey: "onboarding.step.permissions" },
+  { id: "hotkey", labelKey: "onboarding.step.hotkey" },
+  { id: "test", labelKey: "onboarding.step.test" },
 ];
+
+type MessageStepKey =
+  | "onboarding.step.disclosure"
+  | "onboarding.step.recognition"
+  | "onboarding.step.permissions"
+  | "onboarding.step.hotkey"
+  | "onboarding.step.test";
 
 export function OnboardingWizard(props: {
   settings: UiSettings;
@@ -30,6 +39,7 @@ export function OnboardingWizard(props: {
   onReloadDiagnostics: () => void;
 }) {
   const { settings, diagnostics, onFinished, onSettingsChanged, onReloadDiagnostics } = props;
+  const t = useT();
   const [stepIndex, setStepIndex] = useState(0);
   const [acknowledged, setAcknowledged] = useState(settings.remote_disclosure_acknowledged);
   const [busy, setBusy] = useState(false);
@@ -53,7 +63,7 @@ export function OnboardingWizard(props: {
       const updated = await markOnboardingComplete();
       onFinished(updated);
     } catch (e) {
-      setError(String(e));
+      setError(errorMessageFrom(e, t));
       setBusy(false);
     }
   }
@@ -65,7 +75,7 @@ export function OnboardingWizard(props: {
       const updated = await markOnboardingDismissed();
       onFinished(updated);
     } catch (e) {
-      setError(String(e));
+      setError(errorMessageFrom(e, t));
       setBusy(false);
     }
   }
@@ -82,7 +92,7 @@ export function OnboardingWizard(props: {
                 className={i === stepIndex ? "active" : i < stepIndex ? "done" : ""}
               >
                 <span className="step-num">{i + 1}</span>
-                {s.label}
+                {t(s.labelKey)}
               </li>
             ))}
           </ol>
@@ -91,6 +101,7 @@ export function OnboardingWizard(props: {
         <div className="wizard-body">
           {step.id === "disclosure" && (
             <DisclosureStep
+              t={t}
               host={settings.endpoint_host}
               credentialStoreLabel={settings.credential_store_label}
               acknowledged={acknowledged}
@@ -99,6 +110,7 @@ export function OnboardingWizard(props: {
           )}
           {step.id === "recognition" && (
             <RecognitionStep
+              t={t}
               settings={settings}
               diagnostics={diagnostics}
               onSaved={(updated) => {
@@ -109,35 +121,36 @@ export function OnboardingWizard(props: {
           )}
           {step.id === "permissions" && (
             <PermissionsStep
+              t={t}
               diagnostics={diagnostics}
               onReloadDiagnostics={onReloadDiagnostics}
             />
           )}
           {step.id === "hotkey" && (
-            <HotkeyStep settings={settings} onSettingsChanged={onSettingsChanged} />
+            <HotkeyStep t={t} settings={settings} onSettingsChanged={onSettingsChanged} />
           )}
-          {step.id === "test" && <TestStep hotkey={settings.hotkey_binding_label || settings.hotkey} />}
+          {step.id === "test" && <TestStep t={t} hotkey={settings.hotkey_binding_label || settings.hotkey} />}
         </div>
 
         {error && <p className="wizard-error">{error}</p>}
 
         <footer className="wizard-foot">
           <button className="ghost" onClick={dismiss} disabled={busy}>
-            Set up later
+            {t("onboarding.setupLater")}
           </button>
           <div className="spacer" />
           {stepIndex > 0 && (
             <button className="ghost" onClick={back} disabled={busy}>
-              上一步
+              {t("onboarding.back")}
             </button>
           )}
           {!isLast ? (
             <button className="primary" onClick={next} disabled={!canAdvance || busy}>
-              下一步
+              {t("onboarding.next")}
             </button>
           ) : (
             <button className="primary" onClick={complete} disabled={busy}>
-              {busy ? "完成中…" : "完成設定"}
+              {busy ? t("onboarding.finishing") : t("onboarding.finish")}
             </button>
           )}
         </footer>
@@ -147,17 +160,21 @@ export function OnboardingWizard(props: {
 }
 
 function DisclosureStep(props: {
+  t: Translate;
   host: string;
   credentialStoreLabel: string;
   acknowledged: boolean;
   onToggle: (v: boolean) => void;
 }) {
+  const { t } = props;
   return (
     <div className="step">
-      <h1>隱私與資料流向</h1>
+      <h1>{t("onboarding.disclosure.title")}</h1>
       <p>
-        Nyvox 會將音訊傳送至 <strong>{props.host || "（尚未設定）"}</strong> 進行辨識。
-        API key 安全儲存於 {props.credentialStoreLabel}，音訊在辨識完成後即丟棄，且診斷資訊不會包含任何敏感內容。
+        {t("onboarding.disclosure.body", {
+          host: props.host || t("onboarding.disclosure.notSet"),
+          store: props.credentialStoreLabel,
+        })}
       </p>
       <label className="check">
         <input
@@ -165,32 +182,34 @@ function DisclosureStep(props: {
           checked={props.acknowledged}
           onChange={(e) => props.onToggle(e.currentTarget.checked)}
         />
-        我同意將語音傳送至上述伺服器進行辨識。
+        {t("onboarding.disclosure.consent")}
       </label>
     </div>
   );
 }
 
 function RecognitionStep(props: {
+  t: Translate;
   settings: UiSettings;
   diagnostics: Loadable<UiDiagnostics>;
   onSaved: (updated: UiSettings) => void;
 }) {
-  const { settings, diagnostics, onSaved } = props;
+  const { t, settings, diagnostics, onSaved } = props;
   const present = diagnostics.status === "ready" ? diagnostics.value.credential_present : false;
   return (
     <div className="step">
-      <h1>語音辨識設定</h1>
+      <h1>{t("onboarding.recognition.title")}</h1>
       <RecognitionForm settings={settings} credentialPresent={present} onSaved={onSaved} />
     </div>
   );
 }
 
 function PermissionsStep(props: {
+  t: Translate;
   diagnostics: Loadable<UiDiagnostics>;
   onReloadDiagnostics: () => void;
 }) {
-  const { diagnostics, onReloadDiagnostics } = props;
+  const { t, diagnostics, onReloadDiagnostics } = props;
   const [needsRelaunch, setNeedsRelaunch] = useState(false);
   const [lastGood, setLastGood] = useState<UiDiagnostics | null>(null);
 
@@ -218,39 +237,37 @@ function PermissionsStep(props: {
   if (!d) {
     return (
       <div className="step">
-        <h1>授權必要權限</h1>
-        <p className="muted">正在讀取權限狀態…</p>
+        <h1>{t("onboarding.permissions.title")}</h1>
+        <p className="muted">{t("onboarding.permissions.loading")}</p>
       </div>
     );
   }
 
   const rows: { label: string; kind: PermissionKind; ready: boolean; why: string }[] = [
     {
-      label: "麥克風 (Microphone)",
+      label: t("onboarding.permissions.mic.label"),
       kind: "microphone",
       ready: d.microphone_ready,
-      why: "用於錄製您的語音音訊。",
+      why: t("onboarding.permissions.mic.why"),
     },
     {
       label: d.accessibility_label,
       kind: "accessibility",
       ready: d.accessibility_ready,
-      why: "用於將辨識後的文字輸入至目前的應用程式。",
+      why: t("onboarding.permissions.accessibility.why"),
     },
     {
       label: d.input_monitoring_label,
       kind: "input-monitoring",
       ready: d.input_monitoring_ready,
-      why: "用於偵測全域快捷鍵以啟動錄音。",
+      why: t("onboarding.permissions.inputMonitoring.why"),
     },
   ];
 
   return (
     <div className="step">
-      <h1>授權必要權限</h1>
-      <p>
-        請啟用以下權限。點擊「開啟設定」後，在系統設定中允許 <strong>Nyvox</strong> 即可。
-      </p>
+      <h1>{t("onboarding.permissions.title")}</h1>
+      <p>{t("onboarding.permissions.body")}</p>
       <div className="perm-list">
         {rows.map((r) => (
           <div className={`perm-row ${r.ready ? "is-ready" : "is-missing"}`} key={r.kind}>
@@ -259,10 +276,10 @@ function PermissionsStep(props: {
               <div className="hint">{r.why}</div>
             </div>
             {r.ready ? (
-              <span className="perm-done">已就緒</span>
+              <span className="perm-done">{t("onboarding.permissions.ready")}</span>
             ) : (
               <button className="primary" onClick={() => requestPermission(r.kind)}>
-                開啟設定
+                {t("onboarding.permissions.openSettings")}
               </button>
             )}
           </div>
@@ -271,25 +288,26 @@ function PermissionsStep(props: {
 
       {needsRelaunch && (
         <div className="perm-relaunch">
-          <p>輔助功能已授權，需重啟 Nyvox 以使設定生效。</p>
+          <p>{t("onboarding.permissions.relaunch.body")}</p>
           <button className="primary" onClick={() => restartApp()}>
-            重啟 Nyvox
+            {t("onboarding.permissions.relaunch.button")}
           </button>
         </div>
       )}
 
-      {allReady && <p className="perm-ok">所有權限已啟用 ✓</p>}
+      {allReady && <p className="perm-ok">{t("onboarding.permissions.allReady")}</p>}
     </div>
   );
 }
 
 function HotkeyStep(props: {
+  t: Translate;
   settings: UiSettings;
   onSettingsChanged: (updated: UiSettings) => void;
 }) {
   return (
     <div className="step">
-      <h1>啟動快捷鍵</h1>
+      <h1>{props.t("onboarding.hotkey.title")}</h1>
       <InputSection
         settings={props.settings}
         onSettingsChange={props.onSettingsChanged}
@@ -298,14 +316,11 @@ function HotkeyStep(props: {
   );
 }
 
-function TestStep(props: { hotkey: string }) {
+function TestStep(props: { t: Translate; hotkey: string }) {
   return (
     <div className="step">
-      <h1>測試語音輸入</h1>
-      <p>
-        將游標置於任意輸入欄，按下 <code>{props.hotkey}</code> 並開始說話。
-        辨識完成後文字將自動輸入。
-      </p>
+      <h1>{props.t("onboarding.test.title")}</h1>
+      <p>{props.t("onboarding.test.body", { hotkey: props.hotkey })}</p>
     </div>
   );
 }

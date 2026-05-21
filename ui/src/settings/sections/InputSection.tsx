@@ -10,9 +10,12 @@ import {
 } from "../../lib/api";
 import type { HotkeyValidation, UiSettings } from "../../lib/types";
 import { Card, Field, Section } from "../components";
+import { useT, type Translate } from "../../i18n";
+import { errorMessageFrom } from "../../lib/errors";
 
 export function InputSection(props: { settings: UiSettings; onSettingsChange?: (settings: UiSettings) => void }) {
   const { settings } = props;
+  const t = useT();
   const browserCaptureEnabled = settings.hotkey_capture_strategy === "webview";
   const style = settings.hotkey_label_style;
   const [busy, setBusy] = useState(false);
@@ -30,20 +33,20 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
   const canSave = pending && validation?.ok === true && !capturing;
   const recorderState = capturing ? "recording" : pending ? (validation?.ok ? "pending" : "invalid") : "idle";
   const activeLabel =
-    settings.hotkey_binding_label || displayHotkeyLabel(settings.hotkey_binding || settings.hotkey, style);
+    settings.hotkey_binding_label || displayHotkeyLabel(settings.hotkey_binding || settings.hotkey, style, t);
   const fieldText = capturing
-    ? liveChord || "按下要使用的快捷鍵…"
+    ? liveChord || t("input.recorder.pressKeys")
     : pending
-      ? validation?.label ?? displayHotkeyLabel(candidate ?? "", style)
+      ? validation?.label ?? displayHotkeyLabel(candidate ?? "", style, t)
       : activeLabel;
   const tagText =
     recorderState === "recording"
-      ? "錄製中 · Esc 取消"
+      ? t("input.recorder.recording")
       : recorderState === "pending"
-        ? "待儲存"
+        ? t("input.recorder.pending")
         : recorderState === "invalid"
-          ? "無法使用"
-          : "點擊以重新錄製";
+          ? t("input.recorder.invalid")
+          : t("input.recorder.idle");
 
   async function changeMode(mode: "push-to-talk" | "toggle") {
     if (mode === settings.activation_mode || busy) return;
@@ -67,13 +70,19 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       .then((result) => {
         if (cancelled) return;
         setValidation(result);
-        setMessage(result.ok ? "已錄到，按儲存後套用" : result.error ?? "這組快捷鍵無法使用");
+        setMessage(
+          result.ok
+            ? t("input.message.captured")
+            : result.error
+              ? errorMessageFrom(result.error, t)
+              : t("input.message.invalid"),
+        );
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [candidate]);
+  }, [candidate, t]);
 
   // Native capture path streams the in-progress chord for live preview.
   useEffect(() => {
@@ -81,7 +90,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     let unlisten: (() => void) | undefined;
     void listen<{ chord: string }>("hotkey-capture-progress", (event) => {
       if (disposed || !captureActiveRef.current) return;
-      setLiveChord(displayHotkeyLabel(event.payload.chord, style));
+      setLiveChord(displayHotkeyLabel(event.payload.chord, style, t));
     }).then((cleanup) => {
       if (disposed) cleanup();
       else unlisten = cleanup;
@@ -90,7 +99,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       disposed = true;
       unlisten?.();
     };
-  }, [style]);
+  }, [style, t]);
 
   useEffect(() => {
     let disposed = false;
@@ -110,7 +119,11 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
           setCandidate(event.payload.binding);
         } else {
           setCandidate(null);
-          setMessage(event.payload.error || "快捷鍵錄製失敗");
+          setMessage(
+            event.payload.error
+              ? errorMessageFrom(event.payload.error, t)
+              : t("input.message.captureFailed"),
+          );
         }
       },
     ).then((cleanup) => {
@@ -124,7 +137,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [t]);
 
   // WebView capture path: build the chord locally and preview it live.
   useEffect(() => {
@@ -166,7 +179,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
 
     function previewLive() {
       const chord = normalizeBrowserBinding(seenRef.current.join("+"));
-      setLiveChord(chord ? displayHotkeyLabel(chord, style) : "");
+      setLiveChord(chord ? displayHotkeyLabel(chord, style, t) : "");
     }
 
     function finish(binding: string | null, error?: string) {
@@ -181,7 +194,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         setCandidate(normalizeBrowserBinding(binding));
       } else {
         setCandidate(null);
-        setMessage(error ?? "已取消錄製");
+        setMessage(error ?? t("input.message.cancelled"));
       }
     }
 
@@ -239,7 +252,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     window.addEventListener("keyup", onKeyUp, { capture: true });
     const timeout = window.setTimeout(() => {
       if (captureActiveRef.current) {
-        finish(null, "沒有錄到按鍵");
+        finish(null, t("input.message.noCapture"));
       }
     }, 8000);
     return () => {
@@ -248,7 +261,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       window.removeEventListener("keydown", onKeyDown, { capture: true });
       window.removeEventListener("keyup", onKeyUp, { capture: true });
     };
-  }, [capturing, browserCaptureEnabled, style]);
+  }, [capturing, browserCaptureEnabled, style, t]);
 
   async function startCapture() {
     pressedRef.current.clear();
@@ -264,7 +277,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     } catch (error) {
       captureActiveRef.current = false;
       setCapturing(false);
-      setMessage(error instanceof Error ? error.message : String(error));
+      setMessage(errorMessageFrom(error, t));
     }
   }
 
@@ -275,7 +288,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     setCapturing(false);
     setLiveChord("");
     void cancelHotkeyCapture();
-    setMessage("已取消錄製");
+    setMessage(t("input.message.cancelled"));
   }
 
   function onRecorderClick() {
@@ -305,9 +318,9 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       props.onSettingsChange?.(updated);
       setCandidate(null);
       setValidation(null);
-      setMessage("已儲存");
+      setMessage(t("input.message.saved"));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setMessage(errorMessageFrom(error, t));
     } finally {
       setBusy(false);
     }
@@ -322,9 +335,9 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       props.onSettingsChange?.(updated);
       setCandidate(null);
       setValidation(null);
-      setMessage("已重設為預設快捷鍵");
+      setMessage(t("input.message.resetDone"));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setMessage(errorMessageFrom(error, t));
     } finally {
       setBusy(false);
     }
@@ -333,9 +346,9 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
   const messageInvalid = recorderState === "invalid" || (validation !== null && !validation.ok);
 
   return (
-    <Section title="Input" description="啟動語音輸入的快捷鍵與擷取設定。">
-      <Card title="Hotkey">
-        <Field label="Activation mode" hint="按住說話，或按一下開始／停止。">
+    <Section title={t("input.section.title")} description={t("input.section.desc")}>
+      <Card title={t("input.hotkey.title")}>
+        <Field label={t("input.activationMode.label")} hint={t("input.activationMode.hint")}>
           <select
             value={settings.activation_mode}
             disabled={busy}
@@ -346,7 +359,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
           </select>
         </Field>
 
-        <Field label="Activation binding" hint="點擊欄位後按下快捷鍵，Esc 取消。">
+        <Field label={t("input.binding.label")} hint={t("input.binding.hint")}>
           <button
             type="button"
             className={`hotkey-recorder is-${recorderState}`}
@@ -363,16 +376,16 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
           {pending ? (
             <>
               <button className="primary" onClick={save} disabled={!canSave || busy}>
-                儲存
+                {t("input.save")}
               </button>
               <button onClick={discard} disabled={busy}>
-                {validation?.ok ? "放棄" : "重新錄製"}
+                {validation?.ok ? t("input.discard") : t("input.recordAgain")}
               </button>
             </>
           ) : (
             !capturing && (
               <button onClick={reset} disabled={busy}>
-                重設為預設
+                {t("input.resetDefault")}
               </button>
             )
           )}
@@ -381,30 +394,30 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         {message && <p className={messageInvalid ? "field-error" : "muted"}>{message}</p>}
 
         <details className="hotkey-rules">
-          <summary>可用按鍵規則</summary>
+          <summary>{t("input.rules.summary")}</summary>
           <ul>
             {style === "macos" ? (
               <>
-                <li>可用：含 Cmd／Ctrl／Option／Shift 的組合鍵（如 Cmd+Shift+Space），或單一 右 Cmd／右 Option／右 Ctrl。</li>
-                <li>不可：單一鍵、Shift+字母、CapsLock、Esc。</li>
+                <li>{t("input.rules.macos.allowed")}</li>
+                <li>{t("input.rules.macos.disallowed")}</li>
               </>
             ) : (
               <>
-                <li>可用：含 Ctrl／Alt／Shift 的組合鍵，或 右 Ctrl／右 Alt、CapsLock+鍵、F13–F24。</li>
-                <li>不可：單一鍵、Shift+字母、Esc、Win 鍵、Alt+F4／Tab。</li>
+                <li>{t("input.rules.windows.allowed")}</li>
+                <li>{t("input.rules.windows.disallowed")}</li>
               </>
             )}
           </ul>
         </details>
       </Card>
 
-      <Card title="Capture">
-        <Field label="Max duration">60s</Field>
-        <Field label="VAD silence" hint="無聲自動中斷並辨識的判定時間。">
+      <Card title={t("input.capture.title")}>
+        <Field label={t("input.capture.maxDuration.label")}>60s</Field>
+        <Field label={t("input.capture.vad.label")} hint={t("input.capture.vad.hint")}>
           700ms
         </Field>
-        <Field label="Microphone device" hint="目前使用系統預設麥克風。">
-          system default
+        <Field label={t("input.capture.mic.label")} hint={t("input.capture.mic.hint")}>
+          {t("input.capture.mic.value")}
         </Field>
       </Card>
     </Section>
@@ -419,41 +432,41 @@ function normalizeBrowserBinding(binding: string): string {
   return parts.map(genericModifierToken).join("+");
 }
 
-function displayHotkeyLabel(binding: string, style: string): string {
+function displayHotkeyLabel(binding: string, style: string, t: Translate): string {
   return binding
     .split("+")
-    .map((part) => displayHotkeyPart(part.trim(), style))
+    .map((part) => displayHotkeyPart(part.trim(), style, t))
     .join("+");
 }
 
-function displayHotkeyPart(part: string, style: string): string {
+function displayHotkeyPart(part: string, style: string, t: Translate): string {
   if (style === "macos") {
     switch (part) {
       case "CmdOrCtrl":
       case "Super":
-        return "Command";
+        return t("hotkey.mod.command");
       case "LSuper":
-        return "左 Command";
+        return t("hotkey.mod.leftCommand");
       case "RSuper":
-        return "右 Command";
+        return t("hotkey.mod.rightCommand");
       case "Alt":
-        return "Option";
+        return t("hotkey.mod.option");
       case "LAlt":
-        return "左 Option";
+        return t("hotkey.mod.leftOption");
       case "RAlt":
-        return "右 Option";
+        return t("hotkey.mod.rightOption");
       case "Control":
-        return "Control";
+        return t("hotkey.mod.control");
       case "LControl":
-        return "左 Control";
+        return t("hotkey.mod.leftControl");
       case "RControl":
-        return "右 Control";
+        return t("hotkey.mod.rightControl");
       case "Shift":
-        return "Shift";
+        return t("hotkey.mod.shift");
       case "LShift":
-        return "左 Shift";
+        return t("hotkey.mod.leftShift");
       case "RShift":
-        return "右 Shift";
+        return t("hotkey.mod.rightShift");
     }
   }
   if (style === "windows") {
@@ -461,50 +474,50 @@ function displayHotkeyPart(part: string, style: string): string {
       case "CmdOrCtrl":
       case "Control":
       case "LControl":
-        return "Ctrl";
+        return t("hotkey.mod.ctrl");
       case "RControl":
-        return "右 Ctrl";
+        return t("hotkey.mod.rightCtrl");
       case "Super":
       case "LSuper":
       case "RSuper":
-        return "Win";
+        return t("hotkey.mod.win");
     }
   }
   switch (part) {
     case "Control":
-      return "Ctrl";
+      return t("hotkey.mod.ctrl");
     case "LControl":
-      return "Left Ctrl";
+      return t("hotkey.mod.leftCtrl");
     case "RControl":
-      return "Right Ctrl";
+      return t("hotkey.mod.rightCtrl");
     case "LShift":
-      return "Left Shift";
+      return t("hotkey.mod.leftShift");
     case "RShift":
-      return "Right Shift";
+      return t("hotkey.mod.rightShift");
     case "LAlt":
-      return "Left Alt";
+      return t("hotkey.mod.leftAlt");
     case "RAlt":
-      return "Right Alt";
+      return t("hotkey.mod.rightAlt");
     case "LSuper":
-      return "Left Win";
+      return t("hotkey.mod.leftWin");
     case "RSuper":
-      return "Right Win";
+      return t("hotkey.mod.rightWin");
     case "AppsKey":
-      return "Menu";
+      return t("hotkey.mod.menu");
     case "Media_Play_Pause":
-      return "Play/Pause";
+      return t("hotkey.mod.playPause");
     case "Media_Stop":
-      return "Stop";
+      return t("hotkey.mod.stop");
     case "Media_Next":
-      return "Next Track";
+      return t("hotkey.mod.nextTrack");
     case "Media_Prev":
-      return "Previous Track";
+      return t("hotkey.mod.prevTrack");
     case "Volume_Mute":
-      return "Mute";
+      return t("hotkey.mod.mute");
     case "Volume_Up":
-      return "Volume Up";
+      return t("hotkey.mod.volumeUp");
     case "Volume_Down":
-      return "Volume Down";
+      return t("hotkey.mod.volumeDown");
     default:
       return part;
   }

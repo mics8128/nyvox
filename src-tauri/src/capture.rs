@@ -885,7 +885,7 @@ fn handle_final_text(
             "success",
             Some(processed.text),
             None,
-            Some("已插入".to_owned()),
+            Some("session-inserted".to_owned()),
         ),
         InsertionStatus::CopiedToClipboard => emit(
             app,
@@ -893,7 +893,7 @@ fn handle_final_text(
             "success",
             Some(processed.text),
             None,
-            Some("已複製到剪貼簿".to_owned()),
+            Some("session-copied".to_owned()),
         ),
         InsertionStatus::SkippedEmpty => emit(app, "state-transition", "empty", None, None, None),
         InsertionStatus::Failed(StableErrorCode::SecureInputBlocked) => {
@@ -1364,7 +1364,7 @@ impl Worker {
     fn dispatch_downgraded(&mut self, code: StableErrorCode) {
         let mut payload = self.payload("diagnostics", "recognizing");
         payload.error_code = Some(format!("{code:?}"));
-        payload.message = Some("重新辨識中…".to_owned());
+        payload.message = Some("session-rerecognizing".to_owned());
         self.dispatch(payload);
     }
 

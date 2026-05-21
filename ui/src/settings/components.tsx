@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { useT } from "../i18n";
+import type { MessageKey } from "../i18n/en";
 
 export function Section(props: { title: string; description?: string; children: ReactNode }) {
   return (
@@ -24,10 +26,16 @@ export function Field(props: { label: string; children: ReactNode; hint?: string
 
 export type ReadyState = "ok" | "warn" | "bad" | "unknown";
 
+const BADGE_KEYS: Record<ReadyState, MessageKey> = {
+  ok: "badge.ready",
+  warn: "badge.check",
+  bad: "badge.blocked",
+  unknown: "badge.unknown",
+};
+
 export function StatusBadge(props: { state: ReadyState; children?: ReactNode }) {
-  const label =
-    props.children ??
-    { ok: "ready", warn: "check", bad: "blocked", unknown: "unknown" }[props.state];
+  const t = useT();
+  const label = props.children ?? t(BADGE_KEYS[props.state]);
   return <span className={`badge badge-${props.state}`}>{label}</span>;
 }
 

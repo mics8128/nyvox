@@ -392,54 +392,27 @@ impl ConnectionTestResult {
     }
 }
 
-/// Plain-language success copy framed as an experience (D7), not a raw code.
+/// Stable result code for a successful connection, framed as an experience (D7).
+/// The UI owns the wording: it maps these codes to localized catalog text.
 fn connection_success_message(report: &EndpointCapabilityReport) -> &'static str {
     if report.realtime_supported && !report.batch_supported {
-        "已連線 · 即時專用模式可用"
+        "connection-success-realtime-only"
     } else if report.realtime_supported && report.batch_supported {
-        "已連線 · 穩定與即時模式皆可用"
+        "connection-success-both"
     } else if report.sse_supported {
-        "已連線 · 穩定模式可用（即時串流）"
+        "connection-success-sse"
     } else if report.batch_supported {
-        "已連線 · 穩定模式可用"
+        "connection-success-batch"
     } else {
-        "已連線"
+        "connection-success"
     }
 }
 
-pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
-    use StableErrorCode::*;
-    match code {
-        ConfigurationMissing => "設定不完整：請確認 endpoint 與 model 已填寫。",
-        CredentialMissing => "找不到 API key：請先在設定填入並儲存。",
-        ProviderAuthFailed => "驗證失敗：API key 不正確或無權限。",
-        ProviderRateLimited => "被限流（rate limited）：請稍後再試。",
-        ProviderQuotaExhausted => "額度用盡：請檢查帳戶用量。",
-        ProviderIncompatible => "endpoint 回應與預期不符，請確認 endpoint 與 model。",
-        RealtimeUnavailable => "此 endpoint/model 尚未通過 realtime append/commit 驗證。",
-        RealtimeBackpressure => "realtime 音訊佇列過載，已保留本機音訊。",
-        RealtimeProtocolError => "realtime 協定事件不完整或順序不符。",
-        RecognitionTimeout => "逾時：請檢查網路或 endpoint。",
-        NetworkUnreachable => "無法連線：請檢查網路或 endpoint URL。",
-        StreamingFailed => {
-            "辨識串流失敗：請重試；若持續發生，請到 Provider 重新連線以重新偵測能力。"
-        }
-        EncoderFailure => "音訊編碼失敗（內部錯誤）。",
-        UnsupportedAudioFormat => "endpoint 不接受此音訊格式。",
-        PermissionMicrophoneMissing => "沒有麥克風權限：請到系統設定開啟。",
-        PermissionAccessibilityMissing => {
-            "沒有輔助功能權限：請至系統設定開啟「輔助功能」以支援自動貼上。"
-        }
-        PermissionInputMonitoringMissing => "沒有輸入監控權限：請至系統設定開啟「輸入監控」。",
-        HotkeyPermissionMissing => "沒有快捷鍵權限：請到系統設定開啟相關權限。",
-        PlatformNotSupportedYet => "此平台暫不支援該功能。",
-        CredentialStorageUnavailable => "金鑰儲存空間不可用，無法儲存 API key。",
-        DeviceUnavailable => "找不到可用的麥克風裝置。",
-        InsertionTargetMissing => "找不到可寫入的文字目標；請把游標放在文字欄位後再試。",
-        InsertionTargetLost => "Windows 文字輸入目標暫時不可用或已失焦；文字已保留，可重試。",
-        SecureInputBlocked => "偵測到安全輸入欄位，文字已保留。",
-        _ => "無法完成：請檢查 endpoint、model 與 API key。",
-    }
+/// Stable code for a connection/recognition failure. The UI maps this code (the
+/// `StableErrorCode` debug name) to localized catalog text; the backend no longer
+/// owns user-facing wording.
+pub(crate) fn connection_message(code: StableErrorCode) -> String {
+    format!("{code:?}")
 }
 
 /// Payload broadcast to the HUD window as the `session-event` Tauri event.
@@ -1090,10 +1063,10 @@ fn save_recognition_settings(
     let endpoint = endpoint_base_url.trim();
     let model = model.trim();
     if endpoint.is_empty() {
-        return Err("Endpoint base URL 不可為空".to_owned());
+        return Err("endpoint-empty".to_owned());
     }
     if model.is_empty() {
-        return Err("Model 不可為空".to_owned());
+        return Err("model-empty".to_owned());
     }
     let store = settings_store(&app);
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
@@ -1123,7 +1096,7 @@ fn save_path_preference(app: AppHandle, preference: String) -> Result<UiSettings
     settings.path_preference = match preference.as_str() {
         "robust" => PathPreference::Robust,
         "realtime" => PathPreference::Realtime,
-        other => return Err(format!("未知的路徑偏好：{other}")),
+        _ => return Err("unknown-path-preference".to_owned()),
     };
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
@@ -1146,7 +1119,7 @@ fn save_fallback_model(app: AppHandle, model: String) -> Result<UiSettings, Stri
 
 #[tauri::command]
 fn save_hotkey_binding(app: AppHandle, binding: String) -> Result<UiSettings, String> {
-    let parsed = hotkey::parse_binding(&binding).map_err(|error| hotkey_error_message(&error))?;
+    let parsed = hotkey::parse_binding(&binding)?;
     let store = settings_store(&app);
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
     if let Err(error) = register_hotkey_candidate(&app, &parsed) {
@@ -1170,78 +1143,21 @@ fn register_hotkey_candidate(
     let channel = app
         .try_state::<CaptureChannel>()
         .and_then(|channel| channel.sender())
-        .ok_or_else(|| "快捷鍵服務尚未就緒，請重新啟動 Nyvox".to_owned())?;
+        .ok_or_else(|| "hotkey-service-unavailable".to_owned())?;
     let diagnostics = hotkey::register_activation_hotkey(app, binding, channel);
     if let Some(failure) = app
         .try_state::<HotkeyStatus>()
         .and_then(|status| status.failure_message())
     {
-        return Err(hotkey_error_message(&failure));
+        return Err(failure);
     }
     if !diagnostics.registered {
-        return Err("快捷鍵註冊失敗，已保留原本設定".to_owned());
+        return Err("hotkey-registration-failed".to_owned());
     }
     if diagnostics.fallback_active || diagnostics.active_binding != binding.normalized {
-        return Err("這組快捷鍵無法在目前平台註冊，已保留原本設定".to_owned());
+        return Err("hotkey-unregisterable".to_owned());
     }
     Ok(diagnostics)
-}
-
-fn hotkey_error_message(error: &str) -> String {
-    match error {
-        "capture-timeout" => "沒有錄到按鍵".to_owned(),
-        "capture-cancelled" => "已取消錄製".to_owned(),
-        "capture-hook-install-failed" => "無法啟動原生快捷鍵錄製".to_owned(),
-        "hotkey registration failed" => "快捷鍵註冊失敗，已保留原本設定".to_owned(),
-        "macos-event-tap-install-failed" => {
-            "無法啟動 macOS 低階快捷鍵監聽，請開啟「輸入監控 (Input Monitoring)」權限後重新啟動 Nyvox"
-                .to_owned()
-        }
-        "macos-event-tap-source-failed" | "macos-event-tap-start-timeout" => {
-            "macOS 低階快捷鍵監聽啟動失敗，請重新啟動 Nyvox 後再試".to_owned()
-        }
-        "unsupported-macos-low-level-hotkey" => {
-            "macOS 低階快捷鍵僅支援單一 右 Cmd／右 Option／右 Ctrl".to_owned()
-        }
-        "unsupported-platform" => "此平台尚不支援原生快捷鍵錄製".to_owned(),
-        "unsupported-low-level-hotkey" => {
-            #[cfg(target_os = "macos")]
-            {
-                "macOS 請改用標準組合鍵（如 Cmd+Shift+Space），或單一 右 Cmd／右 Option／右 Ctrl"
-                    .to_owned()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                "此快捷鍵不在支援清單內，請使用 右 Ctrl／右 Alt、CapsLock+按鍵、F13–F24、選單鍵 或媒體鍵"
-                    .to_owned()
-            }
-        }
-        "reserved-hotkey-escape" => "Esc 保留給取消錄製，不能設為快捷鍵".to_owned(),
-        "reserved-hotkey-capslock-single" => {
-            #[cfg(target_os = "macos")]
-            {
-                "macOS 不支援 CapsLock 作為快捷鍵，請改用組合鍵或單一 右 Cmd／右 Option／右 Ctrl"
-                    .to_owned()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                "CapsLock 只能作為組合鍵的前置鍵，不能單鍵啟動".to_owned()
-            }
-        }
-        "reserved-hotkey-single-character" => "單一字母或數字太容易誤觸，請加上修飾鍵".to_owned(),
-        "reserved-hotkey-single-key" => "單一按鍵太容易誤觸，請加上修飾鍵".to_owned(),
-        "reserved-hotkey-shift-character" => {
-            "Shift+字母／數字只是大寫輸入，請改用 Ctrl／Option／Cmd 等修飾鍵".to_owned()
-        }
-        "reserved-hotkey-bare-shift" => "Shift 單鍵太容易干擾輸入，不能設為快捷鍵".to_owned(),
-        "reserved-hotkey-left-system-modifier" => {
-            "左側修飾鍵單鍵會干擾常用系統操作，請改用右側修飾鍵".to_owned()
-        }
-        "reserved-hotkey-win" => "Win 鍵容易觸發系統行為，不能設為快捷鍵".to_owned(),
-        "reserved-hotkey-alt-f4" => "Alt+F4 是系統關閉視窗的快捷鍵，不能設為快捷鍵".to_owned(),
-        "reserved-hotkey-alt-tab" => "Alt+Tab 是系統切換視窗的快捷鍵，不能設為快捷鍵".to_owned(),
-        _ => "無法辨識的快捷鍵設定".to_owned(),
-    }
 }
 
 #[tauri::command]
@@ -1270,7 +1186,7 @@ fn validate_hotkey_binding(binding: String) -> HotkeyValidation {
             ok: false,
             normalized: None,
             label: None,
-            error: Some(hotkey_error_message(&error)),
+            error: Some(error),
         },
     }
 }
@@ -1301,7 +1217,7 @@ fn start_hotkey_capture(app: AppHandle) -> Result<(), String> {
         Ok(hotkey::HotkeyCaptureStart::WebviewFallback) => return Ok(()),
         Err(error) => {
             register_hotkey(&app);
-            return Err(hotkey_error_message(&error));
+            return Err(error);
         }
     }
 
@@ -1338,13 +1254,13 @@ fn start_hotkey_capture(app: AppHandle) -> Result<(), String> {
                 Err(error) => HotkeyCaptureResult {
                     ok: false,
                     binding: None,
-                    error: Some(hotkey_error_message(&error)),
+                    error: Some(error),
                 },
             },
             Err(error) => HotkeyCaptureResult {
                 ok: false,
                 binding: None,
-                error: Some(hotkey_error_message(&error)),
+                error: Some(error),
             },
         };
         let _ = handle.emit("hotkey-capture-result", payload);
@@ -1391,7 +1307,7 @@ fn save_api_key(app: AppHandle, api_key: String) -> Result<bool, String> {
         return Ok(current_credential(&app).is_some());
     }
     clear_realtime_warm(&app);
-    store_api_key(&app, trimmed).map_err(|_| "無法寫入憑證儲存".to_owned())?;
+    store_api_key(&app, trimmed).map_err(|_| "credential-store-write-failed".to_owned())?;
     invalidate_profile(&app);
     Ok(true)
 }
@@ -1413,7 +1329,7 @@ fn save_activation_mode(app: AppHandle, mode: String) -> Result<UiSettings, Stri
     settings.activation_mode = match mode.as_str() {
         "toggle" => ActivationMode::Toggle,
         "push-to-talk" => ActivationMode::PushToTalk,
-        other => return Err(format!("未知的啟動模式：{other}")),
+        _ => return Err("unknown-activation-mode".to_owned()),
     };
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
@@ -1526,7 +1442,7 @@ async fn discover_models(app: AppHandle) -> DiscoverModelsResult {
     DiscoverModelsResult {
         ok: true,
         error_code: None,
-        message: "已連線 · 已載入可用模型".to_owned(),
+        message: "connection-models-loaded".to_owned(),
         discovery_unavailable: false,
         models,
         default_model,
@@ -1762,7 +1678,7 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
                 .map(|duration| duration.as_millis()),
             budget_misses,
             error_code: None,
-            message: "Realtime 串流驗證成功。".to_owned(),
+            message: "realtime-verified".to_owned(),
         })
     })
     .await;
@@ -2081,7 +1997,7 @@ fn retry_insertion(app: AppHandle, text: String) {
                     "success",
                     Some(res.preserved_text),
                     None,
-                    Some("已插入".to_owned()),
+                    Some("session-inserted".to_owned()),
                 );
             }
             InsertionStatus::Failed(code) => {
@@ -2466,7 +2382,17 @@ mod tests {
     }
 
     #[test]
-    fn connection_messages_are_non_empty_for_known_codes() {
+    fn connection_messages_return_stable_codes() {
+        // The backend emits the StableErrorCode debug name as a stable code; the
+        // UI maps these to localized `error.<code>` catalog entries.
+        assert_eq!(
+            connection_message(StableErrorCode::ProviderAuthFailed),
+            "ProviderAuthFailed"
+        );
+        assert_eq!(
+            connection_message(StableErrorCode::NetworkUnreachable),
+            "NetworkUnreachable"
+        );
         for code in [
             StableErrorCode::ConfigurationMissing,
             StableErrorCode::CredentialMissing,
@@ -2513,7 +2439,8 @@ mod tests {
         ));
         assert!(r.ok);
         assert_eq!(r.classification.as_deref(), Some("realtime-only"));
-        assert!(r.message.contains("即時專用"));
+        // The backend returns stable codes; the UI owns the localized wording.
+        assert_eq!(r.message, "connection-success-realtime-only");
         assert!(r.from_catalog);
 
         // both paths
@@ -2525,7 +2452,7 @@ mod tests {
             true,
         ));
         assert_eq!(r.classification.as_deref(), Some("realtime"));
-        assert!(r.message.contains("皆可用"));
+        assert_eq!(r.message, "connection-success-both");
 
         // batch-only
         let r = ConnectionTestResult::from_report(report(
@@ -2536,7 +2463,7 @@ mod tests {
             true,
         ));
         assert_eq!(r.classification.as_deref(), Some("batch-only"));
-        assert!(r.message.contains("穩定模式"));
+        assert_eq!(r.message, "connection-success-batch");
     }
 
     #[test]

@@ -24,10 +24,15 @@ const CATALOGS: Record<Locale, Catalog> = {
   es,
 };
 
-export type Translate = (key: MessageKey) => string;
+export type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
 
 function isLocale(value: string): value is Locale {
   return (LOCALES as readonly string[]).includes(value);
+}
+
+function format(text: string, params?: Record<string, string | number>): string {
+  if (!params) return text;
+  return text.replace(/\{(\w+)\}/g, (_, key) => (key in params ? String(params[key]) : `{${key}}`));
 }
 
 // Resolve the stored preference ("system" or a tag) against the OS/browser
@@ -50,7 +55,7 @@ export function resolveLocale(stored: string): Locale {
 // Non-hook translator for code outside the provider (e.g. the loading screen).
 export function translator(locale: Locale): Translate {
   const catalog = CATALOGS[locale] ?? {};
-  return (key) => catalog[key] ?? en[key] ?? key;
+  return (key, params) => format(catalog[key] ?? en[key] ?? key, params);
 }
 
 const I18nContext = createContext<{ locale: Locale; t: Translate }>({
