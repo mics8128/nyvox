@@ -212,7 +212,7 @@ export function RecognitionForm(props: {
       </div>
 
       {custom && (
-        <FormRow label="Endpoint base URL" htmlFor="rec-endpoint">
+        <FormRow label={t("recform.endpoint.label")} htmlFor="rec-endpoint">
           <TextInput
             id="rec-endpoint"
             type="url"
@@ -226,7 +226,7 @@ export function RecognitionForm(props: {
         </FormRow>
       )}
 
-      <FormRow label="API key" htmlFor="rec-api-key">
+      <FormRow label={t("recform.apiKey.label")} htmlFor="rec-api-key">
         <TextInput
           id="rec-api-key"
           type="password"
@@ -247,7 +247,7 @@ export function RecognitionForm(props: {
       </FormRow>
 
       <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-sm text-text-muted">Connection</span>
+        <span className="text-sm text-text-muted">{t("recform.connection.label")}</span>
         <div className="flex max-w-full flex-wrap items-start gap-2">
           <span
             className={cx(
@@ -268,7 +268,7 @@ export function RecognitionForm(props: {
         </div>
       </div>
 
-      <FormRow label="Model" htmlFor="rec-model">
+      <FormRow label={t("recform.model.label")} htmlFor="rec-model">
         {useDropdown ? (
           <Select id="rec-model" aria-label="Model" value={model} onValueChange={onSelectModel}>
             {model && !models.some((m) => m.id === model) ? (
@@ -318,7 +318,7 @@ export function RecognitionForm(props: {
       {/* Fallback model: shown only for realtime-only primary models. */}
       {profile.realtime_only && (
         <>
-          <FormRow label="Fallback model" htmlFor="rec-fallback">
+          <FormRow label={t("recform.fallback.label")} htmlFor="rec-fallback">
             <TextInput
               id="rec-fallback"
               type="text"

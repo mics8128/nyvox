@@ -68,7 +68,7 @@ export function SettingRow(props: {
   label: string;
   hint?: string;
   htmlFor?: string;
-  control: ReactNode;
+  control?: ReactNode;
   status?: ReactNode;
 }) {
   return (

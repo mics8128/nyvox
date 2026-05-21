@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { getName, getVersion } from "@tauri-apps/api/app";
 import { setDeveloperMode } from "../../lib/api";
 import type { UiSettings } from "../../lib/types";
-import { Card, Field, Section, Toggle } from "../components";
+import { Card, Section, SettingRow, Toggle } from "../components";
 import { FOCUS_IDS } from "../registry";
 import { useT } from "../../i18n";
 
@@ -44,24 +44,32 @@ export function AboutSection(props: {
   return (
     <Section title={t("about.section.title")} description={t("about.section.desc")}>
       <Card title={name}>
-        <Field label={t("about.version.label")}>
-          <code>{version}</code>
-        </Field>
-        <Field label={t("about.platform.label")}>{platformLabel}</Field>
-        <Field label={t("about.provider.label")}>{t("about.provider.value")}</Field>
+        <SettingRow label={t("about.version.label")} control={<code>{version}</code>} />
+        <SettingRow
+          label={t("about.platform.label")}
+          control={<span className="text-sm text-text">{platformLabel}</span>}
+        />
+        <SettingRow
+          label={t("about.provider.label")}
+          control={<span className="text-sm text-text-muted">{t("about.provider.value")}</span>}
+        />
       </Card>
 
       <Card title={t("about.advanced.title")}>
-        <Field label={t("about.developer.label")} hint={t("about.developer.hint")}>
-          <Toggle
-            id={FOCUS_IDS.developerMode}
-            checked={settings.developer_mode}
-            disabled={busy}
-            aria-label={t("about.developer.label")}
-            onChange={toggleDeveloper}
-            label={settings.developer_mode ? t("about.developer.on") : t("about.developer.off")}
-          />
-        </Field>
+        <SettingRow
+          label={t("about.developer.label")}
+          hint={t("about.developer.hint")}
+          control={
+            <Toggle
+              id={FOCUS_IDS.developerMode}
+              checked={settings.developer_mode}
+              disabled={busy}
+              aria-label={t("about.developer.label")}
+              onChange={toggleDeveloper}
+              label={settings.developer_mode ? t("about.developer.on") : t("about.developer.off")}
+            />
+          }
+        />
       </Card>
     </Section>
   );

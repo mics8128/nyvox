@@ -8,7 +8,7 @@ import {
   validateHotkeyBinding,
 } from "../../lib/api";
 import type { HotkeyValidation, UiSettings } from "../../lib/types";
-import { Button, Card, Field, Section, Select, SelectItem } from "../components";
+import { Button, Card, Section, Select, SelectItem, SettingRow } from "../components";
 import { FOCUS_IDS } from "../registry";
 import { useT, type Translate } from "../../i18n";
 import { errorMessageFrom } from "../../lib/errors";
@@ -284,20 +284,32 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
   return (
     <Section title={t("input.section.title")} description={t("input.section.desc")}>
       <Card title={t("input.hotkey.title")}>
-        <Field label={t("input.activationMode.label")} hint={t("input.activationMode.hint")}>
-          <Select
-            id={FOCUS_IDS.activationMode}
-            value={settings.activation_mode}
-            disabled={busy}
-            aria-label={t("input.activationMode.label")}
-            onValueChange={(v) => changeMode(v as "push-to-talk" | "toggle")}
-          >
-            <SelectItem value="push-to-talk">push-to-talk</SelectItem>
-            <SelectItem value="toggle">toggle</SelectItem>
-          </Select>
-        </Field>
+        <SettingRow
+          label={t("input.activationMode.label")}
+          hint={t("input.activationMode.hint")}
+          htmlFor={FOCUS_IDS.activationMode}
+          control={
+            <div className="w-44 max-[520px]:w-full">
+              <Select
+                id={FOCUS_IDS.activationMode}
+                value={settings.activation_mode}
+                disabled={busy}
+                aria-label={t("input.activationMode.label")}
+                onValueChange={(v) => changeMode(v as "push-to-talk" | "toggle")}
+              >
+                <SelectItem value="push-to-talk">push-to-talk</SelectItem>
+                <SelectItem value="toggle">toggle</SelectItem>
+              </Select>
+            </div>
+          }
+        />
 
-        <Field label={t("input.binding.label")} hint={t("input.binding.hint")}>
+        {/* Full-width capture control reads better stacked than in a row. */}
+        <div className="flex flex-col gap-1">
+          <label className="text-sm font-medium text-text" htmlFor={FOCUS_IDS.hotkeyBinding}>
+            {t("input.binding.label")}
+          </label>
+          <p className="m-0 mb-1 text-xs text-text-faint">{t("input.binding.hint")}</p>
           <button
             type="button"
             id={FOCUS_IDS.hotkeyBinding}
@@ -309,7 +321,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
             <code>{fieldText}</code>
             <span className="hotkey-recorder-tag">{tagText}</span>
           </button>
-        </Field>
+        </div>
 
         <div className="flex flex-wrap gap-2">
           {pending ? (
@@ -353,13 +365,20 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       </Card>
 
       <Card title={t("input.capture.title")}>
-        <Field label={t("input.capture.maxDuration.label")}>60s</Field>
-        <Field label={t("input.capture.vad.label")} hint={t("input.capture.vad.hint")}>
-          700ms
-        </Field>
-        <Field label={t("input.capture.mic.label")} hint={t("input.capture.mic.hint")}>
-          {t("input.capture.mic.value")}
-        </Field>
+        <SettingRow
+          label={t("input.capture.maxDuration.label")}
+          control={<span className="text-sm text-text">60s</span>}
+        />
+        <SettingRow
+          label={t("input.capture.vad.label")}
+          hint={t("input.capture.vad.hint")}
+          control={<span className="text-sm text-text">700ms</span>}
+        />
+        <SettingRow
+          label={t("input.capture.mic.label")}
+          hint={t("input.capture.mic.hint")}
+          control={<span className="text-sm text-text-muted">{t("input.capture.mic.value")}</span>}
+        />
       </Card>
     </Section>
   );
