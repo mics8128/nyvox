@@ -2042,15 +2042,24 @@ fn configure_hud_panel(app: &AppHandle) {
 
 /// Show the HUD without stealing focus: the NSPanel on macOS, the plain window
 /// elsewhere (and as a fallback if the panel conversion ever fails).
+///
+/// On macOS the NSPanel must be touched on the main thread. This is called from
+/// the capture worker thread, so the panel calls are marshaled there. (tauri's
+/// own `WebviewWindow::show` already marshals internally, hence no crash before.)
 fn hud_present(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
         use tauri_nspanel::ManagerExt;
-        if let Ok(panel) = app.get_webview_panel(HUD_LABEL) {
-            panel.show();
-            return;
-        }
+        let app = app.clone();
+        let _ = app.clone().run_on_main_thread(move || {
+            if let Ok(panel) = app.get_webview_panel(HUD_LABEL) {
+                panel.show();
+            } else if let Some(window) = app.get_webview_window(HUD_LABEL) {
+                let _ = window.show();
+            }
+        });
     }
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
         let _ = window.show();
     }
@@ -2060,11 +2069,16 @@ fn hud_dismiss(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
         use tauri_nspanel::ManagerExt;
-        if let Ok(panel) = app.get_webview_panel(HUD_LABEL) {
-            panel.hide();
-            return;
-        }
+        let app = app.clone();
+        let _ = app.clone().run_on_main_thread(move || {
+            if let Ok(panel) = app.get_webview_panel(HUD_LABEL) {
+                panel.hide();
+            } else if let Some(window) = app.get_webview_window(HUD_LABEL) {
+                let _ = window.hide();
+            }
+        });
     }
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
         let _ = window.hide();
     }
