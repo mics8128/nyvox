@@ -2,7 +2,6 @@
 
 ## Purpose
 Defines the settings shell information architecture, onboarding flow, validation behavior, and recognition setup surfaces.
-
 ## Requirements
 ### Requirement: Settings shell uses a sidebar information architecture
 The system SHALL present the settings window as a sidebar-driven application with one selected section visible in the content area at a time, instead of a single scrolling page that stacks every section. The default (non-developer) sidebar SHALL list only the user-essential sections; the Diagnostics section SHALL appear only when developer mode is enabled.
@@ -230,3 +229,34 @@ The settings shell SHALL expose a Language control that lists the supported loca
 #### Scenario: Language control lists supported locales
 - **WHEN** the user opens the Language control
 - **THEN** it lists exactly the supported locales with their readable names and indicates the active one
+
+### Requirement: Output script selection in settings
+The settings shell SHALL expose an Output script control in the Output section with three options — Off, Traditional, and Simplified — each shown with a short description of its effect, and SHALL apply and persist the selection. The control's initial value SHALL be derived from the active UI locale (Traditional for zh-TW, Simplified for zh-CN, Off otherwise) until the user changes it.
+
+#### Scenario: Choose output script
+- **WHEN** the user opens Output settings and selects an output script option
+- **THEN** the choice is persisted, applied to subsequent voice sessions, and retained on the next launch
+
+#### Scenario: Output script options carry descriptions
+- **WHEN** the user opens the Output script control
+- **THEN** it lists Off, Traditional, and Simplified, each with a one-line description (for example, Traditional: convert Simplified characters to Traditional without changing your wording)
+
+#### Scenario: Output script locale-derived default
+- **WHEN** the Output script control has no saved value
+- **THEN** it defaults from the resolved active locale (zh-TW → Traditional, zh-CN → Simplified, otherwise Off); a `system` locale is resolved to the OS locale first
+
+### Requirement: Output text formatting controls in settings
+The settings shell SHALL expose, in the Output section, a grouped set of Chinese text formatting controls — Auto spacing (on / off) and Punctuation width (leave-unchanged / full-width) — each shown with a short description of its effect, and SHALL apply and persist the selections. Initial values SHALL be derived from the active UI locale: Auto spacing on for zh-TW and zh-CN and off otherwise; Punctuation width leave-unchanged for all locales.
+
+#### Scenario: Adjust a formatting control
+- **WHEN** the user opens Output settings and changes Auto spacing or Punctuation width
+- **THEN** the choice is persisted, applied to subsequent voice sessions, and retained on the next launch
+
+#### Scenario: Formatting controls carry descriptions
+- **WHEN** the user opens the formatting controls
+- **THEN** each control lists its options with a one-line description of what it does
+
+#### Scenario: Formatting locale-derived defaults
+- **WHEN** the formatting controls have no saved values
+- **THEN** Auto spacing defaults on for Chinese locales and off otherwise (a `system` locale resolved to the OS locale first), and Punctuation width defaults to leave-unchanged
+

@@ -4,7 +4,7 @@
 Defines persisted voice input settings, diagnostics state, developer-only diagnostics, and privacy disclosure behavior.
 ## Requirements
 ### Requirement: Voice input settings
-The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint (with a custom-endpoint toggle), a primary recognition model selected from the catalog/discovery, a batch-fallback model used when the primary model has no batch path, a recognition path preference, recognition prompt, capture limits, output mode, developer mode, the persisted endpoint profile (supported paths + realtime session shape + batch-fallback availability + measured-against config), onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a backend selector, a separate realtime-model setting, a user-facing partial-transcript toggle, or a language-profile selector; live preview follows the resolved path and language guidance is expressed through the recognition prompt, which SHALL default to a Traditional-Chinese hint.
+The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint (with a custom-endpoint toggle), a primary recognition model selected from the catalog/discovery, a batch-fallback model used when the primary model has no batch path, a recognition path preference, recognition prompt, capture limits, output mode, an output script normalization preference (Off, Traditional, or Simplified) defaulted from the active locale, Chinese text formatting preferences (auto spacing and punctuation width) defaulted from the active locale, developer mode, the persisted endpoint profile (supported paths + realtime session shape + batch-fallback availability + measured-against config), onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a backend selector, a separate realtime-model setting, a user-facing partial-transcript toggle, or a recognition language-profile selector; live preview follows the resolved path and language guidance is expressed through the recognition prompt, which SHALL default to a Traditional-Chinese hint. The output script and Chinese text formatting preferences are output-only normalizations and are distinct from any recognition language profile.
 
 #### Scenario: Settings saved
 - **WHEN** the user changes voice input settings
@@ -15,7 +15,7 @@ The system SHALL provide persistent settings for hotkey behavior, activation mod
 - **THEN** the system falls back to a safe default and reports the setting issue
 
 #### Scenario: Older settings file without new fields
-- **WHEN** a settings file predating this change is loaded (no path preference, fallback model, realtime session shape, or full profile)
+- **WHEN** a settings file predating recent changes is loaded (no path preference, fallback model, realtime session shape, or full profile)
 - **THEN** the system parses it with safe defaults, treats the endpoint profile as stale, and re-resolves capability on the next connection without manual user action
 
 #### Scenario: Path preference configured
@@ -37,6 +37,18 @@ The system SHALL provide persistent settings for hotkey behavior, activation mod
 #### Scenario: Output mode configured
 - **WHEN** the user selects auto-insert or clipboard-only output mode
 - **THEN** subsequent sessions apply that output mode after post-processing final text
+
+#### Scenario: Output script configured
+- **WHEN** the user selects an output script of Off, Traditional, or Simplified
+- **THEN** the system persists it and applies it during post-processing of partial and final text for subsequent sessions
+
+#### Scenario: Chinese text formatting configured
+- **WHEN** the user changes auto spacing or punctuation width
+- **THEN** the system persists each preference and applies them during post-processing for subsequent sessions
+
+#### Scenario: Older settings file without output script or formatting fields
+- **WHEN** a settings file predating these changes is loaded with no output script or text formatting fields
+- **THEN** the system derives them from the resolved active locale (a `system` locale resolved to the OS locale first; output script and auto spacing follow zh-TW → Traditional/on, zh-CN → Simplified/on, otherwise Off/off; punctuation width leave-unchanged) without manual user action
 
 ### Requirement: API key storage
 The system SHALL store API keys through the OS-backed platform credential integration in release builds and SHALL never persist keys to plain configuration files.
@@ -250,19 +262,23 @@ The diagnostics surface SHALL distinguish macOS direct insertion from clipboard-
 - **THEN** they include path, elapsed time, status, and stable error categories, but not transcript text, target application content, or clipboard payloads
 
 ### Requirement: Developer-only local session diagnostics
-The system SHALL provide a bounded local diagnostics timeline for recent voice-session metadata only when developer mode is enabled. The timeline SHALL be in-memory by default, SHALL NOT be uploaded automatically, and SHALL NOT store raw audio, transcript content, API keys, full endpoint URLs, or target application text.
+The system SHALL provide a bounded local diagnostics timeline for recent voice-session metadata only when developer mode is enabled. The timeline SHALL be in-memory by default, SHALL NOT be uploaded automatically, and SHALL NOT store raw audio, API keys, full endpoint URLs, or target application text. When developer mode is enabled, the timeline MAY include the recognized/post-processed transcript text of session events for debugging; this transcript text SHALL exist only in the in-memory developer timeline, SHALL be cleared when developer mode is disabled, and SHALL NEVER be persisted to disk or uploaded. Diagnostics outside this developer timeline SHALL continue to record only whether text was present, never the transcript body.
 
 #### Scenario: Developer mode records session metadata
 - **WHEN** developer mode is enabled and a non-audio-level session event is dispatched
-- **THEN** diagnostics record privacy-safe metadata including event kind, HUD state, sequence, text presence, sanitized endpoint host when available, stable error/message codes, and dropped audio-level event count
+- **THEN** diagnostics record event kind, HUD state, sequence, text presence, sanitized endpoint host when available, stable error/message codes, dropped audio-level event count, and — only in this in-memory developer timeline — the recognized/post-processed transcript text
 
 #### Scenario: Developer mode disabled
 - **WHEN** developer mode is disabled
-- **THEN** the local diagnostics timeline is cleared, no new session metadata is collected, and the Diagnostics UI does not expose the timeline
+- **THEN** the local diagnostics timeline (including any transcript text) is cleared, no new session metadata is collected, and the Diagnostics UI does not expose the timeline
 
-#### Scenario: Privacy-sensitive fields omitted
-- **WHEN** a session event includes transcript text or provider configuration data
-- **THEN** the local diagnostics timeline records only whether text was present and any sanitized host already allowed for diagnostics, never the transcript body, audio, API key, full endpoint URL, or target application text
+#### Scenario: Transcript text stays in the developer timeline only
+- **WHEN** a session event includes transcript text
+- **THEN** the transcript text appears only in the in-memory developer timeline, is never persisted to disk or uploaded, and diagnostics outside the developer timeline record only whether text was present, never the transcript body
+
+#### Scenario: Privacy-sensitive fields omitted everywhere
+- **WHEN** a session event includes raw audio, an API key, a full endpoint URL, or target application text
+- **THEN** none of these are recorded in any diagnostics timeline, developer or otherwise
 
 #### Scenario: User copies local diagnostics
 - **WHEN** developer mode is enabled and the user invokes the copy action for local session diagnostics
