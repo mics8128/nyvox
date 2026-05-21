@@ -45,4 +45,4 @@ The system SHALL provide persistent settings for hotkey behavior, activation mod
 
 #### Scenario: Older settings file without output script or formatting fields
 - **WHEN** a settings file predating these changes is loaded with no output script or text formatting fields
-- **THEN** the system derives them from the active locale (output script and auto spacing follow zh-TW → Traditional/on, zh-CN → Simplified/on, otherwise Off/off; punctuation width leave-unchanged; word correction off) without manual user action
+- **THEN** the system derives them from the resolved active locale (a `system` locale resolved to the OS locale first; output script and auto spacing follow zh-TW → Traditional/on, zh-CN → Simplified/on, otherwise Off/off; punctuation width leave-unchanged; word correction off) without manual user action

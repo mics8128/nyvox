@@ -27,14 +27,14 @@ The system SHALL provide an output script normalization step that converts only 
 - **WHEN** recognized text contains English words, numbers, punctuation, or non-Chinese scripts (for example Japanese kana or Hangul)
 - **THEN** the post processor leaves them unchanged regardless of the selected output script
 
-#### Scenario: Partial and final script consistency
+#### Scenario: Conversion applies to the final transcript
 - **WHEN** script normalization is enabled
-- **THEN** it applies deterministically to both partial and final transcripts so the displayed script does not change mid-session
+- **THEN** it applies deterministically to the final inserted transcript; the live partial preview is shown as recognized and is replaced by the converted final in a single update
 
 ## MODIFIED Requirements
 
 ### Requirement: Mixed Chinese and English formatting
-The system SHALL format mixed Chinese and English transcripts with readable spacing and punctuation, applying only faithful formatting that changes spacing, punctuation form, and known-term casing — never the user's wording. Auto spacing SHALL insert a single space at boundaries between CJK characters and adjacent half-width content (letters, digits, and symbols such as %, °, $), while keeping a symbol attached to its number. Punctuation width SHALL be user-selectable as leave-unchanged or convert-to-full-width. Optional word-casing correction SHALL be available and off by default. These Chinese-oriented formatting features SHALL default on for Chinese locales and off for non-Chinese locales, and each SHALL be user-overridable.
+The system SHALL format mixed Chinese and English transcripts with readable spacing and punctuation, applying only faithful formatting that changes spacing, punctuation form, and known-term casing — never the user's wording. Auto spacing SHALL insert a single space at boundaries between CJK characters and adjacent half-width content (letters, digits, and symbols such as %, °, $), while keeping a symbol attached to its number. Punctuation width SHALL be user-selectable as leave-unchanged or convert-to-full-width. Optional word-casing correction SHALL be available and off by default. Auto spacing SHALL default on for Chinese locales and off for non-Chinese locales; punctuation width and word correction SHALL default off for all locales. Each SHALL be user-overridable.
 
 #### Scenario: English term inside Chinese sentence
 - **WHEN** recognition returns an English word or acronym inside a Chinese sentence and auto spacing is enabled

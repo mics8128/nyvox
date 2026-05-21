@@ -23,7 +23,7 @@ Both live in the same module and the same `text-post-processing` capability, bot
 
 **Both:**
 
-- Converters loaded once per process (`OnceLock`), not per call. Apply to partial and final. Han-only — English, digits, punctuation, and non-Han scripts pass through. Keep the spoken-punctuation, vocabulary, and whitespace steps. Faithful: no enabled rule alters wording.
+- Converters loaded once per process (`OnceLock`), not per call. Conversion and formatting apply to the **final inserted transcript (final-only)**; the live partial preview is shown as-recognized and is replaced by the formatted final in one update. Han-only — English, digits, punctuation, and non-Han scripts pass through. Keep the existing vocabulary and whitespace steps. Faithful: no enabled rule alters wording.
 
 ## Capabilities
 
@@ -39,9 +39,10 @@ None.
 
 ## Impact
 
-- `crates/nyvox-core/src/post_processing/mod.rs`: remove `simplified_to_traditional` and replace/augment `format_mixed_chinese_english` + `cleanup_punctuation_spacing`. New step order: spoken-punctuation → script conversion (OpenCC) → spacing (AutoCorrect, spacing rules only) → punctuation-width → optional spellcheck. Keep vocabulary and whitespace steps.
-- Converters as process-level `OnceLock` singletons (per OpenCC direction); the per-call `BasicTextPostProcessor::default()` at `src-tauri/src/capture.rs:991` must not reload dictionaries.
-- `crates/nyvox-core/src/settings`: add `output_script` (Off / Traditional / Simplified), `auto_spacing` (bool), `punctuation_width` (Off / FullWidth), `spellcheck` (bool); locale-derived defaults; safe parsing of older files.
+- `crates/nyvox-core/src/post_processing/mod.rs`: remove `simplified_to_traditional` and replace/augment `format_mixed_chinese_english` + `cleanup_punctuation_spacing`. Full step order: whitespace-normalize → vocabulary → spoken-punctuation → script conversion (OpenCC) → spacing (AutoCorrect, spacing rules only) → punctuation-width → optional spellcheck. (Vocabulary stays before spoken-punctuation, matching current code.)
+- Converters as process-level `OnceLock` singletons (per OpenCC direction); the per-call `BasicTextPostProcessor::default()` in `handle_final_text` (`src-tauri/src/capture.rs`, ~line 1099) must not reload dictionaries.
+- `crates/nyvox-core/src/settings`: add `output_script` (Off / Traditional / Simplified), `auto_spacing` (bool), `punctuation_width` (Off / FullWidth), `spellcheck` (bool); locale-derived defaults; safe parsing of older files. Serialization is hand-rolled (not serde-derived), so each field touches the struct, JSON write, JSON parse, and runtime-settings conversion. Defaults resolve the **concrete** active locale; when the stored locale is the `system` sentinel, resolve the OS locale first and default to Off/off when it is not Chinese.
+- `crates/nyvox-core/src/post_processing` / `types`: extend `TextProfile` (currently only language + punctuation/vocabulary booleans) to carry the output-script and formatting preferences so they reach the processor.
 - `crates/nyvox-core` / `src-tauri/src/capture.rs`: pass the preferences into post-processing on realtime/batch/SSE.
 - `ui` (Output settings + `ui/src/i18n`): Output script control + grouped formatting controls with one-line descriptions, localized in all five UI languages.
 - `Cargo.toml`: add `ferrous-opencc` (Apache-2.0) and `autocorrect` (MIT).

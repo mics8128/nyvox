@@ -12,12 +12,13 @@
 
 ## 3. Settings
 
-- [ ] 3.1 Add `output_script` (Off / Traditional / Simplified), `auto_spacing` (bool), `punctuation_width` (Off / FullWidth), `spellcheck` (bool) with locale-derived defaults (zh-TW→Traditional/on, zh-CN→Simplified/on, otherwise Off/off; punctuation_width Off; spellcheck off) and safe parsing of older files.
+- [ ] 3.1 Add `output_script` (Off / Traditional / Simplified), `auto_spacing` (bool), `punctuation_width` (Off / FullWidth), `spellcheck` (bool) with locale-derived defaults (zh-TW→Traditional/on, zh-CN→Simplified/on, otherwise Off/off; punctuation_width Off; spellcheck off) and safe parsing of older files. Resolve a `system` locale sentinel to a concrete locale before deriving defaults (Off/off when not Chinese).
+- [ ] 3.2 Extend `TextProfile` to carry the output-script and formatting preferences into the processor; account for the hand-rolled settings serialization (struct + JSON write + JSON parse + runtime conversion).
 
 ## 4. Post-processing wiring
 
-- [ ] 4.1 Apply steps in order: spoken-punctuation → script conversion → spacing → punctuation-width (full-width via AutoCorrect `fullwidth`) → optional spellcheck, on both partial and final, across realtime/batch/SSE.
-- [ ] 4.2 Ensure the per-call processor at `src-tauri/src/capture.rs:991` does not reload dictionaries (use the shared singletons).
+- [ ] 4.1 Apply steps in order: whitespace-normalize → vocabulary → spoken-punctuation → script conversion → spacing → punctuation-width (full-width via AutoCorrect `fullwidth`) → optional spellcheck, on the final inserted transcript (final-only), across realtime/batch/SSE.
+- [ ] 4.2 Ensure the per-call processor in `handle_final_text` (`src-tauri/src/capture.rs`, ~line 1099) does not reload dictionaries (use the shared singletons).
 - [ ] 4.3 Leave non-Han text (English, digits, punctuation, Japanese kana, Hangul) untouched; never alter the user's wording.
 
 ## 5. Settings UI
@@ -36,11 +37,11 @@
 - [ ] 7.2 Disambiguation: 头发→頭髮, 发现→發現.
 - [ ] 7.3 Simplified-leak normalization: 这个→這個, 软件→軟件.
 - [ ] 7.4 Simplified direction: 這個→这个 with no vocabulary substitution.
-- [ ] 7.5 Spacing: `82%用到27號`→`82% 用到 27 號`; `25°C高`→`25°C 高`; symbol stays attached to its number.
+- [ ] 7.5 Spacing: `82%用到27號`→`82% 用到 27 號`; `25°C高`→`25°C 高`; symbol stays attached to its number. Combined conversion+spacing in one transcript: `这个用了82%` (Traditional mode) → `這個用了 82%`.
 - [ ] 7.6 Punctuation width: Off untouched; Full converts `,` `.` `?` → `，` `。` `？` without changing wording.
 - [ ] 7.7 Word correction: off leaves wording unchanged; on normalizes only known-term casing (github→GitHub).
 - [ ] 7.8 Non-Han + Japanese-kanji-when-Off untouched; non-Chinese locale unspaced by default.
-- [ ] 7.9 Partial/final script and spacing consistency within a session.
-- [ ] 7.10 Spike: confirm `s2t` faithfulness; measure combined binary growth; confirm AutoCorrect Rust rule config.
+- [ ] 7.9 Final-only: the final inserted transcript carries conversion + spacing; the live partial preview is shown raw and replaced by the formatted final in one update.
+- [ ] 7.10 Spike: confirm `s2t` faithfulness; measure combined binary growth against an acceptance threshold (reconsider AutoCorrect if > ~3–4 MB); confirm AutoCorrect Rust rule config.
 - [ ] 7.11 Run targeted Rust tests for post-processing.
 - [ ] 7.12 Run `openspec validate improve-cjk-text-output --strict`.

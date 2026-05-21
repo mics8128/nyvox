@@ -27,7 +27,7 @@ This change merges what were two tightly-coupled changes (script conversion + sy
 
 3. **Spacing: `autocorrect`** (MIT, pure Rust, pangu-style). Enable **spacing rules only** by default (`space-word`, `space-punctuation`, `space-bracket`, `space-dollar`, `no-space-fullwidth`). Dictation targets are casual prose, so the "don't run on markup" caveat does not apply.
 
-4. **Output script and typography are output axes, independent of `LanguagePreference`.** New settings drive them; defaults derived from locale (consistent across both halves).
+4. **Output script and typography are output axes, independent of `LanguagePreference`.** New settings drive them via an extended `TextProfile`; defaults derived from the concrete active locale. The stored locale may be a `system` sentinel — resolve it to the OS locale first, and default to Off/off when the resolved locale is not Chinese.
 
 5. **Punctuation width = two options only (leave-as-is / full-width).** Full uses AutoCorrect's `fullwidth` rule. Half-width dropped: not natively supported in Chinese, custom map out of scope. Default leave-as-is (faithful).
 
@@ -37,13 +37,13 @@ This change merges what were two tightly-coupled changes (script conversion + sy
 
 8. **Converters as process-level `OnceLock` singletons**, loaded once; the per-call processor at `capture.rs:991` must not reload dictionaries.
 
-9. **Post-processing order:** spoken-punctuation → script conversion → spacing → punctuation-width → optional spellcheck, applied to both partial and final. Han-only; non-Han passes through.
+9. **Post-processing order (final-only):** whitespace-normalize → vocabulary → spoken-punctuation → script conversion → spacing → punctuation-width → optional spellcheck, applied to the final inserted transcript. The live partial preview is shown as-recognized and replaced by the formatted final in one update — this avoids phrase-level OpenCC revising already-displayed partial text. Han-only; non-Han passes through.
 
 10. **Faithfulness invariant:** no enabled rule changes the user's wording — only character form, spacing, punctuation form, and known-term casing.
 
 ## Risks / Trade-offs
 
-- **Binary size:** `ferrous-opencc` (~+1–2 MB) plus `autocorrect` (bundles dicts/grammars; may be heavier than needed for plain text). Measure in the spike; fallback for spacing is porting just the pangu regex into `needs_space_between`.
+- **Binary size:** `ferrous-opencc` (~+1–2 MB) plus `autocorrect` (bundles dicts/grammars; may be heavier than needed for plain text). Measure in the spike against an acceptance threshold (reconsider AutoCorrect if combined growth exceeds ~3–4 MB); fallback for spacing is porting just the pangu regex into `needs_space_between`.
 - **AutoCorrect rule config via Rust API** (not only `.autocorrectrc`) is unconfirmed — spike item.
 - **Isolated ambiguous single char without phrase context** falls back to a default mapping (e.g. bare 发→發); rare, far better than the toy table.
 - **ASR mishearing** is out of scope; **Japanese default-off** differs slightly from today's always-on spacing (intentional).

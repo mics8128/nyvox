@@ -13,7 +13,7 @@ The settings shell SHALL expose an Output script control in the Output section w
 
 #### Scenario: Output script locale-derived default
 - **WHEN** the Output script control has no saved value
-- **THEN** it defaults from the active locale (zh-TW → Traditional, zh-CN → Simplified, otherwise Off)
+- **THEN** it defaults from the resolved active locale (zh-TW → Traditional, zh-CN → Simplified, otherwise Off); a `system` locale is resolved to the OS locale first
 
 ### Requirement: Output text formatting controls in settings
 The settings shell SHALL expose, in the Output section, a grouped set of Chinese text formatting controls — Auto spacing (on / off), Punctuation width (leave-unchanged / full-width), and Word correction (on / off) — each shown with a short description of its effect, and SHALL apply and persist the selections. Initial values SHALL be derived from the active UI locale: Auto spacing on for zh-TW and zh-CN and off otherwise; Punctuation width leave-unchanged for all locales; Word correction off for all locales.
@@ -28,4 +28,4 @@ The settings shell SHALL expose, in the Output section, a grouped set of Chinese
 
 #### Scenario: Formatting locale-derived defaults
 - **WHEN** the formatting controls have no saved values
-- **THEN** Auto spacing defaults on for Chinese locales and off otherwise, Punctuation width defaults to leave-unchanged, and Word correction defaults off
+- **THEN** Auto spacing defaults on for Chinese locales and off otherwise (a `system` locale resolved to the OS locale first), Punctuation width defaults to leave-unchanged, and Word correction defaults off
