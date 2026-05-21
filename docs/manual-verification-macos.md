@@ -2,6 +2,11 @@
 
 Run on a signed macOS app build when available.
 
+> Verified 2026-05-21 (dev build): activation hotkeys incl. bare right Command,
+> close-to-menu-bar with the Dock icon hidden, and AutoInsert across the five
+> apps below. Launch-at-login hidden start (task 3.3) is deferred / not yet
+> verified.
+
 ## First-run and settings
 
 - [ ] First-run onboarding shows remote-recognition disclosure before production dictation.
@@ -30,8 +35,8 @@ Run on a signed macOS app build when available.
 - [ ] HUD rate-limit state appears when engine reports paused-by-rate-limit.
 - [ ] HUD success toast reports inserted/copied.
 - [ ] HUD failure recovery preserves final/partial text and offers Copy, Retry Insert, Close.
-- [ ] Menu bar item can reopen settings after the settings window is closed.
-- [ ] After settings is closed, Nyvox remains only in the menu bar/status area and does not keep a Dock icon.
+- [x] Menu bar item can reopen settings after the settings window is closed.
+- [x] After settings is closed, Nyvox remains only in the menu bar/status area and does not keep a Dock icon.
 - [ ] Menu bar menu contains only Open Settings, Start at Login, Pause Listening, and Quit.
 - [ ] Checking Pause Listening prevents new hotkey activations; unchecking Pause Listening restores the saved binding.
 - [ ] Pause Listening is unchecked again after quitting and restarting Nyvox.
@@ -43,15 +48,15 @@ Run on a signed macOS app build when available.
 
 Verify insertion in at least five representative apps:
 
-- [ ] Safari text field
-- [ ] Notes
-- [ ] Slack
-- [ ] VS Code
-- [ ] Terminal
+- [x] Safari text field
+- [x] Notes
+- [x] Slack
+- [x] VS Code
+- [x] Terminal
 
 Additional insertion safety:
 
-- [ ] AutoInsert success records `cg-event-unicode` and does not touch clipboard diagnostics.
+- [x] AutoInsert success records `cg-event-unicode` and does not touch clipboard diagnostics.
 - [ ] Secure Input Field blocks automatic insertion in at least two apps/password fields.
 - [ ] Secure input block preserves final text and requires explicit user action for clipboard handoff.
 - [ ] Pasteboard fallback restores prior clipboard after successful paste.
