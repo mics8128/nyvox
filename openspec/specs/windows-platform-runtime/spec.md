@@ -1,7 +1,8 @@
 # windows-platform-runtime Specification
 
 ## Purpose
-TBD - created by archiving change add-windows-platform-layer. Update Purpose after archive.
+Defines the Windows platform adapter contract for readiness, insertion, permissions, and platform-specific runtime behavior.
+
 ## Requirements
 ### Requirement: Windows platform adapter is selected at runtime build
 The system SHALL compile and launch on Windows using a Windows platform adapter instead of macOS-only platform symbols.
@@ -108,4 +109,3 @@ The Windows runtime SHALL expose enough diagnostics to distinguish shortcut regi
 #### Scenario: Key not observable
 - **WHEN** the user attempts to capture a key that does not reach Windows user-mode keyboard events
 - **THEN** the system reports the key as not observable instead of saving a broken binding
-

@@ -1,7 +1,8 @@
 # system-text-insertion Specification
 
 ## Purpose
-TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
+Defines platform text insertion behavior for final recognized text, including clipboard-only and unavailable-target fallbacks.
+
 ## Requirements
 ### Requirement: Active target text insertion
 The system SHALL insert finalized text into the currently active text target through a platform text insertion adapter when the selected output mode requires automatic insertion.
@@ -179,4 +180,3 @@ The system SHALL maintain manual compatibility evidence for representative macOS
 #### Scenario: Known incompatible target
 - **WHEN** a target app ignores or rejects direct Unicode event insertion
 - **THEN** the compatibility record documents the failure mode and Nyvox preserves the final text for recovery rather than claiming successful insertion
-

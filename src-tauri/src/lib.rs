@@ -559,8 +559,8 @@ pub(crate) fn connection_message(code: StableErrorCode) -> String {
 }
 
 /// Payload broadcast to the HUD window as the `session-event` Tauri event.
-/// The future capture pipeline produces these via [`dispatch_session_event`];
-/// today they are also produced by the DEV HUD fixture and the command seams.
+/// The capture runtime produces these via [`dispatch_session_event`]; DEV HUD
+/// fixtures and command seams also use the same payload shape.
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionEventPayload {
     pub sequence: u64,
@@ -2241,7 +2241,7 @@ fn adjust_hud_height(app: AppHandle, height: f64) {
 const NYVOX_WINDOW_LABELS: [&str; 2] = [MAIN_LABEL, HUD_LABEL];
 
 /// Map the currently focused window label to an insertion [`FocusTarget`].
-/// The future capture runtime calls this with the OS-focused window so that
+/// The capture runtime calls this with the OS-focused window so that
 /// `output_mode_for_focus` forces clipboard-only (never auto-insert) whenever
 /// any Nyvox window — settings or HUD — holds focus.
 pub fn focus_target_for_label(focused_label: Option<&str>) -> nyvox_core::insertion::FocusTarget {

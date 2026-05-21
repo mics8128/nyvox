@@ -1,7 +1,8 @@
 # voice-input-settings-shell Specification
 
 ## Purpose
-TBD - created by archiving change rework-ui-floating-hud. Update Purpose after archive.
+Defines the settings shell information architecture, onboarding flow, validation behavior, and recognition setup surfaces.
+
 ## Requirements
 ### Requirement: Settings shell uses a sidebar information architecture
 The system SHALL present the settings window as a sidebar-driven application with one selected section visible in the content area at a time, instead of a single scrolling page that stacks every section. The default (non-developer) sidebar SHALL list only the user-essential sections; the Diagnostics section SHALL appear only when developer mode is enabled.
@@ -229,4 +230,3 @@ The settings shell SHALL expose a Language control that lists the supported loca
 #### Scenario: Language control lists supported locales
 - **WHEN** the user opens the Language control
 - **THEN** it lists exactly the supported locales with their readable names and indicates the active one
-

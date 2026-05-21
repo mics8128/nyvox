@@ -1,7 +1,8 @@
 # voice-recognition-runtime Specification
 
 ## Purpose
-TBD - created by archiving change wire-recognition-streaming. Update Purpose after archive.
+Defines runtime transcription through the configured recognition engine, including realtime commit, fallback, and error reporting behavior.
+
 ## Requirements
 ### Requirement: Captured audio is transcribed via the configured engine
 The system SHALL transcribe a completed capture using the configured OpenAI-compatible engine, built from the persisted settings and stored credential.
@@ -108,4 +109,3 @@ The system SHALL join completed realtime turn segments using the observed pause 
 #### Scenario: Batch transcript unaffected
 - **WHEN** a session uses a batch recognition path or receives a single final transcript from a non-realtime path
 - **THEN** the pause-aware realtime segment join rule is not applied to that transcript
-

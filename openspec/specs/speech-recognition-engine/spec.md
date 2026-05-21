@@ -1,7 +1,8 @@
 # speech-recognition-engine Specification
 
 ## Purpose
-TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
+Defines replaceable speech recognition engine contracts and the OpenAI-compatible backend used by Nyvox.
+
 ## Requirements
 ### Requirement: Replaceable speech recognition engine
 The system SHALL define a speech recognition engine interface that accepts audio segments and returns structured transcript results.
@@ -233,4 +234,3 @@ The system SHALL peak-normalize the uploaded audio file toward a target level wh
 #### Scenario: Loud or silent take is left unchanged
 - **WHEN** a captured segment is already at or above the target level, or is essentially silent
 - **THEN** the upload audio is left unchanged
-

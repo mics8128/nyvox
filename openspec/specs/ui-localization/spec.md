@@ -1,7 +1,8 @@
 # ui-localization Specification
 
 ## Purpose
-TBD - created by archiving change add-ui-localization. Update Purpose after archive.
+Defines locale catalogs, language selection, fallback behavior, and localization coverage for the UI.
+
 ## Requirements
 ### Requirement: Supported locales
 The system SHALL provide a defined set of supported locales with English (`en`) as the fallback locale, and SHALL be structured so additional locales can be added without changing call sites.
@@ -57,4 +58,3 @@ Backend user-facing results (hotkey, permission, registration, and remediation o
 #### Scenario: Unknown code is still legible
 - **WHEN** the UI receives a stable code with no catalog entry
 - **THEN** it shows a generic localized fallback message rather than an empty or raw value
-

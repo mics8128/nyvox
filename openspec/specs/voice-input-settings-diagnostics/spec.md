@@ -1,7 +1,8 @@
 # voice-input-settings-diagnostics Specification
 
 ## Purpose
-TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
+Defines persisted voice input settings, diagnostics state, developer-only diagnostics, and privacy disclosure behavior.
+
 ## Requirements
 ### Requirement: Voice input settings
 The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint (with a custom-endpoint toggle), a primary recognition model selected from the catalog/discovery, a batch-fallback model used when the primary model has no batch path, a recognition path preference, recognition prompt, capture limits, output mode, developer mode, the persisted endpoint profile (supported paths + realtime session shape + batch-fallback availability + measured-against config), onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a backend selector, a separate realtime-model setting, a user-facing partial-transcript toggle, or a language-profile selector; live preview follows the resolved path and language guidance is expressed through the recognition prompt, which SHALL default to a Traditional-Chinese hint.
@@ -248,4 +249,3 @@ The diagnostics surface SHALL distinguish macOS direct insertion from clipboard-
 #### Scenario: No transcript payloads
 - **WHEN** insertion diagnostics are exported or displayed
 - **THEN** they include path, elapsed time, status, and stable error categories, but not transcript text, target application content, or clipboard payloads
-

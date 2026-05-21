@@ -1,7 +1,8 @@
 # configurable-hotkey-bindings Specification
 
 ## Purpose
-TBD - created by archiving change add-low-level-hotkey-capture. Update Purpose after archive.
+Defines how Nyvox stores, migrates, captures, validates, and registers configurable voice activation bindings across platforms.
+
 ## Requirements
 ### Requirement: Configurable activation binding model
 The system SHALL store voice activation hotkeys as normalized bindings that preserve platform-independent intent and platform-specific key identity when needed.
@@ -162,4 +163,3 @@ The system SHALL keep hotkey capture and activation registration in platform-spe
 #### Scenario: Common hotkey flow
 - **WHEN** common settings or onboarding code needs to capture or register a hotkey
 - **THEN** it consumes platform module strategy/results and does not branch directly on macOS versus Windows implementation details
-

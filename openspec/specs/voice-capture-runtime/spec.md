@@ -1,7 +1,8 @@
 # voice-capture-runtime Specification
 
 ## Purpose
-TBD - created by archiving change wire-hotkey-mic-capture. Update Purpose after archive.
+Defines the runtime path from activation binding through microphone capture, session dispatch, and cancellation.
+
 ## Requirements
 ### Requirement: Global hotkey starts and stops capture
 The system SHALL register a configured activation binding through the best available platform hotkey backend and use it to drive the voice capture session according to the configured activation mode.
@@ -89,4 +90,3 @@ The system SHALL handle missing microphone permission or unavailable input devic
 #### Scenario: No input device
 - **WHEN** no usable input device is available when a session starts
 - **THEN** the runtime fails the session with a stable device-unavailable error and does not leave a stuck recording state
-

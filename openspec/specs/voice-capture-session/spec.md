@@ -1,7 +1,8 @@
 # voice-capture-session Specification
 
 ## Purpose
-TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
+Defines the voice capture session lifecycle, state events, audio segmentation, and cancellation behavior.
+
 ## Requirements
 ### Requirement: Voice session lifecycle
 The system SHALL expose a voice capture session that can be started, stopped, cancelled, and observed through explicit state events.
@@ -188,4 +189,3 @@ The system SHALL return the session state machine to idle after every terminal s
 #### Scenario: Hotkey pressed during reset
 - **WHEN** the user presses the activation hotkey while the session is still resetting from a terminal state
 - **THEN** the system rejects the new activation with a transient busy error and emits a diagnostic event without leaving residual state
-

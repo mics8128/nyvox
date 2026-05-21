@@ -1,7 +1,8 @@
 # audio-noise-reduction Specification
 
 ## Purpose
-TBD - created by archiving change add-basic-audio-noise-reduction. Update Purpose after archive.
+Defines the local microphone cleanup stage that prepares captured PCM for recognition while preserving speech.
+
 ## Requirements
 ### Requirement: Captured audio is lightly cleaned before recognition
 The system SHALL apply deterministic, low-CPU local audio cleanup to captured microphone PCM before that audio is sent to the recognition engine. Cleanup SHALL be time-domain and O(n) per frame (no FFT/spectral processing), SHALL adapt to the current background level rather than using only fixed thresholds, and SHALL be biased toward preserving speech (it MUST NOT readily cut off the speaker).
@@ -71,4 +72,3 @@ The realtime path SHALL avoid sending sustained non-speech audio to the recognit
 #### Scenario: Buffered path keeps the whole utterance
 - **WHEN** recognition runs over the buffered/batch path
 - **THEN** the spoken audio is preserved (at most leading/trailing silence is trimmed), so non-speech suppression never drops spoken words on that path
-

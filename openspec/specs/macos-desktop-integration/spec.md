@@ -1,7 +1,8 @@
 # macos-desktop-integration Specification
 
 ## Purpose
-TBD - created by archiving change add-macos-desktop-integration-and-input-hardening. Update Purpose after archive.
+Defines macOS desktop behavior for background operation, menu bar presence, permission readiness, and insertion hardening.
+
 ## Requirements
 ### Requirement: macOS menu bar presence
 The system SHALL expose a macOS menu bar status item while Nyvox is running in the background.
@@ -85,4 +86,3 @@ The system SHALL keep desktop integration, permission routing, insertion recover
 #### Scenario: Unsupported platform
 - **WHEN** Nyvox runs on an unsupported desktop platform
 - **THEN** the unsupported platform module returns stable unsupported states without sharing macOS or Windows partial implementations
-

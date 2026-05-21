@@ -1,7 +1,8 @@
 # streaming-voice-input-performance Specification
 
 ## Purpose
-TBD - created by archiving change optimize-streaming-voice-input. Update Purpose after archive.
+Defines realtime streaming readiness, fallback behavior, preview timing, and pause-aware transcript accumulation for optimized dictation.
+
 ## Requirements
 ### Requirement: Optimized voice input uses verified realtime streaming
 The system SHALL treat the optimized voice input flow as realtime-streaming-required and SHALL use a verified streaming-capable OpenAI-compatible configuration before reporting the optimized flow as ready.
@@ -263,4 +264,3 @@ The system SHALL record privacy-preserving metadata for realtime pause-aware seg
 #### Scenario: Diagnostics omitted
 - **WHEN** no diagnostics sink or field is available for a session
 - **THEN** pause-aware spacing still applies to the transcript output and the absence of pause-spacing diagnostics does not change user-facing behavior
-

@@ -1,7 +1,8 @@
 # voice-text-insertion-runtime Specification
 
 ## Purpose
-TBD - created by archiving change wire-text-insertion. Update Purpose after archive.
+Defines how final recognized text is delivered to the active application or clipboard after recognition completes.
+
 ## Requirements
 ### Requirement: Recognized text is inserted into the active application
 The system SHALL insert the final recognized text into the active application using the platform insertion adapter, according to the configured output mode.
@@ -50,4 +51,3 @@ The system SHALL NOT insert text for a session that was cancelled or superseded.
 #### Scenario: Cancelled before insertion completes
 - **WHEN** the user cancels or starts a new session before the recognized text is inserted
 - **THEN** the runtime discards the result and performs no insertion
-

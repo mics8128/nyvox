@@ -1,7 +1,8 @@
 # recognition-endpoint-profile Specification
 
 ## Purpose
-TBD - created by archiving change redesign-model-endpoint-selection. Update Purpose after archive.
+Defines recognition model catalog and endpoint profile behavior used to select batch, SSE, and realtime recognition paths.
+
 ## Requirements
 ### Requirement: Built-in recognition model catalog
 The system SHALL ship a built-in catalog of known OpenAI transcription models, where each entry records its supported recognition paths (batch, SSE, realtime), the realtime session shape that actually streams (`continuous` or `server-vad`), whether a batch fallback path exists, and curated speed/quality hints. The catalog SHALL be the authoritative source of capability for a known model id without any network probe.
@@ -100,4 +101,3 @@ When the selected model has no batch path, the system SHALL require a separate b
 #### Scenario: Fallback model used on realtime failure
 - **WHEN** a realtime session using a realtime-only model fails recoverably mid-session
 - **THEN** the system recognizes the buffered audio over the batch path using the configured fallback model rather than failing silently
-

@@ -1,7 +1,8 @@
 # voice-input-hud-window Specification
 
 ## Purpose
-TBD - created by archiving change rework-ui-floating-hud. Update Purpose after archive.
+Defines the dedicated floating HUD window, its lifecycle, positioning, focus behavior, and live session event rendering.
+
 ## Requirements
 ### Requirement: HUD lives in a dedicated floating window
 The system SHALL render the voice input HUD inside its own Tauri window, separate from the settings/main window, so that the HUD can appear above the user's active application regardless of whether the settings window is open, closed, minimized, or focused.
@@ -107,4 +108,3 @@ The system SHALL emit a short audio cue when a dictation session starts listenin
 #### Scenario: Cue does not repeat during capture
 - **WHEN** continuous audio-level or partial-transcript events are dispatched while recording
 - **THEN** no additional start/stop cue is played for those events
-

@@ -1,7 +1,8 @@
 # text-post-processing Specification
 
 ## Purpose
-TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
+Defines final transcript cleanup and Traditional Chinese output shaping before insertion.
+
 ## Requirements
 ### Requirement: Final transcript normalization
 The system SHALL normalize recognized text into user-insertable final text before system insertion.
@@ -57,4 +58,3 @@ The system SHALL apply post-processing to streaming partial transcripts so that 
 #### Scenario: Final transcript replaces partials
 - **WHEN** the streaming completed event delivers the final transcript
 - **THEN** the post processor reapplies the full normalization and emits the final text for insertion, replacing any partial display in a single update
-

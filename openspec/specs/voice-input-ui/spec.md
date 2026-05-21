@@ -1,7 +1,8 @@
 # voice-input-ui Specification
 
 ## Purpose
-TBD - created by archiving change build-efficient-voice-input. Update Purpose after archive.
+Defines the user-facing voice input HUD states, compact live feedback, and basic settings UI expectations.
+
 ## Requirements
 ### Requirement: Voice input HUD lifecycle
 The system SHALL provide a lightweight HUD/pill as the primary user interface during active voice input sessions, with the live transcript as its primary content. The HUD pill SHALL present, at most, a single compact state indicator, the live transcript text, and a cancel affordance during active capture; it SHALL NOT display the endpoint host, elapsed recording time, or other diagnostic metadata.
@@ -167,4 +168,3 @@ The HUD SHALL present a recoverable recognition transport failure as a continuat
 #### Scenario: Total failure after fallback
 - **WHEN** the batch fallback also fails, or the original failure was non-recoverable
 - **THEN** the HUD shows the failure recovery card, preserving the last partial transcript when available
-
