@@ -1044,6 +1044,8 @@ fn run_worker(
     ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
 ) {
     let mut worker = Worker::new(app, control_tx, frame_tx, ingress_diagnostics);
+    // Pre-resolve device readiness so the first press skips enumeration.
+    worker.prime_device_cache();
     loop {
         match rx.recv_timeout(Duration::from_millis(5)) {
             Ok(cmd) => worker.on_command(cmd),
@@ -1072,6 +1074,10 @@ struct Worker {
     cleaner: CaptureAudioCleaner,
     vad: EnergyVoiceActivityDetector,
     stream: Option<cpal::Stream>,
+    /// Pre-resolved input device + negotiated stream config, primed at startup so
+    /// press-time capture skips device enumeration/negotiation. Refreshed only
+    /// when the default input device changes. The mic is never held open here.
+    device_cache: Option<CachedInputDevice>,
     mode: ActivationMode,
     recording: bool,
     tail_finalizing: bool,
@@ -1112,6 +1118,7 @@ impl Worker {
             cleaner: CaptureAudioCleaner::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ),
             vad: EnergyVoiceActivityDetector::default(),
             stream: None,
+            device_cache: None,
             mode: ActivationMode::PushToTalk,
             recording: false,
             tail_finalizing: false,
@@ -1253,6 +1260,40 @@ impl Worker {
         }
     }
 
+    /// Best-effort device pre-resolution at startup so the first press does not
+    /// pay enumeration/negotiation. A missing device here is fine — it is resolved
+    /// on demand at press time. The mic is not opened.
+    fn prime_device_cache(&mut self) {
+        if self.device_cache.is_none() {
+            self.device_cache = resolve_input_device().ok();
+        }
+    }
+
+    /// Build and play the input stream, reusing the cached device + config when the
+    /// default input device is unchanged. The cache is cheaply validated against
+    /// the current default (name compare) and only re-resolved when it differs or
+    /// is gone — there is no cpal device-change event to rely on. The mic is opened
+    /// only here (press time), never held while idle.
+    fn ensure_input_stream(&mut self) -> Result<cpal::Stream, StableErrorCode> {
+        let current = current_default_input_id();
+        let cache_valid = matches!(
+            (&self.device_cache, &current),
+            (Some(cache), Some(id)) if &cache.device_id == id
+        );
+        if !cache_valid {
+            self.device_cache = Some(resolve_input_device()?);
+        }
+        let cache = self
+            .device_cache
+            .as_ref()
+            .ok_or(StableErrorCode::DeviceUnavailable)?;
+        open_input_stream_cached(
+            cache,
+            self.frame_tx.clone(),
+            Arc::clone(&self.ingress_diagnostics),
+        )
+    }
+
     fn begin_recording(&mut self) {
         // A new session invalidates any recognition still running from a prior one.
         self.recognition_gen.fetch_add(1, Ordering::SeqCst);
@@ -1262,14 +1303,13 @@ impl Worker {
         // run *while* the device warms up instead of delaying it. Frames captured
         // during warmup queue on `frame_tx` and are drained (into the buffer made
         // ready before this returns) by the worker loop after this call.
-        let stream =
-            match open_input_stream(self.frame_tx.clone(), Arc::clone(&self.ingress_diagnostics)) {
-                Ok(stream) => stream,
-                Err(code) => {
-                    self.dispatch_failure(code);
-                    return;
-                }
-            };
+        let stream = match self.ensure_input_stream() {
+            Ok(stream) => stream,
+            Err(code) => {
+                self.dispatch_failure(code);
+                return;
+            }
+        };
 
         let settings = load_settings(&self.app);
         self.mode = settings.activation_mode;
@@ -1468,10 +1508,24 @@ impl Worker {
 }
 
 /// Open the default input device and start a stream that forwards i16 frames.
-fn open_input_stream(
-    tx: SyncSender<CaptureFrame>,
-    ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
-) -> Result<cpal::Stream, StableErrorCode> {
+/// Pre-resolved input-device readiness: the device handle, its negotiated stream
+/// config + sample format, the canonical capture format, and the device name used
+/// to cheaply detect a default-device change. Caching this lets press-time capture
+/// skip enumeration + config negotiation. Holding the device handle does NOT open
+/// the mic — only `build_input_stream` + `play` (at press time) do.
+struct CachedInputDevice {
+    device: cpal::Device,
+    config: cpal::StreamConfig,
+    sample_format: SampleFormat,
+    format: CapturedAudioFormat,
+    /// Stable device id (persists across reconnects) used to cheaply detect a
+    /// default-input-device change at press time.
+    device_id: String,
+}
+
+/// Enumerate the default input device and negotiate its stream config. This is the
+/// work the cache exists to avoid repeating per press.
+fn resolve_input_device() -> Result<CachedInputDevice, StableErrorCode> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -1486,13 +1540,42 @@ fn open_input_stream(
         channels: supported.channels(),
     };
     let config: cpal::StreamConfig = supported.into();
+    let device_id = device.id().map(|id| id.to_string()).unwrap_or_default();
 
-    let stream = match sample_format {
-        SampleFormat::I16 => build_stream::<i16>(&device, &config, format, tx, ingress_diagnostics),
-        SampleFormat::I32 => build_stream::<i32>(&device, &config, format, tx, ingress_diagnostics),
-        SampleFormat::I8 => build_stream::<i8>(&device, &config, format, tx, ingress_diagnostics),
-        SampleFormat::U16 => build_stream::<u16>(&device, &config, format, tx, ingress_diagnostics),
-        SampleFormat::F32 => build_stream::<f32>(&device, &config, format, tx, ingress_diagnostics),
+    Ok(CachedInputDevice {
+        device,
+        config,
+        sample_format,
+        format,
+        device_id,
+    })
+}
+
+/// The current default input device's stable id, used to cheaply validate the
+/// cache. `None` when there is no input device.
+fn current_default_input_id() -> Option<String> {
+    cpal::default_host()
+        .default_input_device()
+        .and_then(|device| device.id().ok())
+        .map(|id| id.to_string())
+}
+
+/// Build + play the capture stream from a cached device/config.
+fn open_input_stream_cached(
+    cache: &CachedInputDevice,
+    tx: SyncSender<CaptureFrame>,
+    ingress_diagnostics: Arc<CaptureIngressDiagnostics>,
+) -> Result<cpal::Stream, StableErrorCode> {
+    let device = &cache.device;
+    let config = &cache.config;
+    let format = cache.format;
+
+    let stream = match cache.sample_format {
+        SampleFormat::I16 => build_stream::<i16>(device, config, format, tx, ingress_diagnostics),
+        SampleFormat::I32 => build_stream::<i32>(device, config, format, tx, ingress_diagnostics),
+        SampleFormat::I8 => build_stream::<i8>(device, config, format, tx, ingress_diagnostics),
+        SampleFormat::U16 => build_stream::<u16>(device, config, format, tx, ingress_diagnostics),
+        SampleFormat::F32 => build_stream::<f32>(device, config, format, tx, ingress_diagnostics),
         _ => return Err(StableErrorCode::UnsupportedAudioFormat),
     }
     // A build failure on first capture is most often a denied microphone TCC grant.

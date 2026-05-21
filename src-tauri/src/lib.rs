@@ -62,7 +62,17 @@ tauri_nspanel::tauri_panel! {
 
 const KEYRING_SERVICE: &str = "dev.nyvox.app";
 const KEYRING_USER: &str = "openai-api-key";
-const REALTIME_WARM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long a warm realtime session is held before the maintainer refreshes it.
+/// Kept under the provider's ~60-minute realtime session-duration limit so a warm
+/// session is replaced before the server would drop it. The session is idle while
+/// held (no audio appended), so this hold is cost-free.
+const REALTIME_WARM_SESSION_TTL: Duration = Duration::from_secs(50 * 60);
+/// Maintainer poll cadence. While a fresh session is held this is a cheap state
+/// peek (no settings/credential I/O); once the session is consumed or expires the
+/// next poll re-opens, so the next utterance is warm again within this window.
+const REALTIME_WARM_POLL: Duration = Duration::from_secs(2);
+/// Back-off after a failed warm open (e.g. transient network) before retrying.
+const REALTIME_WARM_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
 // UI DTOs (mirror ui/src/lib/types.ts)
@@ -655,12 +665,16 @@ impl HotkeyStatus {
 
 struct RealtimeWarmState {
     inner: Arc<Mutex<Option<WarmedRealtimeSession>>>,
+    /// True while the background warm maintainer thread is alive; ensures at most
+    /// one maintainer runs no matter how many proactive triggers fire.
+    maintainer_running: Arc<AtomicBool>,
 }
 
 impl Default for RealtimeWarmState {
     fn default() -> Self {
         Self {
             inner: Arc::new(Mutex::new(None)),
+            maintainer_running: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -703,21 +717,14 @@ impl RealtimeWarmState {
         }
     }
 
-    fn clear_if_expired(&self, signature: &str, expires_at: Instant) {
-        if Instant::now() < expires_at {
-            return;
-        }
-        if let Ok(mut inner) = self.inner.lock() {
-            let expired_match = inner
-                .as_ref()
-                .map(|warmed| warmed.signature == signature && warmed.expires_at <= expires_at)
-                .unwrap_or(false);
-            if expired_match {
-                if let Some(mut warmed) = inner.take() {
-                    let _ = warmed.session.close();
-                }
-            }
-        }
+    /// Cheap peek (no I/O) used by the maintainer's poll: true while a warm session
+    /// is held and not past its refresh TTL.
+    fn has_unexpired(&self) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.as_ref().map(|warmed| warmed.expires_at > Instant::now()))
+            .unwrap_or(false)
     }
 }
 
@@ -731,8 +738,16 @@ fn realtime_warm_signature(settings: &VoiceInputSettings, credential: &ApiKeyCre
     )
 }
 
+/// Realtime is the path the next utterance would actually use: a fresh profile
+/// proves realtime AND the user's preference selects it (mirrors the path choice
+/// in `capture::Worker::begin_recording`). Warming only makes sense in this case.
+fn realtime_is_active_path(settings: &VoiceInputSettings) -> bool {
+    let profile = settings.fresh_profile();
+    profile.is_known() && profile.prefers_realtime(settings.path_preference)
+}
+
 fn realtime_warming_enabled(settings: &VoiceInputSettings) -> bool {
-    settings.remote_disclosure_acknowledged
+    settings.remote_disclosure_acknowledged && realtime_is_active_path(settings)
 }
 
 pub(crate) fn take_warmed_realtime_session(
@@ -745,8 +760,13 @@ pub(crate) fn take_warmed_realtime_session(
         return None;
     }
     let signature = realtime_warm_signature(settings, credential);
-    app.try_state::<RealtimeWarmState>()
-        .and_then(|state| state.take_matching(&signature))
+    let taken = app
+        .try_state::<RealtimeWarmState>()
+        .and_then(|state| state.take_matching(&signature));
+    // The warm session is now consumed; ensure the maintainer is alive to re-warm
+    // for the next utterance (no-op if it is already running).
+    ensure_realtime_warm(app);
+    taken
 }
 
 fn clear_realtime_warm(app: &AppHandle) {
@@ -1113,6 +1133,8 @@ fn mark_onboarding_complete(app: AppHandle) -> Result<UiSettings, String> {
     settings.onboarding_dismissed = false;
     settings.remote_disclosure_acknowledged = true;
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    // Disclosure just acknowledged: warming may now be permitted.
+    ensure_realtime_warm(&app);
     Ok(to_ui_settings(settings))
 }
 
@@ -1228,6 +1250,9 @@ fn save_recognition_settings(
         settings.profile = EndpointProfile::unknown();
     }
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    // Re-evaluate warming: an endpoint/model change invalidates the profile (warming
+    // turns off until re-verified); an unchanged config keeps it warm.
+    ensure_realtime_warm(&app);
     Ok(to_ui_settings(settings))
 }
 
@@ -1243,6 +1268,10 @@ fn save_path_preference(app: AppHandle, preference: String) -> Result<UiSettings
         _ => return Err("unknown-path-preference".to_owned()),
     };
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    // The active path may have changed: drop any held warm session and re-evaluate
+    // (start warming when realtime is now active, stop it when it is not).
+    clear_realtime_warm(&app);
+    ensure_realtime_warm(&app);
     Ok(to_ui_settings(settings))
 }
 
@@ -1633,6 +1662,9 @@ fn persist_profile(
         measured_model: model,
     };
     let _ = store.save(&settings);
+    // A freshly-measured profile may make realtime the active path; (re)evaluate
+    // warming so the next utterance can be warm.
+    ensure_realtime_warm(app);
 }
 
 /// Invalidate the persisted profile (e.g. on credential change) so the next
@@ -1662,7 +1694,6 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
         return realtime_test_failure(&settings, endpoint_host, StableErrorCode::CredentialMissing);
     };
 
-    let credential_for_warm = credential.clone();
     let settings_for_probe = settings.clone();
     let endpoint_host_for_probe = endpoint_host.clone();
     let probe = tauri::async_runtime::spawn_blocking(move || {
@@ -1756,7 +1787,7 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
 
     match probe {
         Ok(Ok(result)) => {
-            start_realtime_warm(app, settings, credential_for_warm);
+            ensure_realtime_warm(&app);
             result
         }
         Ok(Err(code)) => realtime_test_failure(&settings, endpoint_host, code),
@@ -1764,56 +1795,105 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
     }
 }
 
-fn start_realtime_warm(app: AppHandle, settings: VoiceInputSettings, credential: ApiKeyCredential) {
-    if !realtime_warming_enabled(&settings) {
-        clear_realtime_warm(&app);
+/// Ensure a background maintainer is keeping the realtime path warm. Proactive
+/// trigger called at app start, after warm-signature / active-path-affecting
+/// settings or credential changes, after a realtime verification, and after a warm
+/// session is consumed. Idempotent: at most one maintainer runs. When warming is
+/// not enabled it clears any held warm session instead.
+fn ensure_realtime_warm(app: &AppHandle) {
+    // Cheap settings (file) check only — the credential (Keychain) is read by the
+    // maintainer when it actually opens, not on this hot path.
+    if !realtime_warming_enabled(&load_settings(app)) {
+        clear_realtime_warm(app);
         return;
     }
-    let Some(inner) = app
-        .try_state::<RealtimeWarmState>()
-        .map(|state| Arc::clone(&state.inner))
-    else {
+    let Some(state) = app.try_state::<RealtimeWarmState>() else {
         return;
     };
-    let state = RealtimeWarmState { inner };
-    let signature = realtime_warm_signature(&settings, &credential);
-    std::thread::spawn(move || {
-        let config = build_engine_config(&settings, &credential);
-        let recognition_options = RecognitionOptions {
-            language_preference: settings.language,
-            model: None,
-            prompt: None,
-            partial_transcripts: true,
+    if state.maintainer_running.swap(true, Ordering::SeqCst) {
+        return; // a maintainer is already running
+    }
+    let app = app.clone();
+    std::thread::spawn(move || realtime_warm_maintainer(&app));
+}
+
+/// Open a warm realtime session: handshake + `session.update` only. It appends and
+/// commits **no** audio and creates no response, so an idle warm session is
+/// cost-free (transcription billing is by audio duration; connections are free).
+fn open_warm_realtime_session(
+    settings: &VoiceInputSettings,
+    credential: &ApiKeyCredential,
+) -> Option<Box<dyn RealtimeTranscriptionSession + Send>> {
+    let config = build_engine_config(settings, credential);
+    let recognition_options = RecognitionOptions {
+        language_preference: settings.language,
+        model: None,
+        prompt: None,
+        partial_transcripts: true,
+    };
+    let realtime_model = config.realtime_model(&recognition_options).ok()?;
+    let engine = OpenAiCompatibleEngine::new(config).ok()?;
+    let realtime_shape = settings.fresh_profile().realtime_shape;
+    let options = RealtimeRecognitionOptions::from_recognition_options(
+        &recognition_options,
+        settings.fallback_model.clone(),
+        realtime_model,
+    )
+    .with_realtime_shape(realtime_shape);
+    engine.open_realtime_session(&options).ok()
+}
+
+/// Background maintainer that keeps one warm realtime session available while
+/// realtime is the active path and the prerequisites hold. While a fresh session
+/// is held it only peeks state (no settings/credential I/O); once the session is
+/// consumed or reaches its refresh TTL it re-opens (refresh before the provider
+/// session limit). It stops — closing any held session — when warming is no longer
+/// enabled (disclosure revoked, realtime no longer the active path) or the
+/// credential is gone. Signature changes (endpoint/model/language/credential) clear
+/// the held session via their settings handlers, prompting a re-open here.
+fn realtime_warm_maintainer(app: &AppHandle) {
+    let running = match app.try_state::<RealtimeWarmState>() {
+        Some(state) => Arc::clone(&state.maintainer_running),
+        None => return,
+    };
+    loop {
+        let holds_fresh = app
+            .try_state::<RealtimeWarmState>()
+            .map(|state| state.has_unexpired())
+            .unwrap_or(false);
+        if holds_fresh {
+            std::thread::sleep(REALTIME_WARM_POLL);
+            continue;
+        }
+
+        // Need to (re)open or stop — read settings + credential only now.
+        let settings = load_settings(app);
+        if !realtime_warming_enabled(&settings) {
+            clear_realtime_warm(app);
+            break;
+        }
+        let Some(credential) = current_credential(app) else {
+            clear_realtime_warm(app);
+            break;
         };
-        let realtime_model = match config.realtime_model(&recognition_options) {
-            Ok(model) => model,
-            Err(_) => return,
-        };
-        let engine = match OpenAiCompatibleEngine::new(config) {
-            Ok(engine) => engine,
-            Err(_) => return,
-        };
-        let realtime_shape = settings.fresh_profile().realtime_shape;
-        let options = RealtimeRecognitionOptions::from_recognition_options(
-            &recognition_options,
-            settings.fallback_model.clone(),
-            realtime_model,
-        )
-        .with_realtime_shape(realtime_shape);
-        let session = match engine.open_realtime_session(&options) {
-            Ok(session) => session,
-            Err(_) => return,
-        };
-        let signature_for_expiry = signature.clone();
-        let expires_at = Instant::now() + REALTIME_WARM_IDLE_TIMEOUT;
-        state.store(WarmedRealtimeSession {
-            signature,
-            expires_at,
-            session,
-        });
-        std::thread::sleep(REALTIME_WARM_IDLE_TIMEOUT);
-        state.clear_if_expired(&signature_for_expiry, expires_at);
-    });
+        let signature = realtime_warm_signature(&settings, &credential);
+        match open_warm_realtime_session(&settings, &credential) {
+            Some(session) => {
+                if let Some(state) = app.try_state::<RealtimeWarmState>() {
+                    state.store(WarmedRealtimeSession {
+                        signature,
+                        expires_at: Instant::now() + REALTIME_WARM_SESSION_TTL,
+                        session,
+                    });
+                }
+            }
+            None => {
+                clear_realtime_warm(app);
+                std::thread::sleep(REALTIME_WARM_RETRY_BACKOFF);
+            }
+        }
+    }
+    running.store(false, Ordering::SeqCst);
 }
 
 fn realtime_test_failure(
@@ -2421,6 +2501,9 @@ pub fn run() {
                 platform::enter_background_presence(&handle);
             }
             register_hotkey(&handle);
+            // Warm the realtime path proactively at startup when it is the active
+            // path and prerequisites hold, so the first utterance is usually warm.
+            ensure_realtime_warm(&handle);
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -2796,62 +2879,65 @@ mod tests {
     }
 
     #[test]
-    fn realtime_warm_state_proactively_closes_idle_expired_session() {
+    fn realtime_warm_state_reports_expired_session_as_not_fresh() {
         let state = RealtimeWarmState::default();
         let closes = Arc::new(AtomicU64::new(0));
-        let expires_at = Instant::now() - Duration::from_millis(1);
         state.store(WarmedRealtimeSession {
             signature: "signature".to_owned(),
-            expires_at,
+            expires_at: Instant::now() - Duration::from_millis(1),
             session: Box::new(CloseCountingRealtimeSession {
                 closes: Arc::clone(&closes),
             }),
         });
 
-        state.clear_if_expired("signature", expires_at);
-
-        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        // The maintainer's cheap poll treats an expired session as not fresh, so it
+        // re-opens; taking the expired session closes the dead connection.
+        assert!(!state.has_unexpired());
         assert!(state.take_matching("signature").is_none());
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 
     #[test]
-    fn realtime_warm_state_does_not_clear_newer_warm_on_stale_idle_timer() {
+    fn realtime_warm_state_reports_fresh_session_as_unexpired() {
         let state = RealtimeWarmState::default();
-        let stale_closes = Arc::new(AtomicU64::new(0));
-        let fresh_closes = Arc::new(AtomicU64::new(0));
-        let stale_expires_at = Instant::now() - Duration::from_millis(1);
-        let fresh_expires_at = Instant::now() + Duration::from_secs(1);
+        let session =
+            nyvox_core::mocks::MockRealtimeTranscriptionSession::new("ok".to_owned(), Vec::new());
         state.store(WarmedRealtimeSession {
             signature: "signature".to_owned(),
-            expires_at: stale_expires_at,
-            session: Box::new(CloseCountingRealtimeSession {
-                closes: Arc::clone(&stale_closes),
-            }),
-        });
-        state.store(WarmedRealtimeSession {
-            signature: "signature".to_owned(),
-            expires_at: fresh_expires_at,
-            session: Box::new(CloseCountingRealtimeSession {
-                closes: Arc::clone(&fresh_closes),
-            }),
+            expires_at: Instant::now() + Duration::from_secs(1),
+            session: Box::new(session),
         });
 
-        state.clear_if_expired("signature", stale_expires_at);
-
-        assert_eq!(stale_closes.load(Ordering::SeqCst), 1);
-        assert_eq!(fresh_closes.load(Ordering::SeqCst), 0);
-        assert!(state.take_matching("signature").is_some());
+        assert!(state.has_unexpired());
     }
 
     #[test]
     fn realtime_warming_respects_privacy_acknowledgement() {
-        let mut settings = VoiceInputSettings {
-            remote_disclosure_acknowledged: false,
-            ..VoiceInputSettings::default()
+        // A fresh, realtime-capable profile so realtime is the active path; this
+        // isolates the disclosure acknowledgement and the active-path requirement.
+        let mut settings = VoiceInputSettings::default();
+        settings.profile = EndpointProfile {
+            resolved: true,
+            batch_supported: false,
+            sse_supported: false,
+            realtime_supported: true,
+            realtime_shape: RealtimeShape::ServerVad,
+            has_batch_fallback: false,
+            opus_upload_supported: false,
+            measured_endpoint: settings.endpoint_base_url.clone(),
+            measured_model: settings.model.clone(),
         };
+
+        // Disclosure off → never warm, even on an active realtime path.
+        settings.remote_disclosure_acknowledged = false;
         assert!(!realtime_warming_enabled(&settings));
 
+        // Disclosure on + realtime is the active path → warm.
         settings.remote_disclosure_acknowledged = true;
         assert!(realtime_warming_enabled(&settings));
+
+        // Disclosure on but realtime is no longer the active path → not warm.
+        settings.profile.realtime_supported = false;
+        assert!(!realtime_warming_enabled(&settings));
     }
 }

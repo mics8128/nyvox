@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -569,12 +569,30 @@ pub struct OpenAiCompatibleEngine {
     diagnostics: Arc<Mutex<RecognitionDiagnosticsSnapshot>>,
 }
 
+/// Process-wide HTTP client shared by every engine instance.
+///
+/// `reqwest::blocking::Client` is `Arc`-backed, so cloning it shares the same
+/// connection pool, DNS cache, and TLS sessions. Reusing one client across
+/// recognitions keeps those warm between utterances instead of paying a fresh
+/// DNS + TLS handshake per session. There is deliberately **no** client-level
+/// timeout: every request sets its own `RequestBuilder::timeout(config.timeout)`,
+/// so a single shared client serves all endpoint/timeout configurations.
+fn shared_http_client() -> Result<Client, StableErrorCode> {
+    static SHARED: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = SHARED.get() {
+        return Ok(client.clone());
+    }
+    let built = Client::builder()
+        .build()
+        .map_err(|_| StableErrorCode::ConfigurationMissing)?;
+    // If another thread initialized first, that instance wins and `built` is
+    // dropped; either way every caller shares one pooled client.
+    Ok(SHARED.get_or_init(|| built).clone())
+}
+
 impl OpenAiCompatibleEngine {
     pub fn new(config: OpenAiCompatibleConfig) -> Result<Self, StableErrorCode> {
-        let client = Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .map_err(|_| StableErrorCode::ConfigurationMissing)?;
+        let client = shared_http_client()?;
 
         Ok(Self {
             config,
