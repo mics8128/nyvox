@@ -1,28 +1,29 @@
 ## Why
 
-Capturing an activation hotkey today gives no feedback while keys are held: the candidate only appears after capture ends, the settings card spreads the flow across four buttons, and reserved/unsupported reasons surface only after the user presses save. On macOS, `CapsLock`-prefix bindings also fail late — only when low-level registration is attempted without Input Monitoring permission. The result is a capture flow that feels unresponsive and surprises users with errors after the fact, unlike comparable dictation apps where the field updates live and validates as you type the chord.
+Capturing an activation hotkey gave no feedback while keys were held: the candidate only appeared after capture ended, the settings card spread the flow across four buttons, and reserved/unsupported reasons surfaced only after pressing save. The validation rules also let through chords that fire during normal use (single ordinary keys, `Shift`+letter), and the macOS low-level path only supported `CapsLock`+key — which macOS exposes as a toggle with no observable hold, so it leaked the letter and could not behave as a real chord. Meanwhile users who want a single right-side modifier (right Command / right Option) as a push-to-talk key had no working option on macOS.
 
 ## What Changes
 
-- Show the in-progress chord live while capture is active, on both the WebView capture path (macOS) and the native capture path (Windows), instead of revealing the candidate only after capture completes.
-- Replace the multi-button capture card with a record-in-place binding field (click the field to start capturing) and a reduced, clearer control set.
-- Surface the list of valid hotkey rules up front, and validate the captured candidate immediately when capture completes — showing the reserved/unsupported reason before save rather than after.
-- Pre-check macOS Input Monitoring permission for low-level (`CapsLock`-prefix) candidates before attempting registration, with clear remediation when the permission is missing.
-- **BREAKING (internal command surface)**: remove the unused blocking `capture_hotkey_binding` Tauri command and its `captureHotkeyBinding` API wrapper, now fully superseded by `start_hotkey_capture` plus the `hotkey-capture-result` event.
+- Show the in-progress chord live while capture is active (WebView and native paths), instead of revealing the candidate only after capture completes.
+- Replace the multi-button capture card with a record-in-place binding field (click to record) and a reduced, contextual control set, with the valid-binding rules shown up front.
+- Validate the captured candidate at capture time and show the reserved/unsupported reason before save.
+- Harden validation: reject single ordinary keys (e.g. `Space`, `F5`), `Shift`+single-character (ordinary typing), and `Esc` in any combination.
+- Replace macOS `CapsLock` low-level support with bare right-side modifier activation (right Command, right Option, right Control) via CGEventTap — real modifiers with reliable press/release — offered through macOS quick-pick presets since the WebView cannot record a side-specific bare modifier. `Super`/Command is no longer treated as a Windows key on macOS.
+- Unify user-facing terminology (快捷鍵 / 錄製 / 組合鍵 / 修飾鍵 and the Cmd/Ctrl/Option naming) across settings, onboarding, and error messages.
+- **BREAKING (internal command surface)**: remove the unused blocking `capture_hotkey_binding` Tauri command and its `captureHotkeyBinding` API wrapper, superseded by `start_hotkey_capture` plus the `hotkey-capture-result` event.
 
 ## Capabilities
 
 ### New Capabilities
-<!-- None: this change refines existing capture/validation and settings behavior. -->
+<!-- None: this change refines existing capture/validation, platform low-level support, and settings behavior. -->
 
 ### Modified Capabilities
-- `configurable-hotkey-bindings`: capture must emit live in-progress feedback and validate the captured candidate at capture time (not only at save).
-- `voice-input-settings-shell`: hotkey setup becomes a record-in-place field with a reduced control set and visible capture rules, in both settings and onboarding.
-- `voice-input-settings-diagnostics`: low-level (`CapsLock`-prefix) bindings must report an Input Monitoring permission pre-check result before registration is attempted.
+- `configurable-hotkey-bindings`: live in-progress feedback, capture-time validation, hardened unsafe-shortcut rules, and platform-scoped low-level activation (macOS bare right-side modifiers; Windows low-level set; no macOS CapsLock).
+- `voice-input-settings-shell`: record-in-place hotkey field with reduced controls, visible rules, and macOS bare-modifier quick picks, in both settings and onboarding.
 
 ## Impact
 
-- Tauri shell (`src-tauri/src/hotkey.rs`, `src-tauri/src/lib.rs`): live capture progress events, capture-time validation command, low-level permission pre-check, removal of the dead `capture_hotkey_binding` command.
-- macOS/Windows platform capture (`src-tauri/src/hotkey.rs` platform modules): emit in-progress key updates during capture.
-- UI (`ui/src/settings/sections/InputSection.tsx`, `ui/src/settings/OnboardingWizard.tsx`, `ui/src/lib/api.ts`, `ui/src/lib/types.ts`, `ui/src/settings/settings.css`): record-in-place field, live preview, inline validation/rules, remove `captureHotkeyBinding`.
-- No change to the stored binding format or to backend selection logic (standard-shortcut / low-level hook / CGEventTap).
+- Tauri shell (`src-tauri/src/hotkey.rs`, `src-tauri/src/lib.rs`): live capture progress events, capture-time validation command, hardened validation rules, macOS CGEventTap rewired for bare right-side modifiers (CapsLock removed), removal of the dead `capture_hotkey_binding` command, unified message wording.
+- macOS/Windows platform capture (`src-tauri/src/hotkey.rs` platform modules): native progress on Windows; macOS event tap for bare right-side modifiers.
+- UI (`ui/src/settings/sections/InputSection.tsx`, `ui/src/settings/OnboardingWizard.tsx`, `ui/src/lib/api.ts`, `ui/src/lib/types.ts`, `ui/src/settings/settings.css`): record-in-place field, live preview, inline validation/rules, macOS quick-pick presets, unified wording.
+- No change to the stored binding format or to standard-shortcut backend selection.

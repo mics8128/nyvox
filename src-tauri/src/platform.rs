@@ -141,13 +141,6 @@ mod imp {
         super::display_hotkey_label_with_style(binding, hotkey_label_style())
     }
 
-    /// macOS low-level activation (CapsLock-prefix CGEvent tap) needs Input
-    /// Monitoring; report whether it is granted so the save flow can pre-check
-    /// before attempting registration. `Some(true/false)` since it is applicable.
-    pub fn low_level_hotkey_permission_ready() -> Option<bool> {
-        Some(check_readiness().input_monitoring_permission.is_ok())
-    }
-
     pub fn clipboard_diagnostics() -> ClipboardDiagnostics {
         let d = PlatformInsertionAdapter.clipboard_diagnostics();
         ClipboardDiagnostics {
@@ -281,12 +274,6 @@ mod imp {
 
     pub fn display_hotkey_label(binding: &str) -> String {
         super::display_hotkey_label_with_style(binding, hotkey_label_style())
-    }
-
-    /// Windows low-level activation uses a global keyboard hook with no separate
-    /// permission gate, so there is no pre-check to report.
-    pub fn low_level_hotkey_permission_ready() -> Option<bool> {
-        None
     }
 
     pub fn clipboard_diagnostics() -> ClipboardDiagnostics {
@@ -426,10 +413,6 @@ mod imp {
         super::display_hotkey_label_with_style(binding, hotkey_label_style())
     }
 
-    pub fn low_level_hotkey_permission_ready() -> Option<bool> {
-        None
-    }
-
     pub fn clipboard_diagnostics() -> ClipboardDiagnostics {
         ClipboardDiagnostics::default()
     }
@@ -461,8 +444,7 @@ pub use imp::{
     credential_store_label, desktop_integration_available, diagnostics_labels,
     display_hotkey_label, enter_background_presence, enter_foreground_presence, hotkey_label_style,
     insertion_path_diagnostics_available, last_insertion_error_code, last_insertion_path,
-    last_insertion_status, launch_at_login_enabled, low_level_hotkey_permission_ready,
-    native_insertion_diagnostics_available,
+    last_insertion_status, launch_at_login_enabled, native_insertion_diagnostics_available,
     platform_label, play_feedback, privacy_pane_url, request_permission, retry_insertion,
     set_launch_at_login, windows_native_insertion_diagnostics, ClipboardDiagnostics,
     PlatformInsertionAdapter, WindowsNativeInsertionDiagnostics,

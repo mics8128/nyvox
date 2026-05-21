@@ -10,10 +10,10 @@ use crate::HotkeyStatus;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyBackendKind {
     StandardShortcut,
-    // Constructed only on macOS today; Windows owns a separate low-level hook.
+    // Constructed only on macOS today (bare right-side modifier via CGEventTap).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     MacosEventTap,
-    // Constructed only on Windows today; macOS low-level support is a follow-up.
+    // Constructed only on Windows today (low-level keyboard hook).
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     WindowsLowLevel,
     Fallback,
@@ -139,7 +139,8 @@ fn reserved_binding_reason(binding: &HotkeyBinding) -> Option<&'static str> {
         .iter()
         .map(|key| key.token.as_str())
         .collect::<Vec<_>>();
-    if tokens == ["Escape"] {
+    // Escape drives capture cancellation, so it cannot appear in any binding.
+    if contains_token(&tokens, "Escape") {
         return Some("reserved-hotkey-escape");
     }
     if tokens.len() == 1 && tokens[0] == "CapsLock" {
@@ -154,7 +155,24 @@ fn reserved_binding_reason(binding: &HotkeyBinding) -> Option<&'static str> {
     if tokens.len() == 1 && matches!(tokens[0], "LControl" | "LSuper") {
         return Some("reserved-hotkey-left-system-modifier");
     }
-    if contains_any(&tokens, &["Super", "LSuper", "RSuper"]) {
+    // A single ordinary key (Space, Tab, Enter, F1-F12, arrows, ...) on the
+    // standard backend fires while typing or navigating; require a modifier.
+    // Allowlisted bare activation keys (RControl, RAlt, F13-F24, AppsKey, media)
+    // resolve to the low-level backend and are vetted by supported_binding.
+    if tokens.len() == 1 && binding.backend_preference != HotkeyBackendPreference::LowLevel {
+        return Some("reserved-hotkey-single-key");
+    }
+    // Shift with only single characters is just capitalized typing (e.g. Shift+N).
+    if is_shift_only_chord(&tokens) {
+        return Some("reserved-hotkey-shift-character");
+    }
+    // The Super key is the Windows key on Windows (reserved for the shell) but the
+    // Command key on macOS, where bare right Command is a valid activation key.
+    #[cfg(target_os = "macos")]
+    let reserved_super: &[&str] = &["Super", "LSuper"];
+    #[cfg(not(target_os = "macos"))]
+    let reserved_super: &[&str] = &["Super", "LSuper", "RSuper"];
+    if contains_any(&tokens, reserved_super) {
         return Some("reserved-hotkey-win");
     }
     if contains_token(&tokens, "F4") && contains_any(&tokens, &["Alt", "LAlt", "RAlt"]) {
@@ -166,21 +184,51 @@ fn reserved_binding_reason(binding: &HotkeyBinding) -> Option<&'static str> {
     None
 }
 
+/// True when every token is a Shift-family modifier or a single character and at
+/// least one of each is present — e.g. `Shift+N`, which is ordinary typing.
+fn is_shift_only_chord(tokens: &[&str]) -> bool {
+    let mut has_shift = false;
+    let mut has_char = false;
+    for &token in tokens {
+        if matches!(token, "Shift" | "LShift" | "RShift") {
+            has_shift = true;
+        } else if is_single_character_key(token) {
+            has_char = true;
+        } else {
+            return false;
+        }
+    }
+    has_shift && has_char
+}
+
 fn supported_binding(binding: &HotkeyBinding) -> bool {
     if binding.backend_preference != HotkeyBackendPreference::LowLevel {
         return true;
     }
-    if binding.keys.len() == 1 {
-        let token = binding.keys[0].token.as_str();
-        return token == "RControl"
-            || token == "RAlt"
-            || token == "AppsKey"
-            || is_supported_function_key(token)
-            || is_supported_media_key(token);
+    // macOS low-level support is limited to bare right-side modifiers observed via
+    // CGEventTap (right Command, right Option, right Control). These are real
+    // modifiers with reliable press/release, unlike CapsLock (a toggle), and the
+    // Fn row / media keys are not wired. Standard chords use the standard backend.
+    #[cfg(target_os = "macos")]
+    {
+        binding.keys.len() == 1
+            && matches!(binding.keys[0].token.as_str(), "RSuper" | "RAlt" | "RControl")
     }
-    is_capslock_prefix_binding(binding)
+    #[cfg(not(target_os = "macos"))]
+    {
+        if binding.keys.len() == 1 {
+            let token = binding.keys[0].token.as_str();
+            return token == "RControl"
+                || token == "RAlt"
+                || token == "AppsKey"
+                || is_supported_function_key(token)
+                || is_supported_media_key(token);
+        }
+        is_capslock_prefix_binding(binding)
+    }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn is_capslock_prefix_binding(binding: &HotkeyBinding) -> bool {
     let tokens = binding
         .keys
@@ -214,6 +262,7 @@ fn is_single_character_key(token: &str) -> bool {
     token.len() == 1 && token.as_bytes()[0].is_ascii_alphanumeric()
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn is_supported_function_key(token: &str) -> bool {
     token
         .strip_prefix('F')
@@ -221,6 +270,7 @@ fn is_supported_function_key(token: &str) -> bool {
         .is_some_and(|number| (13..=24).contains(&number))
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn is_supported_media_key(token: &str) -> bool {
     matches!(
         token,
@@ -921,7 +971,7 @@ mod platform {
     use std::ffi::c_void;
     use std::sync::mpsc;
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use nyvox_core::settings::{HotkeyBackendPreference, HotkeyBinding};
     use tauri::AppHandle;
@@ -940,7 +990,6 @@ mod platform {
     const K_CG_EVENT_FLAGS_CHANGED: u32 = 12;
     const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
     const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
-    const CAPSLOCK_PREFIX_WINDOW: Duration = Duration::from_millis(1200);
 
     type CFMachPortRef = *mut c_void;
     type CFRunLoopRef = *mut c_void;
@@ -991,8 +1040,6 @@ mod platform {
         required: Vec<MacKey>,
         pressed: HashSet<MacKey>,
         active: bool,
-        capslock_armed_until: Option<Instant>,
-        active_trigger: Option<MacKey>,
         tx: mpsc::Sender<CaptureCommand>,
     }
 
@@ -1011,6 +1058,11 @@ mod platform {
         WebviewFallback,
     }
 
+    // macOS low-level activation is limited to bare right-side modifiers (right
+    // Command, right Option, right Control), which CGEventTap observes as reliable
+    // flagsChanged press/release events. CapsLock is a toggle (no observable hold)
+    // and is intentionally unsupported. Standard chords use the standard backend.
+    // Capture stays on the WebView strategy; bare modifiers are set via presets.
     pub fn register_activation_hotkey(
         app: &AppHandle,
         binding: &HotkeyBinding,
@@ -1034,7 +1086,7 @@ mod platform {
                     let mut diagnostics = register_standard_or_default(app, binding, true);
                     // A null event tap is the signature of missing Input Monitoring;
                     // surface a permission-specific remediation instead of the generic
-                    // "using-default-hotkey" fallback code.
+                    // fallback code.
                     if error == "macos-event-tap-install-failed" {
                         diagnostics.remediation = "grant-input-monitoring";
                     }
@@ -1080,8 +1132,6 @@ mod platform {
                     required,
                     pressed: HashSet::new(),
                     active: false,
-                    capslock_armed_until: None,
-                    active_trigger: None,
                     tx,
                 });
                 let state_ptr = state.as_mut() as *mut EventTapState as *mut c_void;
@@ -1167,42 +1217,26 @@ mod platform {
         if keycode < 0 || keycode > u16::MAX as i64 {
             return event;
         }
-        let Some(key) = keycode_to_mac_key(keycode as u16) else {
-            return event;
+        let key = MacKey {
+            keycode: keycode as u16,
         };
         let state = unsafe { &mut *(user_info as *mut EventTapState) };
-        if handle_event(state, key, event_type) {
-            std::ptr::null_mut()
-        } else {
-            event
-        }
+        handle_event(state, key, event_type);
+        // Never suppress: a bare right-side modifier should keep working normally
+        // while it also drives activation, so always pass the event through.
+        event
     }
 
-    fn handle_event(state: &mut EventTapState, key: MacKey, event_type: u32) -> bool {
-        let Some(required) = state
-            .required
-            .iter()
-            .copied()
-            .find(|required| *required == key)
+    fn handle_event(state: &mut EventTapState, key: MacKey, event_type: u32) {
+        let Some(required) = state.required.iter().copied().find(|required| *required == key)
         else {
-            return false;
+            return;
         };
 
-        if is_capslock_prefix(state) {
-            return handle_capslock_prefix_event(state, required, event_type);
-        }
-
-        let was_active = state.active;
         match event_type {
-            K_CG_EVENT_KEY_DOWN => {
-                state.pressed.insert(required);
-                maybe_activate(state);
-            }
-            K_CG_EVENT_KEY_UP => {
-                state.pressed.remove(&required);
-                maybe_deactivate(state);
-            }
             K_CG_EVENT_FLAGS_CHANGED => {
+                // flagsChanged does not distinguish press from release, so infer it
+                // from whether the modifier is already held.
                 if state.pressed.contains(&required) {
                     state.pressed.remove(&required);
                     maybe_deactivate(state);
@@ -1211,55 +1245,16 @@ mod platform {
                     maybe_activate(state);
                 }
             }
-            _ => return false,
-        }
-
-        should_suppress(state, required, was_active)
-    }
-
-    fn handle_capslock_prefix_event(
-        state: &mut EventTapState,
-        required: MacKey,
-        event_type: u32,
-    ) -> bool {
-        let is_capslock = required.keycode == 57;
-        let now = Instant::now();
-
-        if is_capslock {
-            if event_type == K_CG_EVENT_FLAGS_CHANGED {
-                state.capslock_armed_until = Some(now + CAPSLOCK_PREFIX_WINDOW);
-                return true;
-            }
-            return true;
-        }
-
-        match event_type {
             K_CG_EVENT_KEY_DOWN => {
-                let prefix_armed = state
-                    .capslock_armed_until
-                    .is_some_and(|deadline| now <= deadline);
-                if prefix_armed && !state.active {
-                    state.active = true;
-                    state.active_trigger = Some(required);
-                    state.pressed.insert(required);
-                    let _ = state.tx.send(CaptureCommand::Pressed);
-                    return true;
-                }
+                state.pressed.insert(required);
+                maybe_activate(state);
             }
             K_CG_EVENT_KEY_UP => {
                 state.pressed.remove(&required);
-                if state.active && state.active_trigger == Some(required) {
-                    state.active = false;
-                    state.active_trigger = None;
-                    state.capslock_armed_until = None;
-                    let _ = state.tx.send(CaptureCommand::Released);
-                    return true;
-                }
+                maybe_deactivate(state);
             }
             _ => {}
         }
-
-        false
     }
 
     fn maybe_activate(state: &mut EventTapState) {
@@ -1286,27 +1281,12 @@ mod platform {
         }
     }
 
-    fn should_suppress(state: &EventTapState, required: MacKey, was_active: bool) -> bool {
-        if required.keycode == 57 {
-            return true;
-        }
-        state.active || was_active
-    }
-
-    fn is_capslock_prefix(state: &EventTapState) -> bool {
-        state.required.len() == 2 && state.required[0].keycode == 57
-    }
-
     fn binding_to_mac_keys(binding: &HotkeyBinding) -> Result<Vec<MacKey>, String> {
-        if binding.keys.len() == 2
-            && binding.keys[0].token == "CapsLock"
-            && !binding.custom_combination
-        {
-            return binding
-                .keys
-                .iter()
-                .map(|key| token_to_mac_key(&key.token))
-                .collect();
+        if binding.keys.len() == 1 {
+            let token = binding.keys[0].token.as_str();
+            if matches!(token, "RSuper" | "RAlt" | "RControl") {
+                return Ok(vec![token_to_mac_key(token)?]);
+            }
         }
         Err("unsupported-macos-low-level-hotkey".to_owned())
     }
@@ -1323,160 +1303,11 @@ mod platform {
             .ok_or_else(|| "unsupported-macos-low-level-hotkey".to_owned())
     }
 
-    fn keycode_to_mac_key(keycode: u16) -> Option<MacKey> {
-        token_for_keycode(keycode).map(|_| MacKey { keycode })
-    }
-
     fn keycode_for_token(token: &str) -> Option<u16> {
         match token {
-            "A" => Some(0),
-            "S" => Some(1),
-            "D" => Some(2),
-            "F" => Some(3),
-            "H" => Some(4),
-            "G" => Some(5),
-            "Z" => Some(6),
-            "X" => Some(7),
-            "C" => Some(8),
-            "V" => Some(9),
-            "B" => Some(11),
-            "Q" => Some(12),
-            "W" => Some(13),
-            "E" => Some(14),
-            "R" => Some(15),
-            "Y" => Some(16),
-            "T" => Some(17),
-            "1" => Some(18),
-            "2" => Some(19),
-            "3" => Some(20),
-            "4" => Some(21),
-            "6" => Some(22),
-            "5" => Some(23),
-            "9" => Some(25),
-            "7" => Some(26),
-            "8" => Some(28),
-            "0" => Some(29),
-            "O" => Some(31),
-            "U" => Some(32),
-            "I" => Some(34),
-            "P" => Some(35),
-            "Enter" => Some(36),
-            "L" => Some(37),
-            "J" => Some(38),
-            "K" => Some(40),
-            "N" => Some(45),
-            "M" => Some(46),
-            "Tab" => Some(48),
-            "Space" => Some(49),
-            "Backspace" => Some(51),
-            "Escape" => Some(53),
-            "CapsLock" => Some(57),
-            "F1" => Some(122),
-            "F2" => Some(120),
-            "F3" => Some(99),
-            "F4" => Some(118),
-            "F5" => Some(96),
-            "F6" => Some(97),
-            "F7" => Some(98),
-            "F8" => Some(100),
-            "F9" => Some(101),
-            "F10" => Some(109),
-            "F11" => Some(103),
-            "F12" => Some(111),
-            "F13" => Some(105),
-            "F14" => Some(107),
-            "F15" => Some(113),
-            "F16" => Some(106),
-            "F17" => Some(64),
-            "F18" => Some(79),
-            "F19" => Some(80),
-            "F20" => Some(90),
-            "Home" => Some(115),
-            "PageUp" => Some(116),
-            "Delete" => Some(117),
-            "End" => Some(119),
-            "PageDown" => Some(121),
-            "Left" => Some(123),
-            "Right" => Some(124),
-            "Down" => Some(125),
-            "Up" => Some(126),
-            _ => None,
-        }
-    }
-
-    fn token_for_keycode(keycode: u16) -> Option<&'static str> {
-        match keycode {
-            0 => Some("A"),
-            1 => Some("S"),
-            2 => Some("D"),
-            3 => Some("F"),
-            4 => Some("H"),
-            5 => Some("G"),
-            6 => Some("Z"),
-            7 => Some("X"),
-            8 => Some("C"),
-            9 => Some("V"),
-            11 => Some("B"),
-            12 => Some("Q"),
-            13 => Some("W"),
-            14 => Some("E"),
-            15 => Some("R"),
-            16 => Some("Y"),
-            17 => Some("T"),
-            18 => Some("1"),
-            19 => Some("2"),
-            20 => Some("3"),
-            21 => Some("4"),
-            22 => Some("6"),
-            23 => Some("5"),
-            25 => Some("9"),
-            26 => Some("7"),
-            28 => Some("8"),
-            29 => Some("0"),
-            31 => Some("O"),
-            32 => Some("U"),
-            34 => Some("I"),
-            35 => Some("P"),
-            36 => Some("Enter"),
-            37 => Some("L"),
-            38 => Some("J"),
-            40 => Some("K"),
-            45 => Some("N"),
-            46 => Some("M"),
-            48 => Some("Tab"),
-            49 => Some("Space"),
-            51 => Some("Backspace"),
-            53 => Some("Escape"),
-            57 => Some("CapsLock"),
-            64 => Some("F17"),
-            79 => Some("F18"),
-            80 => Some("F19"),
-            90 => Some("F20"),
-            96 => Some("F5"),
-            97 => Some("F6"),
-            98 => Some("F7"),
-            99 => Some("F3"),
-            100 => Some("F8"),
-            101 => Some("F9"),
-            103 => Some("F11"),
-            105 => Some("F13"),
-            106 => Some("F16"),
-            107 => Some("F14"),
-            109 => Some("F10"),
-            111 => Some("F12"),
-            113 => Some("F15"),
-            115 => Some("Home"),
-            116 => Some("PageUp"),
-            117 => Some("Delete"),
-            118 => Some("F4"),
-            119 => Some("End"),
-            120 => Some("F2"),
-            121 => Some("PageDown"),
-            122 => Some("F1"),
-            123 => Some("Left"),
-            124 => Some("Right"),
-            125 => Some("Down"),
-            126 => Some("Up"),
+            "RControl" => Some(62),
+            "RAlt" => Some(61),
+            "RSuper" => Some(54),
             _ => None,
         }
     }
@@ -1486,17 +1317,27 @@ mod platform {
         use super::*;
 
         #[test]
-        fn capslock_prefix_maps_to_macos_event_tap_keys() {
-            let binding = HotkeyBinding::parse("CapsLock+A").unwrap();
+        fn right_command_maps_to_macos_keycode() {
+            let binding = HotkeyBinding::parse("RSuper").unwrap();
             let keys = binding_to_mac_keys(&binding).unwrap();
-
-            assert_eq!(keys, vec![MacKey { keycode: 57 }, MacKey { keycode: 0 }]);
+            assert_eq!(keys, vec![MacKey { keycode: 54 }]);
         }
 
         #[test]
-        fn macos_low_level_rejects_non_capslock_prefixes() {
-            let binding = HotkeyBinding::parse("RControl").unwrap();
+        fn right_option_and_control_map_to_macos_keycodes() {
+            assert_eq!(
+                binding_to_mac_keys(&HotkeyBinding::parse("RAlt").unwrap()).unwrap(),
+                vec![MacKey { keycode: 61 }]
+            );
+            assert_eq!(
+                binding_to_mac_keys(&HotkeyBinding::parse("RControl").unwrap()).unwrap(),
+                vec![MacKey { keycode: 62 }]
+            );
+        }
 
+        #[test]
+        fn macos_low_level_rejects_capslock_prefix() {
+            let binding = HotkeyBinding::parse("CapsLock+A").unwrap();
             assert_eq!(
                 binding_to_mac_keys(&binding).unwrap_err(),
                 "unsupported-macos-low-level-hotkey"
@@ -1557,14 +1398,30 @@ mod platform {
 mod tests {
     use super::*;
 
+    // Windows low-level supports the CapsLock prefix and bare right modifiers.
+    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn validation_allows_capslock_prefix_and_right_modifier_single_keys() {
+    fn validation_allows_low_level_bindings_off_macos() {
         assert_eq!(
             parse_binding("CapsLock+A").unwrap().normalized,
             "CapsLock+A"
         );
         assert_eq!(parse_binding("RControl").unwrap().normalized, "RControl");
         assert_eq!(parse_binding("RAlt").unwrap().normalized, "RAlt");
+    }
+
+    // macOS low-level supports bare right modifiers (incl. right Command) but not
+    // the CapsLock prefix.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn validation_macos_allows_right_modifiers_rejects_capslock() {
+        assert_eq!(parse_binding("RSuper").unwrap().normalized, "RSuper");
+        assert_eq!(parse_binding("RAlt").unwrap().normalized, "RAlt");
+        assert_eq!(parse_binding("RControl").unwrap().normalized, "RControl");
+        assert_eq!(
+            parse_binding("CapsLock+A").unwrap_err(),
+            "unsupported-low-level-hotkey"
+        );
     }
 
     #[test]
@@ -1580,9 +1437,52 @@ mod tests {
     }
 
     #[test]
-    fn validation_rejects_win_bindings() {
-        assert_eq!(parse_binding("RSuper").unwrap_err(), "reserved-hotkey-win");
+    fn validation_rejects_shift_plus_character() {
+        assert_eq!(
+            parse_binding("Shift+N").unwrap_err(),
+            "reserved-hotkey-shift-character"
+        );
+        assert_eq!(
+            parse_binding("RShift+1").unwrap_err(),
+            "reserved-hotkey-shift-character"
+        );
+        // A real modifier alongside Shift is allowed.
+        assert_eq!(
+            parse_binding("Control+Shift+N").unwrap().normalized,
+            "Control+Shift+N"
+        );
+    }
+
+    #[test]
+    fn validation_rejects_single_ordinary_key() {
+        assert_eq!(
+            parse_binding("Space").unwrap_err(),
+            "reserved-hotkey-single-key"
+        );
+        assert_eq!(parse_binding("F5").unwrap_err(), "reserved-hotkey-single-key");
+        assert_eq!(parse_binding("Up").unwrap_err(), "reserved-hotkey-single-key");
+    }
+
+    #[test]
+    fn validation_rejects_escape_in_any_combination() {
+        assert_eq!(
+            parse_binding("Control+Escape").unwrap_err(),
+            "reserved-hotkey-escape"
+        );
+    }
+
+    #[test]
+    fn validation_rejects_super_chord_on_every_platform() {
+        // The generic Super (Windows key) in a chord is reserved everywhere.
         assert_eq!(parse_binding("Super+A").unwrap_err(), "reserved-hotkey-win");
+    }
+
+    // Bare right Super is the Windows key off macOS (reserved) but right Command
+    // on macOS (a supported activation key, covered above).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn validation_rejects_bare_right_super_off_macos() {
+        assert_eq!(parse_binding("RSuper").unwrap_err(), "reserved-hotkey-win");
     }
 
     #[test]

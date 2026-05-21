@@ -429,7 +429,7 @@ pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
             "沒有輔助功能權限：請至系統設定開啟「輔助功能」以支援自動貼上。"
         }
         PermissionInputMonitoringMissing => "沒有輸入監控權限：請至系統設定開啟「輸入監控」。",
-        HotkeyPermissionMissing => "沒有熱鍵權限：請到系統設定開啟相關權限。",
+        HotkeyPermissionMissing => "沒有快捷鍵權限：請到系統設定開啟相關權限。",
         PlatformNotSupportedYet => "此平台暫不支援該功能。",
         CredentialStorageUnavailable => "金鑰儲存空間不可用，無法儲存 API key。",
         DeviceUnavailable => "找不到可用的麥克風裝置。",
@@ -1144,9 +1144,6 @@ fn save_fallback_model(app: AppHandle, model: String) -> Result<UiSettings, Stri
 #[tauri::command]
 fn save_hotkey_binding(app: AppHandle, binding: String) -> Result<UiSettings, String> {
     let parsed = hotkey::parse_binding(&binding).map_err(|error| hotkey_error_message(&error))?;
-    // Pre-check the low-level permission before touching the active registration,
-    // so a missing permission keeps the working binding intact with a precise hint.
-    precheck_low_level_permission(&app, &parsed)?;
     let store = settings_store(&app);
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
     if let Err(error) = register_hotkey_candidate(&app, &parsed) {
@@ -1163,29 +1160,6 @@ fn save_hotkey_binding(app: AppHandle, binding: String) -> Result<UiSettings, St
     Ok(to_ui_settings_with_app(Some(&app), settings))
 }
 
-/// For low-level bindings (e.g. macOS CapsLock-prefix), confirm the platform
-/// low-level input permission is granted before unregistering the working
-/// binding. On platforms without such a permission gate this is a no-op. When the
-/// permission is missing it records a `grant-input-monitoring` remediation in
-/// diagnostics and returns the localized hint without disturbing the active binding.
-fn precheck_low_level_permission(
-    app: &AppHandle,
-    binding: &nyvox_core::settings::HotkeyBinding,
-) -> Result<(), String> {
-    if binding.backend_preference != nyvox_core::settings::HotkeyBackendPreference::LowLevel {
-        return Ok(());
-    }
-    if platform::low_level_hotkey_permission_ready() != Some(false) {
-        return Ok(());
-    }
-    if let Some(status) = app.try_state::<HotkeyStatus>() {
-        let mut diagnostics = status.diagnostics();
-        diagnostics.remediation = "grant-input-monitoring";
-        status.record_failure("hotkey-input-monitoring-missing".to_owned(), diagnostics);
-    }
-    Err(hotkey_error_message("hotkey-input-monitoring-missing"))
-}
-
 fn register_hotkey_candidate(
     app: &AppHandle,
     binding: &nyvox_core::settings::HotkeyBinding,
@@ -1193,7 +1167,7 @@ fn register_hotkey_candidate(
     let channel = app
         .try_state::<CaptureChannel>()
         .and_then(|channel| channel.sender())
-        .ok_or_else(|| "熱鍵 runtime 尚未就緒，請重新啟動 Nyvox".to_owned())?;
+        .ok_or_else(|| "快捷鍵服務尚未就緒，請重新啟動 Nyvox".to_owned())?;
     let diagnostics = hotkey::register_activation_hotkey(app, binding, channel);
     if let Some(failure) = app
         .try_state::<HotkeyStatus>()
@@ -1202,52 +1176,68 @@ fn register_hotkey_candidate(
         return Err(hotkey_error_message(&failure));
     }
     if !diagnostics.registered {
-        return Err("熱鍵註冊失敗，已保留原本設定".to_owned());
+        return Err("快捷鍵註冊失敗，已保留原本設定".to_owned());
     }
     if diagnostics.fallback_active || diagnostics.active_binding != binding.normalized {
-        return Err("這組熱鍵無法在目前平台註冊，已保留原本設定".to_owned());
+        return Err("這組快捷鍵無法在目前平台註冊，已保留原本設定".to_owned());
     }
     Ok(diagnostics)
 }
 
 fn hotkey_error_message(error: &str) -> String {
     match error {
-        "capture-timeout" => "沒有捕捉到按鍵".to_owned(),
-        "capture-cancelled" => "已取消熱鍵捕捉".to_owned(),
-        "capture-hook-install-failed" => "無法啟動原生熱鍵捕捉".to_owned(),
-        "hotkey registration failed" => "熱鍵註冊失敗，已保留原本設定".to_owned(),
+        "capture-timeout" => "沒有錄到按鍵".to_owned(),
+        "capture-cancelled" => "已取消錄製".to_owned(),
+        "capture-hook-install-failed" => "無法啟動原生快捷鍵錄製".to_owned(),
+        "hotkey registration failed" => "快捷鍵註冊失敗，已保留原本設定".to_owned(),
         "macos-event-tap-install-failed" => {
-            "無法啟動 macOS 低階熱鍵監聽，請確認 Input Monitoring 權限並重新啟動 Nyvox".to_owned()
-        }
-        "hotkey-input-monitoring-missing" => {
-            "這組低階熱鍵需要「輸入監控 (Input Monitoring)」權限，請到系統設定授權後再儲存".to_owned()
-        }
-        "macos-event-tap-source-failed" | "macos-event-tap-start-timeout" => {
-            "macOS 低階熱鍵監聽啟動失敗，請重新啟動 Nyvox 後再試".to_owned()
-        }
-        "unsupported-macos-low-level-hotkey" => {
-            "macOS 目前支援 CapsLock+按鍵 作為低階熱鍵".to_owned()
-        }
-        "unsupported-platform" => "此平台尚不支援原生熱鍵捕捉".to_owned(),
-        "unsupported-low-level-hotkey" => {
-            "此熱鍵不在支援清單內，請使用右 Ctrl、右 Alt、CapsLock+按鍵、F13-F24、AppsKey 或媒體鍵"
+            "無法啟動 macOS 低階快捷鍵監聽，請開啟「輸入監控 (Input Monitoring)」權限後重新啟動 Nyvox"
                 .to_owned()
         }
-        "reserved-hotkey-escape" => "Esc 保留給取消捕捉，不能設為語音熱鍵".to_owned(),
+        "macos-event-tap-source-failed" | "macos-event-tap-start-timeout" => {
+            "macOS 低階快捷鍵監聽啟動失敗，請重新啟動 Nyvox 後再試".to_owned()
+        }
+        "unsupported-macos-low-level-hotkey" => {
+            "macOS 低階快捷鍵僅支援單一 右 Cmd／右 Option／右 Ctrl".to_owned()
+        }
+        "unsupported-platform" => "此平台尚不支援原生快捷鍵錄製".to_owned(),
+        "unsupported-low-level-hotkey" => {
+            #[cfg(target_os = "macos")]
+            {
+                "macOS 請改用標準組合鍵（如 Cmd+Shift+Space），或單一 右 Cmd／右 Option／右 Ctrl"
+                    .to_owned()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "此快捷鍵不在支援清單內，請使用 右 Ctrl／右 Alt、CapsLock+按鍵、F13–F24、選單鍵 或媒體鍵"
+                    .to_owned()
+            }
+        }
+        "reserved-hotkey-escape" => "Esc 保留給取消錄製，不能設為快捷鍵".to_owned(),
         "reserved-hotkey-capslock-single" => {
-            "CapsLock 只能作為組合鍵 prefix，不能單鍵啟動".to_owned()
+            #[cfg(target_os = "macos")]
+            {
+                "macOS 不支援 CapsLock 作為快捷鍵，請改用組合鍵或單一 右 Cmd／右 Option／右 Ctrl"
+                    .to_owned()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "CapsLock 只能作為組合鍵的前置鍵，不能單鍵啟動".to_owned()
+            }
         }
-        "reserved-hotkey-single-character" => {
-            "單個字母或數字太容易誤觸，不能設為語音熱鍵".to_owned()
+        "reserved-hotkey-single-character" => "單一字母或數字太容易誤觸，請加上修飾鍵".to_owned(),
+        "reserved-hotkey-single-key" => "單一按鍵太容易誤觸，請加上修飾鍵".to_owned(),
+        "reserved-hotkey-shift-character" => {
+            "Shift+字母／數字只是大寫輸入，請改用 Ctrl／Option／Cmd 等修飾鍵".to_owned()
         }
-        "reserved-hotkey-bare-shift" => "Shift 單鍵太容易干擾輸入，不能設為語音熱鍵".to_owned(),
+        "reserved-hotkey-bare-shift" => "Shift 單鍵太容易干擾輸入，不能設為快捷鍵".to_owned(),
         "reserved-hotkey-left-system-modifier" => {
-            "左 Ctrl 單鍵會干擾常用系統操作，不能設為語音熱鍵".to_owned()
+            "左側 Ctrl 單鍵會干擾常用系統操作，請改用右側修飾鍵".to_owned()
         }
-        "reserved-hotkey-win" => "Win 鍵容易觸發系統行為，不能設為語音熱鍵".to_owned(),
-        "reserved-hotkey-alt-f4" => "Alt+F4 是系統關閉視窗快捷鍵，不能設為語音熱鍵".to_owned(),
-        "reserved-hotkey-alt-tab" => "Alt+Tab 是系統切換視窗快捷鍵，不能設為語音熱鍵".to_owned(),
-        _ => "Hotkey binding 無法辨識".to_owned(),
+        "reserved-hotkey-win" => "Win 鍵容易觸發系統行為，不能設為快捷鍵".to_owned(),
+        "reserved-hotkey-alt-f4" => "Alt+F4 是系統關閉視窗的快捷鍵，不能設為快捷鍵".to_owned(),
+        "reserved-hotkey-alt-tab" => "Alt+Tab 是系統切換視窗的快捷鍵，不能設為快捷鍵".to_owned(),
+        _ => "無法辨識的快捷鍵設定".to_owned(),
     }
 }
 

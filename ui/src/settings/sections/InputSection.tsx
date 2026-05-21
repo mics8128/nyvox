@@ -67,7 +67,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       .then((result) => {
         if (cancelled) return;
         setValidation(result);
-        setMessage(result.ok ? "已捕捉，按儲存後才會套用" : result.error ?? "這組快捷鍵無法使用");
+        setMessage(result.ok ? "已錄到，按儲存後套用" : result.error ?? "這組快捷鍵無法使用");
       })
       .catch(() => {});
     return () => {
@@ -110,7 +110,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
           setCandidate(event.payload.binding);
         } else {
           setCandidate(null);
-          setMessage(event.payload.error || "快捷鍵捕捉失敗");
+          setMessage(event.payload.error || "快捷鍵錄製失敗");
         }
       },
     ).then((cleanup) => {
@@ -145,6 +145,25 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       }
     }
 
+    // CapsLock is a toggle: the browser often never fires its keyup on physical
+    // release, so completion is driven by the non-toggle keys — finish once a
+    // real key has been seen and every non-CapsLock key is released.
+    function nonCapsHeld(): number {
+      let count = 0;
+      pressedRef.current.forEach((token) => {
+        if (token !== "CapsLock") count += 1;
+      });
+      return count;
+    }
+
+    function hasNonCapsSeen(): boolean {
+      return seenRef.current.some((token) => token !== "CapsLock");
+    }
+
+    function readyToFinish(): boolean {
+      return hasNonCapsSeen() && nonCapsHeld() === 0;
+    }
+
     function previewLive() {
       const chord = normalizeBrowserBinding(seenRef.current.join("+"));
       setLiveChord(chord ? displayHotkeyLabel(chord, style) : "");
@@ -162,14 +181,14 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         setCandidate(normalizeBrowserBinding(binding));
       } else {
         setCandidate(null);
-        setMessage(error ?? "已取消快捷鍵捕捉");
+        setMessage(error ?? "已取消錄製");
       }
     }
 
     function scheduleFinish() {
       clearFinishTimer();
       finishTimerRef.current = window.setTimeout(() => {
-        if (captureActiveRef.current && seenRef.current.length > 0 && pressedRef.current.size === 0) {
+        if (captureActiveRef.current && readyToFinish()) {
           finish(seenRef.current.join("+"));
         }
       }, 700);
@@ -191,7 +210,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       if (!token) {
         return;
       }
-      if (token === "Escape" && seenRef.current.length === 0) {
+      if (token === "Escape" && !hasNonCapsSeen()) {
         finish(null);
         return;
       }
@@ -211,7 +230,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         pressedRef.current.delete(event.code || token);
       }
       previewLive();
-      if (seenRef.current.length > 0 && pressedRef.current.size === 0) {
+      if (readyToFinish()) {
         scheduleFinish();
       }
     }
@@ -220,7 +239,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     window.addEventListener("keyup", onKeyUp, { capture: true });
     const timeout = window.setTimeout(() => {
       if (captureActiveRef.current) {
-        finish(null, "沒有捕捉到按鍵");
+        finish(null, "沒有錄到按鍵");
       }
     }, 8000);
     return () => {
@@ -256,7 +275,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     setCapturing(false);
     setLiveChord("");
     void cancelHotkeyCapture();
-    setMessage("已取消快捷鍵捕捉");
+    setMessage("已取消錄製");
   }
 
   function onRecorderClick() {
@@ -266,6 +285,15 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     } else {
       void startCapture();
     }
+  }
+
+  // macOS bare right-side modifiers cannot be recorded in the WebView (it maps
+  // both Command keys to one token), so they are offered as direct presets.
+  function pickPreset(token: string) {
+    if (busy || capturing) return;
+    setLiveChord("");
+    setMessage(null);
+    setCandidate(token);
   }
 
   function discard() {
@@ -314,9 +342,9 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
   const messageInvalid = recorderState === "invalid" || (validation !== null && !validation.ok);
 
   return (
-    <Section title="Input" description="設定啟動語音輸入的快捷鍵與擷取行為。">
+    <Section title="Input" description="啟動語音輸入的快捷鍵與擷取設定。">
       <Card title="Hotkey">
-        <Field label="Activation mode" hint="按住說話（push-to-talk）或按一下開始、再按停止（toggle）。">
+        <Field label="Activation mode" hint="按住說話，或按一下開始／停止。">
           <select
             value={settings.activation_mode}
             disabled={busy}
@@ -327,7 +355,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
           </select>
         </Field>
 
-        <Field label="Activation binding" hint="點擊欄位後按下要使用的快捷鍵；錄製中按 Esc 取消。">
+        <Field label="Activation binding" hint="點擊欄位後按下快捷鍵，Esc 取消。">
           <button
             type="button"
             className={`hotkey-recorder is-${recorderState}`}
@@ -339,6 +367,22 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
             <span className="hotkey-recorder-tag">{tagText}</span>
           </button>
         </Field>
+
+        {style === "macos" && !capturing && (
+          <Field label="Quick pick" hint="單一右側修飾鍵，最適合按住說話。">
+            <div className="hotkey-presets">
+              <button type="button" onClick={() => pickPreset("RSuper")} disabled={busy}>
+                右 ⌘ Cmd
+              </button>
+              <button type="button" onClick={() => pickPreset("RAlt")} disabled={busy}>
+                右 ⌥ Option
+              </button>
+              <button type="button" onClick={() => pickPreset("RControl")} disabled={busy}>
+                右 ⌃ Ctrl
+              </button>
+            </div>
+          </Field>
+        )}
 
         {pending && (
           <div className="section-toolbar">
@@ -366,10 +410,19 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         {message && <p className={messageInvalid ? "field-error" : "muted"}>{message}</p>}
 
         <details className="hotkey-rules">
-          <summary>可用的快捷鍵規則</summary>
+          <summary>可用按鍵規則</summary>
           <ul>
-            <li>可用：修飾鍵＋一般鍵（如 Cmd/Ctrl＋Shift＋Space）、CapsLock＋按鍵、右 Ctrl／右 Alt、F13–F24、AppsKey、媒體鍵。</li>
-            <li>不可用：單一字母或數字、Esc、含 Win/Super 的組合、Alt+F4、Alt+Tab，以及單獨的 CapsLock／左 Ctrl／Shift。</li>
+            {style === "macos" ? (
+              <>
+                <li>可用：含 Cmd／Ctrl／Option／Shift 的組合鍵（如 Cmd+Shift+Space），或單一 右 Cmd／右 Option／右 Ctrl。</li>
+                <li>不可：單一鍵、Shift+字母、CapsLock、Esc。</li>
+              </>
+            ) : (
+              <>
+                <li>可用：含 Ctrl／Alt／Shift 的組合鍵，或 右 Ctrl／右 Alt、CapsLock+鍵、F13–F24。</li>
+                <li>不可：單一鍵、Shift+字母、Esc、Win 鍵、Alt+F4／Tab。</li>
+              </>
+            )}
           </ul>
         </details>
       </Card>
