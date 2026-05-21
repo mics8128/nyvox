@@ -723,7 +723,11 @@ impl RealtimeWarmState {
         self.inner
             .lock()
             .ok()
-            .and_then(|inner| inner.as_ref().map(|warmed| warmed.expires_at > Instant::now()))
+            .and_then(|inner| {
+                inner
+                    .as_ref()
+                    .map(|warmed| warmed.expires_at > Instant::now())
+            })
             .unwrap_or(false)
     }
 }

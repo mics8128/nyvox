@@ -164,12 +164,12 @@ impl CaptureCleanupTuning {
     pub const DEFAULT: Self = Self {
         floor_adapt_down: 0.20,
         floor_adapt_up: 0.01,
-        min_open_rms: 104.0,    // ~-50 dBFS at i16 full-scale 32768
-        open_margin: 2.818_383, // +9 dB
+        min_open_rms: 104.0,     // ~-50 dBFS at i16 full-scale 32768
+        open_margin: 2.818_383,  // +9 dB
         close_margin: 1.584_893, // +4 dB
         hangover: Duration::from_millis(250),
         closed_gain: 0.18,
-        agc_target_rms: 2602.0, // ~-22 dBFS
+        agc_target_rms: 2602.0,  // ~-22 dBFS
         agc_max_gain: 5.623_413, // +15 dB
         agc_attack: 0.30,
         agc_release: 0.10,
@@ -257,7 +257,9 @@ impl CaptureAudioCleaner {
 
         let frame_len = samples.len() as u64;
         let rms = frame_rms(samples);
-        let floor = *self.floor_rms.get_or_insert(rms.max(self.tuning.min_open_rms));
+        let floor = *self
+            .floor_rms
+            .get_or_insert(rms.max(self.tuning.min_open_rms));
         let open_threshold = (floor * self.tuning.open_margin).max(self.tuning.min_open_rms);
         let close_threshold = floor * self.tuning.close_margin;
 
@@ -673,7 +675,10 @@ mod tests {
             "floor should fall toward the new quiet room: {adapted_floor} < {initial_floor}"
         );
         // Fast-down adaptation reaches near the new level quickly.
-        assert!(adapted_floor < 200.0, "floor did not track down: {adapted_floor}");
+        assert!(
+            adapted_floor < 200.0,
+            "floor did not track down: {adapted_floor}"
+        );
     }
 
     #[test]
@@ -698,7 +703,9 @@ mod tests {
                 "short pause should stay open via hangover"
             );
             assert!(
-                pause.iter().any(|s| s.abs() > (60.0 * cleaner.tuning.closed_gain) as i16),
+                pause
+                    .iter()
+                    .any(|s| s.abs() > (60.0 * cleaner.tuning.closed_gain) as i16),
                 "hangover should not apply the closed (soft-mute) gain"
             );
         }
@@ -712,7 +719,10 @@ mod tests {
                 break;
             }
         }
-        assert!(closed_at_some_point, "sustained silence should close the gate");
+        assert!(
+            closed_at_some_point,
+            "sustained silence should close the gate"
+        );
     }
 
     #[test]
@@ -738,15 +748,24 @@ mod tests {
         }
         assert!(louder > 800.0, "quiet speech should be boosted: {louder}");
         // Boost is capped near the target, never runaway, and never clips.
-        assert!(louder <= target_rms * 1.2, "AGC overshot the target: {louder}");
-        assert!(last_peak < i16::MAX, "limiter should keep peaks below full-scale");
+        assert!(
+            louder <= target_rms * 1.2,
+            "AGC overshot the target: {louder}"
+        );
+        assert!(
+            last_peak < i16::MAX,
+            "limiter should keep peaks below full-scale"
+        );
 
         // Loud speech already at/above target is not amplified further and never
         // clips, even fed a near-full-scale frame.
         let mut loud = tone_frame(30_000, 480);
         cleaner.process_frame(&mut loud);
         let loud_peak = loud.iter().map(|s| s.abs()).max().unwrap_or(0);
-        assert!(loud_peak <= cleaner.tuning.limiter_ceiling as i16 + 1, "limiter ceiling held");
+        assert!(
+            loud_peak <= cleaner.tuning.limiter_ceiling as i16 + 1,
+            "limiter ceiling held"
+        );
     }
 
     #[test]
@@ -760,9 +779,16 @@ mod tests {
             let before = rms_i16(&noise);
             last_state = cleaner.process_frame(&mut noise);
             let after = rms_i16(&noise);
-            assert!(after <= before, "noise-only must never be amplified: {after} > {before}");
+            assert!(
+                after <= before,
+                "noise-only must never be amplified: {after} > {before}"
+            );
         }
-        assert_eq!(last_state, GateState::Closed, "noise-only should leave the gate closed");
+        assert_eq!(
+            last_state,
+            GateState::Closed,
+            "noise-only should leave the gate closed"
+        );
     }
 
     #[test]

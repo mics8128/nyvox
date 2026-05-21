@@ -2192,7 +2192,12 @@ fn encode_ogg_opus(samples: &[i16]) -> Result<Vec<u8>, StableErrorCode> {
         // No audio at all: still emit a valid (empty) stream by force-ending the
         // tags page as the end of stream.
         writer
-            .write_packet(Vec::new(), serial, PacketWriteEndInfo::EndStream, pre_skip as u64)
+            .write_packet(
+                Vec::new(),
+                serial,
+                PacketWriteEndInfo::EndStream,
+                pre_skip as u64,
+            )
             .map_err(|_| StableErrorCode::EncoderFailure)?;
         return Ok(output);
     }
@@ -3197,11 +3202,7 @@ mod tests {
                 ((t * 440.0 * std::f32::consts::TAU).sin() * 8_000.0) as i16
             })
             .collect();
-        AudioSegment::new(
-            SegmentId(7),
-            pcm,
-            samples_to_duration(samples as u64),
-        )
+        AudioSegment::new(SegmentId(7), pcm, samples_to_duration(samples as u64))
     }
 
     /// Decode an Ogg/Opus byte stream back to 16 kHz mono i16 using a real Opus
@@ -3220,12 +3221,8 @@ mod tests {
         assert_eq!(&head.data[0..8], b"OpusHead", "first packet is OpusHead");
         assert_eq!(head.data[9], 1, "channel count == 1");
         let pre_skip = u16::from_le_bytes([head.data[10], head.data[11]]);
-        let input_rate = u32::from_le_bytes([
-            head.data[12],
-            head.data[13],
-            head.data[14],
-            head.data[15],
-        ]);
+        let input_rate =
+            u32::from_le_bytes([head.data[12], head.data[13], head.data[14], head.data[15]]);
         assert_eq!(
             input_rate,
             AudioSegment::CANONICAL_SAMPLE_RATE_HZ,
@@ -3270,7 +3267,10 @@ mod tests {
                     0,
                 )
             };
-            assert!(decoded_samples > 0, "opus_decode returned {decoded_samples}");
+            assert!(
+                decoded_samples > 0,
+                "opus_decode returned {decoded_samples}"
+            );
             decoded.extend_from_slice(&frame[..decoded_samples as usize]);
         }
 
@@ -3350,7 +3350,10 @@ mod tests {
         assert_eq!(kept.len(), input_samples);
         // The decoded tone has real energy (round-trip is not silence).
         let peak = kept.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-        assert!(peak > 1_000, "round-tripped tone retains energy (peak {peak})");
+        assert!(
+            peak > 1_000,
+            "round-tripped tone retains energy (peak {peak})"
+        );
     }
 
     #[test]
