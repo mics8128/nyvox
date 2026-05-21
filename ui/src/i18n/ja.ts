@@ -1,0 +1,36 @@
+import type { Catalog } from "./en";
+
+export const ja: Catalog = {
+  "app.loading": "設定を読み込み中…",
+  "app.error.body": "設定を読み込めませんでした。",
+  "app.error.retry": "再試行",
+
+  "language.label": "言語",
+  "language.hint": "アプリ画面の表示言語。",
+  "language.system": "システムに従う",
+
+  "general.section.title": "一般",
+  "general.section.desc": "現在の状態を確認し、ホットキーで音声入力を開始します。",
+  "general.status.title": "ステータス",
+  "general.ready.label": "音声入力の準備",
+  "general.ready.hint": "マイク・権限・認識用の認証情報が揃っているか確認します。",
+  "general.ready.ok": "準備完了",
+  "general.ready.needsSetup": "要設定",
+  "general.setup.label": "セットアップウィザード",
+  "general.setup.hint": "権限とサービスを設定するためにセットアップを再実行します。",
+  "general.setup.button": "セットアップを再実行",
+  "general.setup.opening": "起動中…",
+  "general.hotkey.title": "ホットキー",
+  "general.hotkey.activation": "起動方法",
+  "general.hotkey.key": "キー",
+  "general.macos.title": "macOS 連携",
+  "general.menubar.label": "メニューバー",
+  "general.listening.label": "待ち受け",
+  "general.listening.resume": "待ち受けを再開",
+  "general.listening.pause": "待ち受けを一時停止",
+  "general.launch.label": "ログイン時に起動",
+  "general.state.paused": "一時停止中",
+  "general.state.listening": "待ち受け中",
+  "general.state.enabled": "有効",
+  "general.state.disabled": "無効",
+};

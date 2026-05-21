@@ -1,0 +1,36 @@
+import type { Catalog } from "./en";
+
+export const es: Catalog = {
+  "app.loading": "Cargando ajustes…",
+  "app.error.body": "No se pudieron cargar los ajustes.",
+  "app.error.retry": "Reintentar",
+
+  "language.label": "Idioma",
+  "language.hint": "Idioma de la interfaz de la aplicación.",
+  "language.system": "Según el sistema",
+
+  "general.section.title": "General",
+  "general.section.desc": "Revisa el estado actual e inicia el dictado con tu atajo.",
+  "general.status.title": "Estado",
+  "general.ready.label": "Listo para dictar",
+  "general.ready.hint": "Confirma que el micrófono, los permisos y la credencial de reconocimiento están listos.",
+  "general.ready.ok": "listo",
+  "general.ready.needsSetup": "requiere configuración",
+  "general.setup.label": "Asistente de configuración",
+  "general.setup.hint": "Vuelve a ejecutar la configuración para ajustar permisos y el servicio.",
+  "general.setup.button": "Reabrir el asistente",
+  "general.setup.opening": "Abriendo…",
+  "general.hotkey.title": "Atajo",
+  "general.hotkey.activation": "Activación",
+  "general.hotkey.key": "Tecla",
+  "general.macos.title": "Integración con macOS",
+  "general.menubar.label": "Barra de menús",
+  "general.listening.label": "Escucha",
+  "general.listening.resume": "Reanudar escucha",
+  "general.listening.pause": "Pausar escucha",
+  "general.launch.label": "Iniciar al arrancar sesión",
+  "general.state.paused": "en pausa",
+  "general.state.listening": "escuchando",
+  "general.state.enabled": "activado",
+  "general.state.disabled": "desactivado",
+};

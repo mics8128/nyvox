@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { restartOnboarding, setLaunchAtLogin, setListeningPaused } from "../../lib/api";
+import { restartOnboarding, saveLocale, setLaunchAtLogin, setListeningPaused } from "../../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../../lib/types";
 import { Card, Field, Section, StatusBadge } from "../components";
+import { LOCALE_NAMES, LOCALES, useT } from "../../i18n";
 
 export function GeneralSection(props: {
   settings: UiSettings;
@@ -9,7 +10,18 @@ export function GeneralSection(props: {
   onSettingsChanged: (updated: UiSettings) => void;
 }) {
   const { settings, diagnostics, onSettingsChanged } = props;
+  const t = useT();
   const [busy, setBusy] = useState(false);
+
+  async function changeLocale(locale: string) {
+    if (locale === settings.locale || busy) return;
+    setBusy(true);
+    try {
+      onSettingsChanged(await saveLocale(locale));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function reonboard() {
     setBusy(true);
@@ -47,47 +59,63 @@ export function GeneralSection(props: {
       : null;
 
   return (
-    <Section
-      title="General"
-      description="檢視目前狀態，並使用快捷鍵啟動語音輸入。"
-    >
-      <Card title="Status">
-        <Field label="Ready to dictate" hint="確認麥克風、權限與辨識憑證已就緒。">
+    <Section title={t("general.section.title")} description={t("general.section.desc")}>
+      <Card title={t("language.label")}>
+        <Field label={t("language.label")} hint={t("language.hint")}>
+          <select
+            value={settings.locale}
+            disabled={busy}
+            onChange={(e) => changeLocale(e.currentTarget.value)}
+          >
+            <option value="system">{t("language.system")}</option>
+            {LOCALES.map((loc) => (
+              <option key={loc} value={loc}>
+                {LOCALE_NAMES[loc]}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </Card>
+
+      <Card title={t("general.status.title")}>
+        <Field label={t("general.ready.label")} hint={t("general.ready.hint")}>
           {ready === null ? (
             <StatusBadge state="unknown" />
           ) : (
-            <StatusBadge state={ready ? "ok" : "warn"}>{ready ? "ready" : "needs setup"}</StatusBadge>
+            <StatusBadge state={ready ? "ok" : "warn"}>
+              {ready ? t("general.ready.ok") : t("general.ready.needsSetup")}
+            </StatusBadge>
           )}
         </Field>
-        <Field label="Setup wizard" hint="重新執行設定流程以設定權限與服務。">
+        <Field label={t("general.setup.label")} hint={t("general.setup.hint")}>
           <button className="ghost" onClick={reonboard} disabled={busy}>
-            {busy ? "開啟中…" : "重新執行設定精靈"}
+            {busy ? t("general.setup.opening") : t("general.setup.button")}
           </button>
         </Field>
       </Card>
 
-      <Card title="Hotkey">
-        <Field label="Activation">{settings.activation_mode}</Field>
-        <Field label="Key">{settings.hotkey_binding_label || settings.hotkey}</Field>
+      <Card title={t("general.hotkey.title")}>
+        <Field label={t("general.hotkey.activation")}>{settings.activation_mode}</Field>
+        <Field label={t("general.hotkey.key")}>{settings.hotkey_binding_label || settings.hotkey}</Field>
       </Card>
 
       {settings.desktop_integration_available && (
-        <Card title="macOS Integration">
-          <Field label="Menu bar">
+        <Card title={t("general.macos.title")}>
+          <Field label={t("general.menubar.label")}>
             <StatusBadge state={settings.listening_paused ? "warn" : "ok"}>
-              {settings.listening_paused ? "paused" : "listening"}
+              {settings.listening_paused ? t("general.state.paused") : t("general.state.listening")}
             </StatusBadge>
           </Field>
-          <Field label="Listening">
+          <Field label={t("general.listening.label")}>
             <button
               className="ghost"
               onClick={() => toggleListeningPaused(!settings.listening_paused)}
               disabled={busy}
             >
-              {settings.listening_paused ? "Resume Listening" : "Pause Listening"}
+              {settings.listening_paused ? t("general.listening.resume") : t("general.listening.pause")}
             </button>
           </Field>
-          <Field label="Launch at login">
+          <Field label={t("general.launch.label")}>
             <label className="toggle-row">
               <input
                 type="checkbox"
@@ -95,7 +123,7 @@ export function GeneralSection(props: {
                 disabled={busy}
                 onChange={(event) => toggleLaunchAtLogin(event.currentTarget.checked)}
               />
-              <span>{settings.launch_at_login ? "enabled" : "disabled"}</span>
+              <span>{settings.launch_at_login ? t("general.state.enabled") : t("general.state.disabled")}</span>
             </label>
           </Field>
         </Card>

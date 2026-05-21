@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getDiagnostics, getSettings } from "../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../lib/types";
+import { I18nProvider, resolveLocale, translator } from "../i18n";
 import { SettingsShell } from "./SettingsShell";
 import { OnboardingWizard } from "./OnboardingWizard";
 
@@ -27,40 +28,43 @@ export function SettingsApp() {
     loadDiagnostics();
   }, [loadSettings, loadDiagnostics]);
 
+  const locale = resolveLocale(settings.status === "ready" ? settings.value.locale : "system");
+  const t = translator(locale);
+
   if (settings.status === "loading") {
-    return <div className="app-loading">載入設定中…</div>;
+    return <div className="app-loading">{t("app.loading")}</div>;
   }
 
   if (settings.status === "error") {
     return (
       <div className="app-error">
-        <p>無法載入設定。</p>
+        <p>{t("app.error.body")}</p>
         <pre>{settings.message}</pre>
-        <button onClick={loadSettings}>重試</button>
+        <button onClick={loadSettings}>{t("app.error.retry")}</button>
       </div>
     );
   }
 
   const onboardingDone = settings.value.onboarding_complete;
 
-  if (!onboardingDone) {
-    return (
-      <OnboardingWizard
-        settings={settings.value}
-        diagnostics={diagnostics}
-        onFinished={(updated) => setSettings({ status: "ready", value: updated })}
-        onSettingsChanged={(updated) => setSettings({ status: "ready", value: updated })}
-        onReloadDiagnostics={loadDiagnostics}
-      />
-    );
-  }
-
   return (
-    <SettingsShell
-      settings={settings.value}
-      diagnostics={diagnostics}
-      onReloadDiagnostics={loadDiagnostics}
-      onSettingsChanged={(updated) => setSettings({ status: "ready", value: updated })}
-    />
+    <I18nProvider locale={locale}>
+      {!onboardingDone ? (
+        <OnboardingWizard
+          settings={settings.value}
+          diagnostics={diagnostics}
+          onFinished={(updated) => setSettings({ status: "ready", value: updated })}
+          onSettingsChanged={(updated) => setSettings({ status: "ready", value: updated })}
+          onReloadDiagnostics={loadDiagnostics}
+        />
+      ) : (
+        <SettingsShell
+          settings={settings.value}
+          diagnostics={diagnostics}
+          onReloadDiagnostics={loadDiagnostics}
+          onSettingsChanged={(updated) => setSettings({ status: "ready", value: updated })}
+        />
+      )}
+    </I18nProvider>
   );
 }

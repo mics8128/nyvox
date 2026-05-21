@@ -1,0 +1,36 @@
+import type { Catalog } from "./en";
+
+export const zhCN: Catalog = {
+  "app.loading": "正在加载设置…",
+  "app.error.body": "无法加载设置。",
+  "app.error.retry": "重试",
+
+  "language.label": "语言",
+  "language.hint": "应用界面的显示语言。",
+  "language.system": "跟随系统",
+
+  "general.section.title": "常规",
+  "general.section.desc": "查看当前状态，并使用快捷键启动语音输入。",
+  "general.status.title": "状态",
+  "general.ready.label": "可开始语音输入",
+  "general.ready.hint": "确认麦克风、权限与识别凭证均已就绪。",
+  "general.ready.ok": "就绪",
+  "general.ready.needsSetup": "需设置",
+  "general.setup.label": "设置向导",
+  "general.setup.hint": "重新运行设置流程以配置权限与服务。",
+  "general.setup.button": "重新运行设置向导",
+  "general.setup.opening": "正在打开…",
+  "general.hotkey.title": "快捷键",
+  "general.hotkey.activation": "启动方式",
+  "general.hotkey.key": "按键",
+  "general.macos.title": "macOS 集成",
+  "general.menubar.label": "菜单栏",
+  "general.listening.label": "聆听",
+  "general.listening.resume": "恢复聆听",
+  "general.listening.pause": "暂停聆听",
+  "general.launch.label": "登录时启动",
+  "general.state.paused": "已暂停",
+  "general.state.listening": "聆听中",
+  "general.state.enabled": "已启用",
+  "general.state.disabled": "已停用",
+};

@@ -11,6 +11,8 @@ const DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
 /// primaries (e.g. `gpt-realtime-whisper`) over the batch path.
 pub const DEFAULT_FALLBACK_MODEL: &str = "gpt-4o-mini-transcribe";
 const DEFAULT_HOTKEY: &str = "CmdOrCtrl+Shift+Space";
+/// Sentinel UI locale meaning "follow the OS locale". Resolved by the UI.
+const DEFAULT_LOCALE: &str = "system";
 const ENV_API_KEY: &str = "NYVOX_API_KEY";
 /// Seeded recognition prompt. `language=zh` returns Simplified across the OpenAI
 /// transcription models, so the default prompt steers Traditional output. Empty
@@ -23,6 +25,10 @@ pub struct VoiceInputSettings {
     pub hotkey: String,
     pub hotkey_binding: HotkeyBinding,
     pub language: LanguagePreference,
+    /// UI display locale (distinct from `language`, which is the recognition
+    /// language). The sentinel "system" follows the OS locale; otherwise a
+    /// supported BCP-47-ish tag such as "en", "zh-TW", "zh-CN", "ja", "es".
+    pub locale: String,
     pub endpoint_base_url: String,
     /// Primary recognition model (realtime when the profile proves it; otherwise
     /// the batch/SSE model). Chosen from the catalog/discovery dropdown.
@@ -278,6 +284,7 @@ impl Default for VoiceInputSettings {
             hotkey: DEFAULT_HOTKEY.to_owned(),
             hotkey_binding: HotkeyBinding::default(),
             language: LanguagePreference::MixedTraditionalChineseEnglish,
+            locale: DEFAULT_LOCALE.to_owned(),
             endpoint_base_url: DEFAULT_ENDPOINT_BASE_URL.to_owned(),
             model: DEFAULT_MODEL.to_owned(),
             fallback_model: DEFAULT_FALLBACK_MODEL.to_owned(),
@@ -518,6 +525,7 @@ struct SettingsFile {
     hotkey: String,
     hotkey_binding: String,
     language: String,
+    locale: String,
     endpoint_base_url: String,
     model: String,
     fallback_model: String,
@@ -555,6 +563,7 @@ impl SettingsFile {
                 .or_else(|_| HotkeyBinding::parse(&self.hotkey))
                 .unwrap_or_default(),
             language: parse_language(&self.language),
+            locale: normalize_locale(&self.locale),
             endpoint_base_url: self.endpoint_base_url,
             model: self.model,
             fallback_model: self.fallback_model,
@@ -596,6 +605,7 @@ impl SettingsFile {
                 "  \"hotkey\": \"{}\",\n",
                 "  \"hotkey_binding\": \"{}\",\n",
                 "  \"language\": \"{}\",\n",
+                "  \"locale\": \"{}\",\n",
                 "  \"endpoint_base_url\": \"{}\",\n",
                 "  \"model\": \"{}\",\n",
                 "  \"fallback_model\": \"{}\",\n",
@@ -628,6 +638,7 @@ impl SettingsFile {
             escape_json(&self.hotkey),
             escape_json(&self.hotkey_binding),
             escape_json(&self.language),
+            escape_json(&self.locale),
             escape_json(&self.endpoint_base_url),
             escape_json(&self.model),
             escape_json(&self.fallback_model),
@@ -664,6 +675,7 @@ impl SettingsFile {
             hotkey_binding: json_string(input, "hotkey_binding")
                 .or_else(|| json_string(input, "hotkey"))?,
             language: json_string(input, "language")?,
+            locale: json_string(input, "locale").unwrap_or_else(|| DEFAULT_LOCALE.to_owned()),
             endpoint_base_url: json_string(input, "endpoint_base_url")?,
             model: json_string(input, "model")?,
             partial_transcripts: json_bool(input, "partial_transcripts")?,
@@ -723,6 +735,7 @@ impl From<&VoiceInputSettings> for SettingsFile {
                 LanguagePreference::Auto => "auto",
             }
             .to_owned(),
+            locale: settings.locale.clone(),
             endpoint_base_url: settings.endpoint_base_url.clone(),
             model: settings.model.clone(),
             fallback_model: settings.fallback_model.clone(),
@@ -819,6 +832,20 @@ fn parse_language(value: &str) -> LanguagePreference {
         "en" => LanguagePreference::English,
         "auto" => LanguagePreference::Auto,
         _ => LanguagePreference::MixedTraditionalChineseEnglish,
+    }
+}
+
+/// UI locales the catalog ships. `en` is the fallback/source of truth.
+pub const SUPPORTED_LOCALES: [&str; 5] = ["en", "zh-TW", "zh-CN", "ja", "es"];
+
+/// Keep a stored locale to the sentinel "system" or a supported tag; anything
+/// else (corrupt/old value) resolves back to "system" so the UI follows the OS.
+fn normalize_locale(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed == DEFAULT_LOCALE || SUPPORTED_LOCALES.contains(&trimmed) {
+        trimmed.to_owned()
+    } else {
+        DEFAULT_LOCALE.to_owned()
     }
 }
 

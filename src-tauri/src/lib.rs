@@ -59,6 +59,8 @@ const REALTIME_WARM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 #[derive(Clone, Debug, Serialize)]
 struct UiSettings {
     activation_mode: &'static str,
+    /// UI display locale: the sentinel "system" (follow OS) or a supported tag.
+    locale: String,
     hotkey: String,
     hotkey_binding: String,
     hotkey_binding_label: String,
@@ -793,6 +795,7 @@ fn to_ui_settings_with_app(app: Option<&AppHandle>, settings: VoiceInputSettings
         .unwrap_or(false);
     UiSettings {
         activation_mode: activation_label(&settings),
+        locale: settings.locale.clone(),
         hotkey: settings.hotkey.clone(),
         hotkey_binding: settings.hotkey_binding.normalized.clone(),
         hotkey_binding_label: platform::display_hotkey_label(&settings.hotkey_binding.normalized),
@@ -1414,6 +1417,22 @@ fn save_activation_mode(app: AppHandle, mode: String) -> Result<UiSettings, Stri
     };
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
+}
+
+/// Persist the UI display locale. "system" follows the OS locale (resolved in the
+/// UI); otherwise a supported tag. Returns a stable code on an unsupported value.
+#[tauri::command]
+fn save_locale(app: AppHandle, locale: String) -> Result<UiSettings, String> {
+    let valid = locale == "system"
+        || nyvox_core::settings::SUPPORTED_LOCALES.contains(&locale.as_str());
+    if !valid {
+        return Err(format!("unsupported-locale:{locale}"));
+    }
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.locale = locale;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings_with_app(Some(&app), settings))
 }
 
 /// Persist the free-text recognition prompt.
@@ -2287,6 +2306,7 @@ pub fn run() {
             save_path_preference,
             save_fallback_model,
             save_activation_mode,
+            save_locale,
             save_recognition_prompt,
             set_developer_mode,
             save_api_key,

@@ -75,6 +75,11 @@ export function saveActivationMode(mode: "push-to-talk" | "toggle"): Promise<UiS
   return invoke<UiSettings>("save_activation_mode", { mode });
 }
 
+// Persist the UI display locale ("system" or a supported tag like "en"/"ja").
+export function saveLocale(locale: string): Promise<UiSettings> {
+  return invoke<UiSettings>("save_locale", { locale });
+}
+
 export function saveRecognitionPrompt(prompt: string): Promise<UiSettings> {
   return invoke<UiSettings>("save_recognition_prompt", { prompt });
 }

@@ -1,0 +1,36 @@
+import type { Catalog } from "./en";
+
+export const zhTW: Catalog = {
+  "app.loading": "載入設定中…",
+  "app.error.body": "無法載入設定。",
+  "app.error.retry": "重試",
+
+  "language.label": "語言",
+  "language.hint": "應用程式介面的顯示語言。",
+  "language.system": "跟隨系統",
+
+  "general.section.title": "一般",
+  "general.section.desc": "檢視目前狀態，並使用快捷鍵啟動語音輸入。",
+  "general.status.title": "狀態",
+  "general.ready.label": "可開始語音輸入",
+  "general.ready.hint": "確認麥克風、權限與辨識憑證皆已就緒。",
+  "general.ready.ok": "就緒",
+  "general.ready.needsSetup": "需設定",
+  "general.setup.label": "設定精靈",
+  "general.setup.hint": "重新執行設定流程以設定權限與服務。",
+  "general.setup.button": "重新執行設定精靈",
+  "general.setup.opening": "開啟中…",
+  "general.hotkey.title": "快捷鍵",
+  "general.hotkey.activation": "啟動方式",
+  "general.hotkey.key": "按鍵",
+  "general.macos.title": "macOS 整合",
+  "general.menubar.label": "選單列",
+  "general.listening.label": "聆聽",
+  "general.listening.resume": "恢復聆聽",
+  "general.listening.pause": "暫停聆聽",
+  "general.launch.label": "登入時啟動",
+  "general.state.paused": "已暫停",
+  "general.state.listening": "聆聽中",
+  "general.state.enabled": "已啟用",
+  "general.state.disabled": "已停用",
+};

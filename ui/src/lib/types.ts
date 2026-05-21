@@ -27,6 +27,8 @@ export type HotkeyValidation = {
 
 export type UiSettings = {
   activation_mode: string;
+  // UI display locale: "system" (follow OS) or a supported tag.
+  locale: string;
   hotkey: string;
   hotkey_binding: string;
   hotkey_binding_label: string;
