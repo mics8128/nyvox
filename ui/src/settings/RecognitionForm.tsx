@@ -50,15 +50,20 @@ export function RecognitionForm(props: {
   const [warnings, setWarnings] = useState<string[]>([]);
 
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestSeq = useRef(0);
+  const mounted = useRef(true);
 
   // The single reactive cascade: persist key (when entered) + endpoint + model,
   // discover models (auth + reachability + list), then resolve capability and
   // persist the profile. Surfaces a live pill and a plain-language result.
   const runCascade = useCallback(
     async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
+      const seq = ++requestSeq.current;
+      const active = () => mounted.current && seq === requestSeq.current;
       const ep = nextEndpoint.trim();
       let md = nextModel.trim();
       if (ep === "" || md === "") {
+        if (!active()) return;
         setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
         return;
       }
@@ -69,15 +74,18 @@ export function RecognitionForm(props: {
         const key = apiKey.trim();
         if (key !== "") {
           await saveApiKey(key);
+          if (!active()) return;
           setApiKey("");
         }
         const updated = await saveRecognitionSettings(ep, md, nextCustom);
+        if (!active()) return;
         onSaved(updated);
 
         // OpenAI uses a catalog-filtered dropdown from /v1/models; custom
         // endpoints use manual model entry, so skip discovery there.
         if (!nextCustom) {
           const discovery: DiscoverModelsResult = await discoverModels();
+          if (!active()) return;
           setDiscoveryUnavailable(discovery.discovery_unavailable);
           if (discovery.ok) {
             setModels(discovery.models);
@@ -87,7 +95,9 @@ export function RecognitionForm(props: {
             if (discovery.default_model && !discovery.models.some((m) => m.id === md)) {
               md = discovery.default_model;
               setModel(md);
-              onSaved(await saveRecognitionSettings(ep, md, nextCustom));
+              const refreshed = await saveRecognitionSettings(ep, md, nextCustom);
+              if (!active()) return;
+              onSaved(refreshed);
             }
           } else if (!discovery.discovery_unavailable) {
             setPill({ kind: "error", text: resultMessage(discovery.message, t) });
@@ -99,17 +109,21 @@ export function RecognitionForm(props: {
         }
 
         const resolved = await resolveRecognitionConnection();
+        if (!active()) return;
         setResult(resolved);
         setWarnings(resolved.warnings);
         if (resolved.ok) {
           setPill({ kind: "ok", text: resultMessage(resolved.message, t) });
           // Re-read settings so the profile-derived controls (path preference,
           // fallback model) reflect the freshly persisted profile.
-          onSaved(await getSettings());
+          const refreshed = await getSettings();
+          if (!active()) return;
+          onSaved(refreshed);
         } else {
           setPill({ kind: "error", text: resultMessage(resolved.message, t) });
         }
       } catch (e) {
+        if (!active()) return;
         setPill({ kind: "error", text: errorMessageFrom(e, t) });
       }
     },
@@ -124,12 +138,36 @@ export function RecognitionForm(props: {
   }
 
   useEffect(() => () => {
+    mounted.current = false;
+    requestSeq.current += 1;
     if (debounce.current) clearTimeout(debounce.current);
   }, []);
 
+  useEffect(() => {
+    const cancelPendingOnWindowBlur = () => {
+      if (debounce.current) clearTimeout(debounce.current);
+      requestSeq.current += 1;
+      setPill((current) =>
+        current.kind === "checking"
+          ? { kind: "idle", text: t("recform.connection.notConnected") }
+          : current,
+      );
+    };
+    window.addEventListener("blur", cancelPendingOnWindowBlur);
+    return () => window.removeEventListener("blur", cancelPendingOnWindowBlur);
+  }, [t]);
+
+  function runCascadeAfterFieldBlur() {
+    window.setTimeout(() => {
+      if (document.hasFocus()) {
+        void runCascade(endpoint, model, custom);
+      }
+    }, 0);
+  }
+
   function onKeyBlur() {
     if (apiKey.trim() === "" && !credentialPresent) return;
-    void runCascade(endpoint, model, custom);
+    runCascadeAfterFieldBlur();
   }
 
   function onToggleCustom(next: boolean) {
@@ -188,7 +226,7 @@ export function RecognitionForm(props: {
             value={endpoint}
             placeholder="https://api.openai.com/v1"
             onChange={(e) => setEndpoint(e.currentTarget.value)}
-            onBlur={() => void runCascade(endpoint, model, custom)}
+            onBlur={runCascadeAfterFieldBlur}
             spellCheck={false}
             autoCapitalize="off"
           />
@@ -242,7 +280,7 @@ export function RecognitionForm(props: {
             value={model}
             placeholder="gpt-4o-mini-transcribe"
             onChange={(e) => setModel(e.currentTarget.value)}
-            onBlur={() => void runCascade(endpoint, model, custom)}
+            onBlur={runCascadeAfterFieldBlur}
             spellCheck={false}
             autoCapitalize="off"
           />
