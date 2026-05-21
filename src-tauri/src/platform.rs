@@ -460,13 +460,21 @@ fn display_hotkey_label_with_style(binding: &str, style: &str) -> String {
 
 fn display_hotkey_part(part: &str, style: &str) -> String {
     match (style, part) {
-        ("macos", "CmdOrCtrl") => "Command".to_owned(),
-        ("macos", "Alt") | ("macos", "LAlt") | ("macos", "RAlt") => "Option".to_owned(),
-        ("macos", "Super") | ("macos", "LSuper") | ("macos", "RSuper") => "Command".to_owned(),
+        ("macos", "CmdOrCtrl") | ("macos", "Super") => "Command".to_owned(),
+        ("macos", "LSuper") => "左 Command".to_owned(),
+        ("macos", "RSuper") => "右 Command".to_owned(),
+        ("macos", "Alt") => "Option".to_owned(),
+        ("macos", "LAlt") => "左 Option".to_owned(),
+        ("macos", "RAlt") => "右 Option".to_owned(),
+        ("macos", "Control") => "Control".to_owned(),
+        ("macos", "LControl") => "左 Control".to_owned(),
+        ("macos", "RControl") => "右 Control".to_owned(),
+        ("macos", "Shift") => "Shift".to_owned(),
+        ("macos", "LShift") => "左 Shift".to_owned(),
+        ("macos", "RShift") => "右 Shift".to_owned(),
         ("windows", "CmdOrCtrl") => "Ctrl".to_owned(),
-        ("windows", "Control") | ("windows", "LControl") | ("windows", "RControl") => {
-            "Ctrl".to_owned()
-        }
+        ("windows", "Control") | ("windows", "LControl") => "Ctrl".to_owned(),
+        ("windows", "RControl") => "右 Ctrl".to_owned(),
         ("windows", "Super") | ("windows", "LSuper") | ("windows", "RSuper") => "Win".to_owned(),
         _ => generic_hotkey_part(part).to_owned(),
     }
@@ -523,6 +531,16 @@ mod tests {
         assert_eq!(
             display_hotkey_label_with_style("RControl+Space", "generic"),
             "Right Ctrl+Space"
+        );
+    }
+
+    #[test]
+    fn macos_marks_side_specific_modifiers() {
+        assert_eq!(display_hotkey_label_with_style("RSuper", "macos"), "右 Command");
+        assert_eq!(display_hotkey_label_with_style("RAlt", "macos"), "右 Option");
+        assert_eq!(
+            display_hotkey_label_with_style("RControl", "macos"),
+            "右 Control"
         );
     }
 }

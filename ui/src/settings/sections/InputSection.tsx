@@ -368,44 +368,36 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
           </button>
         </Field>
 
-        {style === "macos" && !capturing && (
+        {style === "macos" && !capturing && !pending && (
           <Field label="Quick pick" hint="單一右側修飾鍵，最適合按住說話。">
             <div className="hotkey-presets">
-              <button type="button" onClick={() => pickPreset("RSuper")} disabled={busy}>
-                右 ⌘ Cmd
-              </button>
-              <button type="button" onClick={() => pickPreset("RAlt")} disabled={busy}>
-                右 ⌥ Option
-              </button>
-              <button type="button" onClick={() => pickPreset("RControl")} disabled={busy}>
-                右 ⌃ Ctrl
-              </button>
+              {(["RSuper", "RAlt", "RControl"] as const).map((token) => (
+                <button key={token} type="button" onClick={() => pickPreset(token)} disabled={busy}>
+                  {displayHotkeyLabel(token, style)}
+                </button>
+              ))}
             </div>
           </Field>
         )}
 
-        {pending && (
-          <div className="section-toolbar">
-            <button className="primary" onClick={save} disabled={!canSave || busy}>
-              儲存
-            </button>
-            <button onClick={discard} disabled={busy}>
-              {validation?.ok ? "放棄候選" : "重新錄製"}
-            </button>
-          </div>
-        )}
-
-        <Field label="Backend">
-          <code>{settings.hotkey_backend_preference}</code>
-        </Field>
-
-        {!capturing && !pending && (
-          <div className="section-toolbar">
-            <button onClick={reset} disabled={busy}>
-              重設為預設
-            </button>
-          </div>
-        )}
+        <div className="section-toolbar">
+          {pending ? (
+            <>
+              <button className="primary" onClick={save} disabled={!canSave || busy}>
+                儲存
+              </button>
+              <button onClick={discard} disabled={busy}>
+                {validation?.ok ? "放棄" : "重新錄製"}
+              </button>
+            </>
+          ) : (
+            !capturing && (
+              <button onClick={reset} disabled={busy}>
+                重設為預設
+              </button>
+            )
+          )}
+        </div>
 
         {message && <p className={messageInvalid ? "field-error" : "muted"}>{message}</p>}
 
@@ -460,13 +452,29 @@ function displayHotkeyPart(part: string, style: string): string {
     switch (part) {
       case "CmdOrCtrl":
       case "Super":
-      case "LSuper":
-      case "RSuper":
         return "Command";
+      case "LSuper":
+        return "左 Command";
+      case "RSuper":
+        return "右 Command";
       case "Alt":
-      case "LAlt":
-      case "RAlt":
         return "Option";
+      case "LAlt":
+        return "左 Option";
+      case "RAlt":
+        return "右 Option";
+      case "Control":
+        return "Control";
+      case "LControl":
+        return "左 Control";
+      case "RControl":
+        return "右 Control";
+      case "Shift":
+        return "Shift";
+      case "LShift":
+        return "左 Shift";
+      case "RShift":
+        return "右 Shift";
     }
   }
   if (style === "windows") {
@@ -474,8 +482,9 @@ function displayHotkeyPart(part: string, style: string): string {
       case "CmdOrCtrl":
       case "Control":
       case "LControl":
-      case "RControl":
         return "Ctrl";
+      case "RControl":
+        return "右 Ctrl";
       case "Super":
       case "LSuper":
       case "RSuper":
