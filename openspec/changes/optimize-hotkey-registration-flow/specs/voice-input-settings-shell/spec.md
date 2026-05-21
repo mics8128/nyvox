@@ -23,6 +23,6 @@ The settings shell SHALL present hotkey setup as a record-in-place field with a 
 - **WHEN** the user reaches the onboarding hotkey step
 - **THEN** the same record-in-place field, live preview, and capture rules are presented as in settings
 
-#### Scenario: macOS bare-modifier quick picks
-- **WHEN** a macOS user views hotkey setup
-- **THEN** the shell offers quick-pick controls for the supported bare right-side modifiers (right Command, right Option, right Control) that set a pending candidate directly, because the WebView cannot record a side-specific bare modifier
+#### Scenario: Record a bare right-side modifier on macOS
+- **WHEN** a macOS user records a single right-side modifier (right Command, right Option, or right Control) in the binding field
+- **THEN** the field captures it as that side-specific modifier and shows a side-specific label (e.g. 右 Command), while a multi-key chord normalizes its modifiers to the generic standard-shortcut form

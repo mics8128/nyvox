@@ -302,25 +302,6 @@ button.ghost {
   cursor: not-allowed;
 }
 
-.hotkey-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.hotkey-presets button {
-  background: var(--bg-input);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 6px 12px;
-}
-
-.hotkey-presets button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .field-error {
   margin: 0;
   font-size: 0.85rem;

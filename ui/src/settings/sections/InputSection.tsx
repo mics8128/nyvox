@@ -287,15 +287,6 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     }
   }
 
-  // macOS bare right-side modifiers cannot be recorded in the WebView (it maps
-  // both Command keys to one token), so they are offered as direct presets.
-  function pickPreset(token: string) {
-    if (busy || capturing) return;
-    setLiveChord("");
-    setMessage(null);
-    setCandidate(token);
-  }
-
   function discard() {
     setCandidate(null);
     setValidation(null);
@@ -367,18 +358,6 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
             <span className="hotkey-recorder-tag">{tagText}</span>
           </button>
         </Field>
-
-        {style === "macos" && !capturing && !pending && (
-          <Field label="Quick pick" hint="單一右側修飾鍵，最適合按住說話。">
-            <div className="hotkey-presets">
-              {(["RSuper", "RAlt", "RControl"] as const).map((token) => (
-                <button key={token} type="button" onClick={() => pickPreset(token)} disabled={busy}>
-                  {displayHotkeyLabel(token, style)}
-                </button>
-              ))}
-            </div>
-          </Field>
-        )}
 
         <div className="section-toolbar">
           {pending ? (

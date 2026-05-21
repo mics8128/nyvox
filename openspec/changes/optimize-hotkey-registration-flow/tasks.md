@@ -28,7 +28,7 @@
 
 - [x] 5.1 Rewire the macOS CGEventTap to activate on bare right-side modifiers (right Command, right Option, right Control) via flagsChanged press/release; remove CapsLock support.
 - [x] 5.2 Accept these bindings in validation on macOS (and stop treating right `Super`/Command as a Windows key on macOS); keep the Windows low-level set unchanged.
-- [x] 5.3 Add macOS quick-pick presets (right ⌘ / right ⌥ / right ⌃) in the settings/onboarding hotkey field, since the WebView cannot record a side-specific bare modifier.
+- [x] 5.3 Record bare right-side modifiers directly in the hotkey field (keep the Command side for a single modifier; normalize chords to the standard backend).
 
 ## 6. Terminology and dead code
 
@@ -40,4 +40,4 @@
 - [x] 7.1 Run `cargo test --workspace` (passed) and `cargo clippy` (clean).
 - [x] 7.2 Run `pnpm --dir ui build` (passed).
 - [x] 7.3 Run `openspec validate --all --strict` (passed).
-- [ ] 7.4 Manually verify on macOS: standard chord, right ⌘ / right ⌥ presets (push-to-talk), live preview, capture-time validation, reset. (Windows low-level/progress path unverified on this machine.)
+- [ ] 7.4 Manually verify on macOS: standard chord, recording a single right Command/Option (push-to-talk), live preview, capture-time validation, reset. (Windows low-level/progress path unverified on this machine.)
