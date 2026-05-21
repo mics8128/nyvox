@@ -13,4 +13,4 @@
 ## 3. Validation
 
 - [x] 3.1 `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm --dir ui build`, `openspec validate --all --strict`.
-- [ ] 3.2 Manual: a near-silent take and a single click/bump produce NO transcript (no prompt echo); normal speech — including quiet and sparse speech — still transcribes correctly.
+- [x] 3.2 Manual: a near-silent take and a single click/bump produce NO transcript (no prompt echo); normal speech — including quiet and sparse speech — still transcribes correctly. Confirmed by the user.
