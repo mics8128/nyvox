@@ -228,6 +228,16 @@ export type ConnectionTestResult = {
   from_catalog: boolean;
 };
 
+// One-shot result of the consolidated connect flow (mirror Rust
+// ConnectRecognitionResult): updated settings, discovered models, and the
+// capability resolution — returned by a single `connect_recognition` call.
+export type ConnectRecognitionResult = {
+  settings: UiSettings;
+  models: ModelChoice[];
+  discovery_unavailable: boolean;
+  connection: ConnectionTestResult;
+};
+
 export type RealtimeStreamingTestResult = {
   ok: boolean;
   status: string;

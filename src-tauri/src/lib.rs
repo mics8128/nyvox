@@ -304,6 +304,18 @@ struct ConnectionTestResult {
     from_catalog: bool,
 }
 
+/// One-shot result for the consolidated `connect_recognition` flow: the updated
+/// settings, the discovered model list (empty for custom endpoints / unavailable
+/// discovery), and the capability resolution. The frontend awaits this single
+/// call instead of orchestrating save → discover → resolve itself.
+#[derive(Clone, Debug, Serialize)]
+struct ConnectRecognitionResult {
+    settings: UiSettings,
+    models: Vec<ModelChoice>,
+    discovery_unavailable: bool,
+    connection: ConnectionTestResult,
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct RealtimeStreamingTestResult {
     ok: bool,
@@ -1962,6 +1974,78 @@ async fn resolve_recognition_connection(app: AppHandle) -> ConnectionTestResult 
     ConnectionTestResult::from_report(report)
 }
 
+/// Consolidated connect flow: persist the API key (when provided) and the
+/// endpoint/model, discover models (OpenAI path), then resolve capability and
+/// persist the profile — all in one awaited call. The UI no longer orchestrates
+/// save → discover → resolve itself, so it cannot get stuck mid-cascade; each
+/// network step is bounded by the existing backend timeouts.
+#[tauri::command]
+async fn connect_recognition(
+    app: AppHandle,
+    endpoint_base_url: String,
+    model: String,
+    custom_endpoint: Option<bool>,
+    api_key: Option<String>,
+) -> Result<ConnectRecognitionResult, String> {
+    // 1. Persist the key first when the user typed one (cleared from JS after).
+    if let Some(key) = api_key {
+        if !key.trim().is_empty() {
+            save_api_key(app.clone(), key)?;
+        }
+    }
+    // 2. Persist endpoint/model (validates non-empty; clears a stale profile).
+    let custom = custom_endpoint.unwrap_or(false);
+    save_recognition_settings(app.clone(), endpoint_base_url.clone(), model, custom_endpoint)?;
+
+    // 3. Discover models on the OpenAI path; custom endpoints use manual entry.
+    let mut models = Vec::new();
+    let mut discovery_unavailable = false;
+    if !custom {
+        let discovery = discover_models(app.clone()).await;
+        discovery_unavailable = discovery.discovery_unavailable;
+        if discovery.ok {
+            models = discovery.models;
+            // Don't resolve a profile for a model the account can't use: if the
+            // saved model isn't offered, switch to the recommended one first.
+            if let Some(default_model) = discovery.default_model {
+                let saved = load_settings(&app).model;
+                if !models.iter().any(|m| m.id == saved) {
+                    save_recognition_settings(
+                        app.clone(),
+                        endpoint_base_url.clone(),
+                        default_model,
+                        custom_endpoint,
+                    )?;
+                }
+            }
+        } else if !discovery.discovery_unavailable {
+            // A hard discovery failure (auth / quota) is the connection result.
+            return Ok(ConnectRecognitionResult {
+                settings: to_ui_settings_with_app(Some(&app), load_settings(&app)),
+                models,
+                discovery_unavailable,
+                connection: ConnectionTestResult {
+                    ok: false,
+                    classification: None,
+                    error_code: discovery.error_code,
+                    message: discovery.message,
+                    warnings: Vec::new(),
+                    from_catalog: false,
+                },
+            });
+        }
+    }
+
+    // 4. Resolve capability + persist the profile, then return the fresh state.
+    let connection = resolve_recognition_connection(app.clone()).await;
+    Ok(ConnectRecognitionResult {
+        settings: to_ui_settings_with_app(Some(&app), load_settings(&app)),
+        models,
+        discovery_unavailable,
+        connection,
+    })
+}
+
 /// Non-empty trimmed prompt, or None so the provider receives no prompt.
 fn prompt_option(settings: &VoiceInputSettings) -> Option<String> {
     let trimmed = settings.prompt.trim();
@@ -2807,6 +2891,7 @@ pub fn run() {
             delete_api_key,
             discover_models,
             resolve_recognition_connection,
+            connect_recognition,
             test_realtime_streaming,
             // HUD window
             show_hud,

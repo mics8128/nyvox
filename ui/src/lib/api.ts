@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ConnectionTestResult,
+  ConnectRecognitionResult,
   DiscoverModelsResult,
   HotkeyValidation,
   RealtimeStreamingTestResult,
@@ -175,6 +176,24 @@ export function discoverModels(): Promise<DiscoverModelsResult> {
 // Returns a plain-language result. Reflects persisted settings, so save first.
 export function resolveRecognitionConnection(): Promise<ConnectionTestResult> {
   return invoke<ConnectionTestResult>("resolve_recognition_connection");
+}
+
+// Consolidated connect flow: persists the key (when given) + endpoint/model,
+// discovers models (OpenAI path), then resolves capability — in one awaited
+// call. Replaces the UI-side save → discover → resolve cascade. The API key is
+// stored by the backend and never read back into JS.
+export function connectRecognition(args: {
+  endpointBaseUrl: string;
+  model: string;
+  customEndpoint?: boolean;
+  apiKey?: string;
+}): Promise<ConnectRecognitionResult> {
+  return invoke<ConnectRecognitionResult>("connect_recognition", {
+    endpointBaseUrl: args.endpointBaseUrl,
+    model: args.model,
+    customEndpoint: args.customEndpoint,
+    apiKey: args.apiKey,
+  });
 }
 
 export function testRealtimeStreaming(): Promise<RealtimeStreamingTestResult> {

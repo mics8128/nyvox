@@ -1,20 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  discoverModels,
-  getSettings,
-  resolveRecognitionConnection,
+  connectRecognition,
   saveApiKey,
   saveFallbackModel,
   savePathPreference,
   saveRecognitionPrompt,
   saveRecognitionSettings,
 } from "../lib/api";
-import type {
-  ConnectionTestResult,
-  DiscoverModelsResult,
-  ModelChoice,
-  UiSettings,
-} from "../lib/types";
+import type { ConnectionTestResult, ModelChoice, UiSettings } from "../lib/types";
 import { useT, type Translate } from "../i18n";
 import { errorMessageFrom, resultMessage } from "../lib/errors";
 import { Button, cx, SegmentedControl, Select, SelectItem, TextInput, Textarea } from "./components";
@@ -41,10 +34,6 @@ function FormRow(props: { label: string; htmlFor?: string; children: ReactNode }
 }
 
 const DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1";
-// Debounce for the reactive validate-and-discover cascade.
-const REACTIVE_DELAY_MS = 600;
-const CONNECTION_TIMEOUT_MS = 20_000;
-const CONNECTION_TIMEOUT_CODE = "connection-timeout";
 
 type Pill = { kind: "idle" | "checking" | "ok" | "warn" | "error"; text: string };
 
@@ -73,195 +62,122 @@ export function RecognitionForm(props: {
   const [result, setResult] = useState<ConnectionTestResult | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
 
-  const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const requestSeq = useRef(0);
+  const latestRun = useRef(0);
   const mounted = useRef(true);
 
-  function connectionTimedOut(error: unknown) {
-    return error instanceof Error && error.message === CONNECTION_TIMEOUT_CODE;
-  }
-
-  function resolveWithTimeout(): Promise<ConnectionTestResult> {
-    return Promise.race([
-      resolveRecognitionConnection(),
-      new Promise<ConnectionTestResult>((_, reject) => {
-        window.setTimeout(() => reject(new Error(CONNECTION_TIMEOUT_CODE)), CONNECTION_TIMEOUT_MS);
-      }),
-    ]);
-  }
-
-  // The single reactive cascade: persist key (when entered) + endpoint + model,
-  // discover models (auth + reachability + list), then resolve capability and
-  // persist the profile. Surfaces a live pill and a plain-language result.
-  const runCascade = useCallback(
+  // Single-flight connect: ONE awaited backend call (`connect_recognition`)
+  // persists the key + endpoint/model, discovers models, and resolves capability.
+  // A run only no-ops when a newer run supersedes it — and that newer run sets
+  // the terminal pill — so the pill can never get stuck on "Connecting…".
+  const connect = useCallback(
     async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
-      const seq = ++requestSeq.current;
-      const active = () => mounted.current && seq === requestSeq.current;
       const ep = nextEndpoint.trim();
-      let md = nextModel.trim();
+      const md = nextModel.trim();
       if (ep === "" || md === "") {
-        if (!active()) return;
         setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
         return;
       }
+      const runId = ++latestRun.current;
+      const current = () => mounted.current && runId === latestRun.current;
       setPill({ kind: "checking", text: t("recform.connection.connecting") });
       setResult(null);
       setWarnings([]);
       try {
         const key = apiKey.trim();
-        if (key !== "") {
-          await saveApiKey(key);
-          if (!active()) return;
-          setApiKey("");
-        }
-        const updated = await saveRecognitionSettings(ep, md, nextCustom);
-        if (!active()) return;
-        onSaved(updated);
-
-        // OpenAI uses a catalog-filtered dropdown from /v1/models; custom
-        // endpoints use manual model entry, so skip discovery there.
-        if (!nextCustom) {
-          const discovery: DiscoverModelsResult = await discoverModels();
-          if (!active()) return;
-          setDiscoveryUnavailable(discovery.discovery_unavailable);
-          if (discovery.ok) {
-            setModels(discovery.models);
-            // Don't resolve/persist a profile for a model the account can't use:
-            // if the saved model isn't in the discovered list, switch to the
-            // recommended available one before resolving.
-            if (discovery.default_model && !discovery.models.some((m) => m.id === md)) {
-              md = discovery.default_model;
-              setModel(md);
-              const refreshed = await saveRecognitionSettings(ep, md, nextCustom);
-              if (!active()) return;
-              onSaved(refreshed);
-            }
-          } else if (!discovery.discovery_unavailable) {
-            setPill({ kind: "error", text: resultMessage(discovery.message, t) });
-            return;
-          }
-        } else {
-          setModels([]);
-          setDiscoveryUnavailable(false);
-        }
-
-        const resolved = await resolveWithTimeout();
-        if (!active()) return;
-        setResult(resolved);
-        setWarnings(resolved.warnings);
-        if (resolved.ok) {
-          setPill({ kind: "ok", text: resultMessage(resolved.message, t) });
-          // Re-read settings so the profile-derived controls (path preference,
-          // fallback model) reflect the freshly persisted profile.
-          const refreshed = await getSettings();
-          if (!active()) return;
-          onSaved(refreshed);
-        } else {
-          setPill({ kind: "error", text: resultMessage(resolved.message, t) });
-        }
-      } catch (e) {
-        if (!active()) return;
-        setPill({
-          kind: "error",
-          text: connectionTimedOut(e)
-            ? t("recform.connection.timeout")
-            : errorMessageFrom(e, t),
+        const res = await connectRecognition({
+          endpointBaseUrl: ep,
+          model: md,
+          customEndpoint: nextCustom,
+          apiKey: key === "" ? undefined : key,
         });
-      }
-    },
-    [apiKey, onSaved, t],
-  );
-
-  const saveDraft = useCallback(
-    async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
-      const seq = ++requestSeq.current;
-      const active = () => mounted.current && seq === requestSeq.current;
-      const ep = nextEndpoint.trim();
-      const md = nextModel.trim();
-      if (ep === "" || md === "") {
-        if (!active()) return;
-        setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
-        return;
-      }
-      try {
-        const key = apiKey.trim();
-        if (key !== "") {
-          await saveApiKey(key);
-          if (!active()) return;
-          setApiKey("");
-        }
-        const updated = await saveRecognitionSettings(ep, md, nextCustom);
-        if (!active()) return;
-        onSaved(updated);
-        setResult(null);
-        setWarnings([]);
-        setPill({ kind: "warn", text: t("recform.connection.savedNeedsTest") });
+        if (!current()) return;
+        if (key !== "") setApiKey("");
+        onSaved(res.settings);
+        setModel(res.settings.model);
+        setModels(res.models);
+        setDiscoveryUnavailable(res.discovery_unavailable);
+        setResult(res.connection);
+        setWarnings(res.connection.warnings);
+        setPill({
+          kind: res.connection.ok ? "ok" : "error",
+          text: resultMessage(res.connection.message, t),
+        });
       } catch (e) {
-        if (!active()) return;
+        if (!current()) return;
         setPill({ kind: "error", text: errorMessageFrom(e, t) });
       }
     },
     [apiKey, onSaved, t],
   );
 
-  function scheduleCascade(nextEndpoint: string, nextModel: string, nextCustom: boolean) {
-    if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => {
-      void runCascade(nextEndpoint, nextModel, nextCustom);
-    }, REACTIVE_DELAY_MS);
-  }
-
-  useEffect(() => () => {
-    mounted.current = false;
-    requestSeq.current += 1;
-    if (debounce.current) clearTimeout(debounce.current);
-  }, []);
-
-  useEffect(() => {
-    const cancelPendingOnWindowBlur = () => {
-      if (debounce.current) clearTimeout(debounce.current);
-      requestSeq.current += 1;
-      setPill((current) =>
-        current.kind === "checking"
-          ? { kind: "idle", text: t("recform.connection.notConnected") }
-          : current,
-      );
-    };
-    window.addEventListener("blur", cancelPendingOnWindowBlur);
-    return () => window.removeEventListener("blur", cancelPendingOnWindowBlur);
-  }, [t]);
-
-  function runCascadeAfterFieldBlur() {
-    window.setTimeout(() => {
-      if (document.hasFocus()) {
-        if (custom) {
-          void saveDraft(endpoint, model, custom);
-        } else {
-          void runCascade(endpoint, model, custom);
-        }
+  // Custom endpoints use manual model entry, so a field blur just persists the
+  // draft (key + endpoint/model) without probing; the user runs Test explicitly.
+  const saveOnly = useCallback(
+    async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
+      const ep = nextEndpoint.trim();
+      const md = nextModel.trim();
+      if (ep === "" || md === "") {
+        setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
+        return;
       }
+      const runId = ++latestRun.current;
+      const current = () => mounted.current && runId === latestRun.current;
+      try {
+        const key = apiKey.trim();
+        if (key !== "") {
+          await saveApiKey(key);
+          if (!current()) return;
+          setApiKey("");
+        }
+        const updated = await saveRecognitionSettings(ep, md, nextCustom);
+        if (!current()) return;
+        onSaved(updated);
+        setResult(null);
+        setWarnings([]);
+        setPill({ kind: "warn", text: t("recform.connection.savedNeedsTest") });
+      } catch (e) {
+        if (!current()) return;
+        setPill({ kind: "error", text: errorMessageFrom(e, t) });
+      }
+    },
+    [apiKey, onSaved, t],
+  );
+
+  // On unmount, supersede any in-flight run so it cannot touch state afterwards.
+  useEffect(
+    () => () => {
+      mounted.current = false;
+      latestRun.current += 1;
+    },
+    [],
+  );
+
+  // Defer so a click that moved focus (e.g. the Test button) wins first; skip
+  // when the window itself lost focus. Custom = save-only; OpenAI = connect.
+  function onFieldBlur() {
+    window.setTimeout(() => {
+      if (!document.hasFocus()) return;
+      if (custom) void saveOnly(endpoint, model, custom);
+      else void connect(endpoint, model, custom);
     }, 0);
   }
 
   function onKeyBlur() {
     if (apiKey.trim() === "" && !credentialPresent) return;
-    runCascadeAfterFieldBlur();
+    onFieldBlur();
   }
 
   function onToggleCustom(next: boolean) {
     setCustom(next);
     const nextEndpoint = next ? endpoint : DEFAULT_OPENAI_ENDPOINT;
     if (!next) setEndpoint(DEFAULT_OPENAI_ENDPOINT);
-    if (next) {
-      void saveDraft(nextEndpoint, model, next);
-    } else {
-      scheduleCascade(nextEndpoint, model, next);
-    }
+    if (next) void saveOnly(nextEndpoint, model, next);
+    else void connect(nextEndpoint, model, next);
   }
 
   function onSelectModel(id: string) {
     setModel(id);
-    void runCascade(endpoint, id, custom);
+    void connect(endpoint, id, custom);
   }
 
   async function onPathPreference(preference: "robust" | "realtime") {
@@ -303,7 +219,7 @@ export function RecognitionForm(props: {
             value={endpoint}
             placeholder="https://api.openai.com/v1"
             onChange={(e) => setEndpoint(e.currentTarget.value)}
-            onBlur={runCascadeAfterFieldBlur}
+            onBlur={onFieldBlur}
             spellCheck={false}
             autoCapitalize="off"
           />
@@ -345,7 +261,7 @@ export function RecognitionForm(props: {
           <Button
             type="button"
             disabled={pill.kind === "checking"}
-            onClick={() => void runCascade(endpoint, model, custom)}
+            onClick={() => void connect(endpoint, model, custom)}
           >
             {t("recform.connection.test")}
           </Button>
@@ -371,7 +287,7 @@ export function RecognitionForm(props: {
             value={model}
             placeholder="gpt-4o-mini-transcribe"
             onChange={(e) => setModel(e.currentTarget.value)}
-            onBlur={runCascadeAfterFieldBlur}
+            onBlur={onFieldBlur}
             spellCheck={false}
             autoCapitalize="off"
           />
