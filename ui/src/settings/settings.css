@@ -245,17 +245,86 @@ button.ghost {
   cursor: not-allowed;
 }
 
-.hotkey-candidate {
-  display: inline-flex;
+.hotkey-recorder {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 32px;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
 }
 
-.hotkey-candidate span {
-  color: var(--warn);
-  font-size: 0.78rem;
+.hotkey-recorder code {
+  font-size: 0.95rem;
+}
+
+.hotkey-recorder-tag {
+  font-size: 0.74rem;
+  color: var(--text-faint);
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.hotkey-recorder.is-recording {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.hotkey-recorder.is-recording .hotkey-recorder-tag {
+  color: var(--accent);
+}
+
+.hotkey-recorder.is-pending {
+  border-color: var(--warn);
+}
+
+.hotkey-recorder.is-pending .hotkey-recorder-tag {
+  color: var(--warn);
+}
+
+.hotkey-recorder.is-invalid {
+  border-color: var(--bad);
+}
+
+.hotkey-recorder.is-invalid .hotkey-recorder-tag {
+  color: var(--bad);
+}
+
+.hotkey-recorder:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.field-error {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--bad);
+}
+
+.hotkey-rules {
+  margin-top: 4px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.hotkey-rules summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.hotkey-rules ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 /* ---- Recognition form ---- */

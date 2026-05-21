@@ -17,6 +17,14 @@ export type UiEndpointProfile = {
   capability_label: string;
 };
 
+// Result of validating a captured hotkey candidate (mirror Rust HotkeyValidation).
+export type HotkeyValidation = {
+  ok: boolean;
+  normalized: string | null;
+  label: string | null;
+  error: string | null;
+};
+
 export type UiSettings = {
   activation_mode: string;
   hotkey: string;

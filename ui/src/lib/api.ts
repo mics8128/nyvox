@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   ConnectionTestResult,
   DiscoverModelsResult,
+  HotkeyValidation,
   RealtimeStreamingTestResult,
   UiDiagnostics,
   UiSettings,
@@ -102,8 +103,10 @@ export function resetHotkeyBinding(): Promise<UiSettings> {
   return invoke<UiSettings>("reset_hotkey_binding");
 }
 
-export function captureHotkeyBinding(): Promise<string> {
-  return invoke<string>("capture_hotkey_binding");
+// Validate a captured candidate (reserved/unsupported rules live in Rust) without
+// registering or saving it, so the UI can show the reason the instant capture ends.
+export function validateHotkeyBinding(binding: string): Promise<HotkeyValidation> {
+  return invoke<HotkeyValidation>("validate_hotkey_binding", { binding });
 }
 
 export function startHotkeyCapture(): Promise<void> {

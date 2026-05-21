@@ -6,24 +6,44 @@ import {
   saveActivationMode,
   saveHotkeyBinding,
   startHotkeyCapture,
+  validateHotkeyBinding,
 } from "../../lib/api";
-import type { UiSettings } from "../../lib/types";
+import type { HotkeyValidation, UiSettings } from "../../lib/types";
 import { Card, Field, Section } from "../components";
 
 export function InputSection(props: { settings: UiSettings; onSettingsChange?: (settings: UiSettings) => void }) {
   const { settings } = props;
   const browserCaptureEnabled = settings.hotkey_capture_strategy === "webview";
+  const style = settings.hotkey_label_style;
   const [busy, setBusy] = useState(false);
   const [candidate, setCandidate] = useState<string | null>(null);
+  const [validation, setValidation] = useState<HotkeyValidation | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const [liveChord, setLiveChord] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const captureActiveRef = useRef(false);
   const pressedRef = useRef<Map<string, string>>(new Map());
   const seenRef = useRef<string[]>([]);
   const finishTimerRef = useRef<number | null>(null);
-  const shownBinding = candidate
-    ? displayHotkeyLabel(candidate, settings.hotkey_label_style)
-    : settings.hotkey_binding_label || displayHotkeyLabel(settings.hotkey_binding || settings.hotkey, settings.hotkey_label_style);
+
+  const pending = candidate !== null;
+  const canSave = pending && validation?.ok === true && !capturing;
+  const recorderState = capturing ? "recording" : pending ? (validation?.ok ? "pending" : "invalid") : "idle";
+  const activeLabel =
+    settings.hotkey_binding_label || displayHotkeyLabel(settings.hotkey_binding || settings.hotkey, style);
+  const fieldText = capturing
+    ? liveChord || "按下要使用的快捷鍵…"
+    : pending
+      ? validation?.label ?? displayHotkeyLabel(candidate ?? "", style)
+      : activeLabel;
+  const tagText =
+    recorderState === "recording"
+      ? "錄製中 · Esc 取消"
+      : recorderState === "pending"
+        ? "待儲存"
+        : recorderState === "invalid"
+          ? "無法使用"
+          : "點擊以重新錄製";
 
   async function changeMode(mode: "push-to-talk" | "toggle") {
     if (mode === settings.activation_mode || busy) return;
@@ -34,6 +54,43 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       setBusy(false);
     }
   }
+
+  // Validate a captured candidate at capture time (rules live in Rust), so the
+  // reserved/unsupported reason shows before the user presses save.
+  useEffect(() => {
+    if (!candidate) {
+      setValidation(null);
+      return;
+    }
+    let cancelled = false;
+    void validateHotkeyBinding(candidate)
+      .then((result) => {
+        if (cancelled) return;
+        setValidation(result);
+        setMessage(result.ok ? "已捕捉，按儲存後才會套用" : result.error ?? "這組快捷鍵無法使用");
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [candidate]);
+
+  // Native capture path streams the in-progress chord for live preview.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<{ chord: string }>("hotkey-capture-progress", (event) => {
+      if (disposed || !captureActiveRef.current) return;
+      setLiveChord(displayHotkeyLabel(event.payload.chord, style));
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [style]);
 
   useEffect(() => {
     let disposed = false;
@@ -48,11 +105,12 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         captureActiveRef.current = false;
         pressedRef.current.clear();
         seenRef.current = [];
+        setLiveChord("");
         if (event.payload.ok && event.payload.binding) {
           setCandidate(event.payload.binding);
-          setMessage("已捕捉，按儲存後才會套用");
         } else {
-          setMessage(event.payload.error || "熱鍵捕捉失敗");
+          setCandidate(null);
+          setMessage(event.payload.error || "快捷鍵捕捉失敗");
         }
       },
     ).then((cleanup) => {
@@ -68,6 +126,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     };
   }, []);
 
+  // WebView capture path: build the chord locally and preview it live.
   useEffect(() => {
     if (!capturing || !browserCaptureEnabled) {
       return;
@@ -86,18 +145,24 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       }
     }
 
+    function previewLive() {
+      const chord = normalizeBrowserBinding(seenRef.current.join("+"));
+      setLiveChord(chord ? displayHotkeyLabel(chord, style) : "");
+    }
+
     function finish(binding: string | null, error?: string) {
       clearFinishTimer();
       captureActiveRef.current = false;
       pressedRef.current.clear();
       seenRef.current = [];
       setCapturing(false);
+      setLiveChord("");
       void cancelHotkeyCapture();
       if (binding) {
         setCandidate(normalizeBrowserBinding(binding));
-        setMessage("已捕捉，按儲存後才會套用");
       } else {
-        setMessage(error ?? "已取消熱鍵捕捉");
+        setCandidate(null);
+        setMessage(error ?? "已取消快捷鍵捕捉");
       }
     }
 
@@ -132,6 +197,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       }
       pressedRef.current.set(event.code || token, token);
       remember(token);
+      previewLive();
     }
 
     function onKeyUp(event: KeyboardEvent) {
@@ -144,6 +210,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         remember(token);
         pressedRef.current.delete(event.code || token);
       }
+      previewLive();
       if (seenRef.current.length > 0 && pressedRef.current.size === 0) {
         scheduleFinish();
       }
@@ -162,45 +229,19 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       window.removeEventListener("keydown", onKeyDown, { capture: true });
       window.removeEventListener("keyup", onKeyUp, { capture: true });
     };
-  }, [capturing, browserCaptureEnabled]);
+  }, [capturing, browserCaptureEnabled, style]);
 
-  async function save() {
-    if (!candidate) {
-      return;
-    }
-    setMessage(null);
-    try {
-      const updated = await saveHotkeyBinding(candidate);
-      props.onSettingsChange?.(updated);
-      setCandidate(null);
-      setMessage("已儲存");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  async function reset() {
-    setMessage(null);
-    try {
-      const updated = await resetHotkeyBinding();
-      props.onSettingsChange?.(updated);
-      setCandidate(null);
-      setMessage("已重設");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  async function captureNative() {
+  async function startCapture() {
     pressedRef.current.clear();
     seenRef.current = [];
     setCandidate(null);
-    setMessage("正在啟動熱鍵捕捉");
+    setValidation(null);
+    setLiveChord("");
+    setMessage(null);
     try {
       await startHotkeyCapture();
       captureActiveRef.current = true;
       setCapturing(true);
-      setMessage("按下要捕捉的實體按鍵");
     } catch (error) {
       captureActiveRef.current = false;
       setCapturing(false);
@@ -208,11 +249,72 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     }
   }
 
+  function stopCapture() {
+    captureActiveRef.current = false;
+    pressedRef.current.clear();
+    seenRef.current = [];
+    setCapturing(false);
+    setLiveChord("");
+    void cancelHotkeyCapture();
+    setMessage("已取消快捷鍵捕捉");
+  }
+
+  function onRecorderClick() {
+    if (busy) return;
+    if (capturing) {
+      stopCapture();
+    } else {
+      void startCapture();
+    }
+  }
+
+  function discard() {
+    setCandidate(null);
+    setValidation(null);
+    setLiveChord("");
+    setMessage(null);
+  }
+
+  async function save() {
+    if (!candidate || !canSave) {
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      const updated = await saveHotkeyBinding(candidate);
+      props.onSettingsChange?.(updated);
+      setCandidate(null);
+      setValidation(null);
+      setMessage("已儲存");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reset() {
+    if (capturing) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const updated = await resetHotkeyBinding();
+      props.onSettingsChange?.(updated);
+      setCandidate(null);
+      setValidation(null);
+      setMessage("已重設為預設快捷鍵");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const messageInvalid = recorderState === "invalid" || (validation !== null && !validation.ok);
+
   return (
-    <Section
-      title="Input"
-      description="檢視啟動熱鍵與音訊擷取相關設定。"
-    >
+    <Section title="Input" description="設定啟動語音輸入的快捷鍵與擷取行為。">
       <Card title="Hotkey">
         <Field label="Activation mode" hint="按住說話（push-to-talk）或按一下開始、再按停止（toggle）。">
           <select
@@ -224,31 +326,52 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
             <option value="toggle">toggle</option>
           </select>
         </Field>
-        <Field label="Active binding" hint="啟動語音輸入的快捷鍵組。">
-          <code>{settings.hotkey_binding_label || settings.hotkey}</code>
+
+        <Field label="Activation binding" hint="點擊欄位後按下要使用的快捷鍵；錄製中按 Esc 取消。">
+          <button
+            type="button"
+            className={`hotkey-recorder is-${recorderState}`}
+            onClick={onRecorderClick}
+            disabled={busy}
+            aria-pressed={capturing}
+          >
+            <code>{fieldText}</code>
+            <span className="hotkey-recorder-tag">{tagText}</span>
+          </button>
         </Field>
-        <Field label="Backend preference">
+
+        {pending && (
+          <div className="section-toolbar">
+            <button className="primary" onClick={save} disabled={!canSave || busy}>
+              儲存
+            </button>
+            <button onClick={discard} disabled={busy}>
+              {validation?.ok ? "放棄候選" : "重新錄製"}
+            </button>
+          </div>
+        )}
+
+        <Field label="Backend">
           <code>{settings.hotkey_backend_preference}</code>
         </Field>
-        <Field label="Candidate">
-          <div className={candidate ? "hotkey-candidate is-pending" : "hotkey-candidate"}>
-            <code>{shownBinding}</code>
-            {candidate && <span>pending</span>}
+
+        {!capturing && !pending && (
+          <div className="section-toolbar">
+            <button onClick={reset} disabled={busy}>
+              重設為預設
+            </button>
           </div>
-        </Field>
-        <div className="section-toolbar">
-          <button onClick={captureNative} disabled={capturing}>
-            {capturing ? "捕捉中" : "捕捉新熱鍵"}
-          </button>
-          <button className="primary" onClick={save} disabled={!candidate || capturing}>
-            儲存候選
-          </button>
-          <button onClick={() => setCandidate(null)} disabled={!candidate || capturing}>
-            放棄候選
-          </button>
-          <button onClick={reset}>重設</button>
-        </div>
-        {message && <p className="muted">{message}</p>}
+        )}
+
+        {message && <p className={messageInvalid ? "field-error" : "muted"}>{message}</p>}
+
+        <details className="hotkey-rules">
+          <summary>可用的快捷鍵規則</summary>
+          <ul>
+            <li>可用：修飾鍵＋一般鍵（如 Cmd/Ctrl＋Shift＋Space）、CapsLock＋按鍵、右 Ctrl／右 Alt、F13–F24、AppsKey、媒體鍵。</li>
+            <li>不可用：單一字母或數字、Esc、含 Win/Super 的組合、Alt+F4、Alt+Tab，以及單獨的 CapsLock／左 Ctrl／Shift。</li>
+          </ul>
+        </details>
       </Card>
 
       <Card title="Capture">

@@ -1,5 +1,4 @@
 use std::sync::{mpsc, Mutex};
-use std::time::Duration;
 
 use nyvox_core::settings::{HotkeyBackendPreference, HotkeyBinding};
 use tauri::{AppHandle, Manager};
@@ -48,6 +47,17 @@ pub enum HotkeyCaptureStart {
     WebviewFallback,
 }
 
+/// Updates streamed from a native capture session: live in-progress chords while
+/// keys are held, then a single terminal result. Only the native path uses this;
+/// the WebView path renders its own in-progress state in the settings window.
+// Constructed only by the Windows native capture module today; other platforms
+// only match on these variants.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub enum CaptureUpdate {
+    Progress(String),
+    Done(Result<String, String>),
+}
+
 struct PlatformRegistration {
     diagnostics: HotkeyDiagnostics,
     activation_guard: Option<platform::ActivationHotkeyGuard>,
@@ -93,7 +103,7 @@ impl HotkeyRuntime {
 
     pub fn start_capture(
         &self,
-        tx: mpsc::Sender<Result<String, String>>,
+        tx: mpsc::Sender<CaptureUpdate>,
     ) -> Result<HotkeyCaptureStart, String> {
         self.replace_capture(None);
         match platform::start_capture(tx)? {
@@ -234,10 +244,6 @@ fn contains_any(tokens: &[&str], expected: &[&str]) -> bool {
         .any(|expected| contains_token(tokens, expected))
 }
 
-pub fn capture_next_binding(timeout: Duration) -> Result<String, String> {
-    platform::capture_next_binding(timeout)
-}
-
 pub fn cancel_capture() -> bool {
     platform::cancel_capture()
 }
@@ -329,7 +335,6 @@ mod platform {
     use std::collections::HashSet;
     use std::sync::{mpsc, Mutex, OnceLock};
     use std::thread;
-    use std::time::{Duration, Instant};
 
     use nyvox_core::settings::{HotkeyBackendPreference, HotkeyBinding, HotkeyKey, HotkeyKeyKind};
     use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
@@ -342,7 +347,8 @@ mod platform {
     };
 
     use super::{
-        register_standard_or_default, HotkeyBackendKind, HotkeyDiagnostics, PlatformRegistration,
+        register_standard_or_default, CaptureUpdate, HotkeyBackendKind, HotkeyDiagnostics,
+        PlatformRegistration,
     };
     use crate::capture::CaptureCommand;
 
@@ -405,7 +411,7 @@ mod platform {
     }
 
     pub fn start_capture(
-        tx: mpsc::Sender<Result<String, String>>,
+        tx: mpsc::Sender<CaptureUpdate>,
     ) -> Result<PlatformCaptureStart, String> {
         CaptureHookGuard::install(tx).map(PlatformCaptureStart::Native)
     }
@@ -414,18 +420,8 @@ mod platform {
         "native"
     }
 
-    pub fn capture_next_binding(timeout: Duration) -> Result<String, String> {
-        let (capture_tx, capture_rx) = mpsc::channel();
-        let guard = CaptureHookGuard::install(capture_tx)?;
-        let captured = capture_rx
-            .recv_timeout(timeout)
-            .map_err(|_| "capture-timeout".to_owned());
-        drop(guard);
-        captured.and_then(|result| result)
-    }
-
     impl CaptureHookGuard {
-        pub fn install(tx: mpsc::Sender<Result<String, String>>) -> Result<Self, String> {
+        pub fn install(tx: mpsc::Sender<CaptureUpdate>) -> Result<Self, String> {
             let (ready_tx, ready_rx) = mpsc::channel();
             let join = thread::spawn(move || {
                 let thread_id = unsafe { GetCurrentThreadId() };
@@ -494,7 +490,9 @@ mod platform {
             return false;
         }
         state.completed = true;
-        let _ = state.tx.send(Err("capture-cancelled".to_owned()));
+        let _ = state
+            .tx
+            .send(CaptureUpdate::Done(Err("capture-cancelled".to_owned())));
         true
     }
 
@@ -633,7 +631,9 @@ mod platform {
         if key_down {
             if key.vk == Some(0x1B) && state.seen.is_empty() {
                 state.completed = true;
-                let _ = state.tx.send(Err("capture-cancelled".to_owned()));
+                let _ = state
+                    .tx
+                    .send(CaptureUpdate::Done(Err("capture-cancelled".to_owned())));
                 return;
             }
             if !state.pressed.contains(&key) {
@@ -647,8 +647,14 @@ mod platform {
             if state.pressed.is_empty() && !state.seen.is_empty() {
                 state.completed = true;
                 let seen = state.seen.clone();
-                let _ = state.tx.send(native_keys_to_binding(seen));
+                let _ = state.tx.send(CaptureUpdate::Done(native_keys_to_binding(seen)));
+                return;
             }
+        }
+
+        // Stream the in-progress chord so the settings window can preview it live.
+        if let Ok(chord) = native_keys_to_binding(state.seen.clone()) {
+            let _ = state.tx.send(CaptureUpdate::Progress(chord));
         }
     }
 
@@ -724,7 +730,7 @@ mod platform {
         pressed: Vec<NativeKey>,
         seen: Vec<NativeKey>,
         completed: bool,
-        tx: mpsc::Sender<Result<String, String>>,
+        tx: mpsc::Sender<CaptureUpdate>,
     }
 
     fn native_key_from_event(vk: u32, scan: u32, extended: bool) -> NativeKey {
@@ -921,7 +927,8 @@ mod platform {
     use tauri::AppHandle;
 
     use super::{
-        register_standard_or_default, HotkeyBackendKind, HotkeyDiagnostics, PlatformRegistration,
+        register_standard_or_default, CaptureUpdate, HotkeyBackendKind, HotkeyDiagnostics,
+        PlatformRegistration,
     };
     use crate::capture::CaptureCommand;
 
@@ -1023,11 +1030,20 @@ mod platform {
                     activation_guard: Some(guard),
                     failure: None,
                 },
-                Err(error) => PlatformRegistration {
-                    diagnostics: register_standard_or_default(app, binding, true),
-                    activation_guard: None,
-                    failure: Some(error),
-                },
+                Err(error) => {
+                    let mut diagnostics = register_standard_or_default(app, binding, true);
+                    // A null event tap is the signature of missing Input Monitoring;
+                    // surface a permission-specific remediation instead of the generic
+                    // "using-default-hotkey" fallback code.
+                    if error == "macos-event-tap-install-failed" {
+                        diagnostics.remediation = "grant-input-monitoring";
+                    }
+                    PlatformRegistration {
+                        diagnostics,
+                        activation_guard: None,
+                        failure: Some(error),
+                    }
+                }
             };
         }
 
@@ -1039,17 +1055,13 @@ mod platform {
     }
 
     pub fn start_capture(
-        _tx: mpsc::Sender<Result<String, String>>,
+        _tx: mpsc::Sender<CaptureUpdate>,
     ) -> Result<PlatformCaptureStart, String> {
         Ok(PlatformCaptureStart::WebviewFallback)
     }
 
     pub fn capture_strategy() -> &'static str {
         "webview"
-    }
-
-    pub fn capture_next_binding(_timeout: Duration) -> Result<String, String> {
-        Err("unsupported-platform".to_owned())
     }
 
     pub fn cancel_capture() -> bool {
@@ -1496,12 +1508,11 @@ mod platform {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use nyvox_core::settings::HotkeyBinding;
     use tauri::AppHandle;
 
-    use super::{register_standard_or_default, PlatformRegistration};
+    use super::{register_standard_or_default, CaptureUpdate, PlatformRegistration};
     use crate::capture::CaptureCommand;
 
     #[derive(Debug)]
@@ -1528,17 +1539,13 @@ mod platform {
     }
 
     pub fn start_capture(
-        _tx: mpsc::Sender<Result<String, String>>,
+        _tx: mpsc::Sender<CaptureUpdate>,
     ) -> Result<PlatformCaptureStart, String> {
         Err("unsupported-platform".to_owned())
     }
 
     pub fn capture_strategy() -> &'static str {
         "unsupported"
-    }
-
-    pub fn capture_next_binding(_timeout: Duration) -> Result<String, String> {
-        Err("unsupported-platform".to_owned())
     }
 
     pub fn cancel_capture() -> bool {

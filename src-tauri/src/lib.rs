@@ -196,6 +196,23 @@ struct HotkeyCaptureResult {
     error: Option<String>,
 }
 
+/// Live in-progress chord streamed from the native capture path so the settings
+/// window can preview the binding while keys are still held.
+#[derive(Clone, Debug, Serialize)]
+struct HotkeyCaptureProgress {
+    chord: String,
+}
+
+/// Result of validating a captured candidate without registering or saving it,
+/// so the UI can show the normalized label or the localized reason immediately.
+#[derive(Clone, Debug, Serialize)]
+struct HotkeyValidation {
+    ok: bool,
+    normalized: Option<String>,
+    label: Option<String>,
+    error: Option<String>,
+}
+
 /// A model offered for selection in the OpenAI dropdown: a discovered id that
 /// matched the built-in catalog, annotated with its metadata. Non-catalog ids
 /// are filtered out (custom endpoints use manual entry instead), so `in_catalog`
@@ -1127,6 +1144,9 @@ fn save_fallback_model(app: AppHandle, model: String) -> Result<UiSettings, Stri
 #[tauri::command]
 fn save_hotkey_binding(app: AppHandle, binding: String) -> Result<UiSettings, String> {
     let parsed = hotkey::parse_binding(&binding).map_err(|error| hotkey_error_message(&error))?;
+    // Pre-check the low-level permission before touching the active registration,
+    // so a missing permission keeps the working binding intact with a precise hint.
+    precheck_low_level_permission(&app, &parsed)?;
     let store = settings_store(&app);
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
     if let Err(error) = register_hotkey_candidate(&app, &parsed) {
@@ -1141,6 +1161,29 @@ fn save_hotkey_binding(app: AppHandle, binding: String) -> Result<UiSettings, St
         return Err(format!("{error:?}"));
     }
     Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
+/// For low-level bindings (e.g. macOS CapsLock-prefix), confirm the platform
+/// low-level input permission is granted before unregistering the working
+/// binding. On platforms without such a permission gate this is a no-op. When the
+/// permission is missing it records a `grant-input-monitoring` remediation in
+/// diagnostics and returns the localized hint without disturbing the active binding.
+fn precheck_low_level_permission(
+    app: &AppHandle,
+    binding: &nyvox_core::settings::HotkeyBinding,
+) -> Result<(), String> {
+    if binding.backend_preference != nyvox_core::settings::HotkeyBackendPreference::LowLevel {
+        return Ok(());
+    }
+    if platform::low_level_hotkey_permission_ready() != Some(false) {
+        return Ok(());
+    }
+    if let Some(status) = app.try_state::<HotkeyStatus>() {
+        let mut diagnostics = status.diagnostics();
+        diagnostics.remediation = "grant-input-monitoring";
+        status.record_failure("hotkey-input-monitoring-missing".to_owned(), diagnostics);
+    }
+    Err(hotkey_error_message("hotkey-input-monitoring-missing"))
 }
 
 fn register_hotkey_candidate(
@@ -1175,6 +1218,9 @@ fn hotkey_error_message(error: &str) -> String {
         "hotkey registration failed" => "熱鍵註冊失敗，已保留原本設定".to_owned(),
         "macos-event-tap-install-failed" => {
             "無法啟動 macOS 低階熱鍵監聽，請確認 Input Monitoring 權限並重新啟動 Nyvox".to_owned()
+        }
+        "hotkey-input-monitoring-missing" => {
+            "這組低階熱鍵需要「輸入監控 (Input Monitoring)」權限，請到系統設定授權後再儲存".to_owned()
         }
         "macos-event-tap-source-failed" | "macos-event-tap-start-timeout" => {
             "macOS 低階熱鍵監聽啟動失敗，請重新啟動 Nyvox 後再試".to_owned()
@@ -1216,21 +1262,24 @@ fn reset_hotkey_binding(app: AppHandle) -> Result<UiSettings, String> {
     Ok(to_ui_settings(settings))
 }
 
+/// Validate a captured candidate without registering or saving it, so the UI can
+/// show the normalized label or the localized reason the instant capture ends.
 #[tauri::command]
-async fn capture_hotkey_binding(app: AppHandle) -> Result<String, String> {
-    let _ = app.global_shortcut().unregister_all();
-    if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
-        runtime.clear_activation();
+fn validate_hotkey_binding(binding: String) -> HotkeyValidation {
+    match hotkey::parse_binding(&binding) {
+        Ok(parsed) => HotkeyValidation {
+            ok: true,
+            label: Some(platform::display_hotkey_label(&parsed.normalized)),
+            normalized: Some(parsed.normalized),
+            error: None,
+        },
+        Err(error) => HotkeyValidation {
+            ok: false,
+            normalized: None,
+            label: None,
+            error: Some(hotkey_error_message(&error)),
+        },
     }
-
-    let captured = tauri::async_runtime::spawn_blocking(|| {
-        hotkey::capture_next_binding(Duration::from_secs(8))
-    })
-    .await
-    .map_err(|_| "Hotkey capture failed".to_owned())?;
-
-    register_hotkey(&app);
-    captured.map_err(|error| hotkey_error_message(&error))
 }
 
 #[tauri::command]
@@ -1250,7 +1299,7 @@ fn start_hotkey_capture(app: AppHandle) -> Result<(), String> {
         runtime.clear_activation();
     }
 
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel::<hotkey::CaptureUpdate>();
     let runtime = app
         .try_state::<hotkey::HotkeyRuntime>()
         .ok_or_else(|| "Hotkey runtime unavailable".to_owned())?;
@@ -1265,9 +1314,23 @@ fn start_hotkey_capture(app: AppHandle) -> Result<(), String> {
 
     let handle = app.clone();
     std::thread::spawn(move || {
-        let result = rx
-            .recv_timeout(Duration::from_secs(8))
-            .unwrap_or_else(|_| Err("capture-timeout".to_owned()));
+        // Stream live progress until a terminal result arrives, with an overall
+        // capture deadline so a stuck session still resolves.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let result = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break Err("capture-timeout".to_owned());
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(hotkey::CaptureUpdate::Progress(chord)) => {
+                    let _ =
+                        handle.emit("hotkey-capture-progress", HotkeyCaptureProgress { chord });
+                }
+                Ok(hotkey::CaptureUpdate::Done(result)) => break result,
+                Err(_) => break Err("capture-timeout".to_owned()),
+            }
+        };
         if let Some(runtime) = handle.try_state::<hotkey::HotkeyRuntime>() {
             runtime.clear_capture();
         }
@@ -2225,7 +2288,7 @@ pub fn run() {
             set_launch_at_login,
             set_listening_paused,
             open_settings_window,
-            capture_hotkey_binding,
+            validate_hotkey_binding,
             start_hotkey_capture,
             cancel_hotkey_capture,
             save_hotkey_binding,
