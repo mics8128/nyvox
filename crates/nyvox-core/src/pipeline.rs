@@ -38,6 +38,7 @@ impl<'a> VoiceInputPipeline<'a> {
             language: self.settings.language,
             spoken_punctuation: true,
             vocabulary: true,
+            ..TextProfile::default()
         };
 
         let mut partial_transcripts = Vec::new();

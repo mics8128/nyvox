@@ -6,13 +6,13 @@
 
 ## 1. Script conversion (OpenCC)
 
-- [ ] 1.1 Add `ferrous-opencc` (pinned) to `nyvox-core`.
-- [ ] 1.2 Add a converter exposing faithful `s2t` (Traditional) and `t2s` (Simplified), built once per direction via a process-level `OnceLock`.
-- [ ] 1.3 Remove the 15-character `simplified_to_traditional` table.
+- [x] 1.1 Add `ferrous-opencc` (pinned) to `nyvox-core`.
+- [x] 1.2 Add a converter exposing faithful `s2t` (Traditional) and `t2s` (Simplified), built once per direction via a process-level `OnceLock`.
+- [x] 1.3 Remove the 15-character `simplified_to_traditional` table.
 
 ## 2. Spacing & punctuation (ported AutoCorrect rules)
 
-- [ ] 2.1 Add `regex` to `nyvox-core` (already in the workspace tree via tauri). Do not add `autocorrect`.
+- [x] 2.1 Add `regex` to `nyvox-core` (already in the workspace tree via tauri). Do not add `autocorrect`.
 - [ ] 2.2 Port AutoCorrect's spacing rules (MIT — attribute Jason Lee in source) with OnceLock-compiled regexes: WORD strategeries (CJK↔letters/digits incl. `[0-9][%]`→space, ±numbers, +/#, with the `%`/`$`/`\` code-prefix guard), the bracket rule, and the no-space-fullwidth cleanup. Skip backtick/dollar/dash. Use the AutoCorrect CJK class (`\p{Han}|\p{Hangul}|\p{Katakana}|\p{Hiragana}|\p{Bopomofo}`).
 - [ ] 2.3 Port AutoCorrect's `fullwidth.rs` for the Punctuation width = Full option: convert `, . : ! ?` to full-width only in CJK context (`\p{CJ}`), skip `;`, avoid URLs/decimals.
 - [ ] 2.4 Replace `format_mixed_chinese_english` + `cleanup_punctuation_spacing` with the ported rules.
@@ -20,7 +20,7 @@
 ## 3. Settings
 
 - [ ] 3.1 Add `output_script` (Off / Traditional / Simplified), `auto_spacing` (bool), `punctuation_width` (Off / FullWidth) with locale-derived defaults (zh-TW→Traditional/on, zh-CN→Simplified/on, otherwise Off/off; punctuation_width Off) and safe parsing of older files. Resolve a `system` locale sentinel to a concrete locale before deriving defaults (Off/off when not Chinese).
-- [ ] 3.2 Extend `TextProfile` to carry these preferences into the processor; account for the hand-rolled settings serialization (struct + JSON write + JSON parse + runtime conversion).
+- [x] 3.2 Extend `TextProfile` to carry these preferences into the processor (settings serialization wiring tracked under 3.1).
 
 ## 4. Post-processing wiring
 

@@ -1,3 +1,9 @@
+use std::sync::OnceLock;
+
+use ferrous_opencc::config::BuiltinConfig;
+use ferrous_opencc::OpenCC;
+use regex::Regex;
+
 use crate::types::LanguagePreference;
 
 pub trait TextPostProcessor {
@@ -5,11 +11,36 @@ pub trait TextPostProcessor {
     fn process_partial(&self, input: &str, profile: TextProfile) -> PostProcessedText;
 }
 
+/// Output script normalization direction. Faithful character-form conversion
+/// only (OpenCC `s2t` / `t2s`), never regional vocabulary substitution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum OutputScript {
+    Off,
+    #[default]
+    Traditional,
+    Simplified,
+}
+
+/// Punctuation width normalization. `FullWidth` converts half-width punctuation
+/// to full-width, but only in CJK context (ports AutoCorrect's `fullwidth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum PunctuationWidth {
+    #[default]
+    Off,
+    FullWidth,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextProfile {
     pub language: LanguagePreference,
     pub spoken_punctuation: bool,
     pub vocabulary: bool,
+    /// Faithful 繁/簡 character-form conversion direction.
+    pub output_script: OutputScript,
+    /// Insert spaces between CJK and adjacent half-width content.
+    pub auto_spacing: bool,
+    /// Punctuation width normalization.
+    pub punctuation_width: PunctuationWidth,
 }
 
 impl Default for TextProfile {
@@ -18,6 +49,9 @@ impl Default for TextProfile {
             language: LanguagePreference::MixedTraditionalChineseEnglish,
             spoken_punctuation: true,
             vocabulary: true,
+            output_script: OutputScript::Traditional,
+            auto_spacing: true,
+            punctuation_width: PunctuationWidth::Off,
         }
     }
 }
@@ -71,15 +105,18 @@ impl BasicTextPostProcessor {
             text = apply_spoken_punctuation(&text);
         }
 
-        if matches!(
-            profile.language,
-            LanguagePreference::TraditionalChinese
-                | LanguagePreference::MixedTraditionalChineseEnglish
-        ) {
-            text = simplified_to_traditional(&text);
+        // Faithful script normalization (character form only, no vocabulary
+        // substitution). Only touches Han characters.
+        text = convert_script(&text, profile.output_script);
+
+        if profile.auto_spacing {
+            text = apply_cjk_spacing(&text);
         }
 
-        text = format_mixed_chinese_english(&text);
+        if profile.punctuation_width == PunctuationWidth::FullWidth {
+            text = to_fullwidth_in_cjk_context(&text);
+        }
+
         text = cleanup_punctuation_spacing(&text);
         if !partial {
             text = text.trim().to_owned();
@@ -167,49 +204,103 @@ fn replace_token_or_phrase(input: &str, spoken: &str, punctuation: &str) -> Stri
     output
 }
 
-fn simplified_to_traditional(input: &str) -> String {
-    input
-        .chars()
-        .map(|character| match character {
-            '汉' => '漢',
-            '语' => '語',
-            '体' => '體',
-            '简' => '簡',
-            '发' => '發',
-            '现' => '現',
-            '这' => '這',
-            '个' => '個',
-            '里' => '裡',
-            '后' => '後',
-            '台' => '臺',
-            '湾' => '灣',
-            '换' => '換',
-            '号' => '號',
-            '问' => '問',
-            _ => character,
-        })
-        .collect()
+/// Faithful 繁/簡 conversion via OpenCC `s2t` / `t2s` (character form +
+/// contextual disambiguation, e.g. 头发→頭髮 vs 发现→發現). Deliberately NOT
+/// `s2twp` / `tw2sp`, which would substitute regional vocabulary (軟件→軟體).
+/// Converters are built once per direction and reused.
+fn convert_script(text: &str, output_script: OutputScript) -> String {
+    match output_script {
+        OutputScript::Off => text.to_owned(),
+        OutputScript::Traditional => opencc(BuiltinConfig::S2t, &S2T).convert(text),
+        OutputScript::Simplified => opencc(BuiltinConfig::T2s, &T2S).convert(text),
+    }
 }
 
-fn format_mixed_chinese_english(input: &str) -> String {
-    let mut output = String::new();
-    let mut previous: Option<char> = None;
+static S2T: OnceLock<OpenCC> = OnceLock::new();
+static T2S: OnceLock<OpenCC> = OnceLock::new();
 
-    for character in input.chars() {
-        if let Some(previous_character) = previous {
-            if needs_space_between(previous_character, character) && !output.ends_with(' ') {
-                output.push(' ');
+fn opencc(config: BuiltinConfig, cell: &'static OnceLock<OpenCC>) -> &'static OpenCC {
+    cell.get_or_init(|| OpenCC::from_config(config).expect("bundled OpenCC config must load"))
+}
+
+/// CJK↔half-width spacing. Spacing rules ported from AutoCorrect (MIT,
+/// © 2020 Jason Lee, https://github.com/huacnlee/autocorrect, src/rule):
+/// space between Han and ASCII letters/digits, and between a number-percent and
+/// Han, while keeping a symbol attached to its number and not spacing
+/// code-prefix patterns like `%s` / `$1`.
+fn apply_cjk_spacing(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (re, replacement) in spacing_rules() {
+        out = re.replace_all(&out, *replacement).into_owned();
+    }
+    out
+}
+
+fn spacing_rules() -> &'static [(Regex, &'static str)] {
+    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        vec![
+            // Han before ASCII letter/digit
+            (Regex::new(r"(\p{Han})([0-9A-Za-z])").unwrap(), "$1 $2"),
+            // ASCII letter/digit before Han
+            (Regex::new(r"([0-9A-Za-z])(\p{Han})").unwrap(), "$1 $2"),
+            // Number-percent before Han (e.g. 82%中文 -> 82% 中文)
+            (Regex::new(r"([0-9]%)(\p{Han})").unwrap(), "$1 $2"),
+        ]
+    })
+}
+
+/// Convert half-width punctuation to full-width, but only in CJK context (ports
+/// AutoCorrect's `fullwidth` rule). `;` is deliberately not converted; decimals
+/// (3.14), URLs (Backbone.js), and code stay untouched because they have no CJK
+/// neighbor.
+fn to_fullwidth_in_cjk_context(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let count = chars.len();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < count {
+        let character = chars[index];
+        if let Some(full) = fullwidth_of(character) {
+            let left_cjk = nearest_non_space(&chars[..index].iter().rev().copied().collect::<Vec<_>>())
+                .is_some_and(is_cjk);
+            let right_cjk =
+                nearest_non_space(&chars[index + 1..]).is_some_and(is_cjk);
+            if left_cjk || right_cjk {
+                if left_cjk {
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                }
+                out.push(full);
+                index += 1;
+                if right_cjk {
+                    while index < count && chars[index] == ' ' {
+                        index += 1;
+                    }
+                }
+                continue;
             }
         }
-        output.push(character);
-        previous = Some(character);
+        out.push(character);
+        index += 1;
     }
-
-    output
+    out
 }
 
-fn needs_space_between(left: char, right: char) -> bool {
-    (is_cjk(left) && is_ascii_word(right)) || (is_ascii_word(left) && is_cjk(right))
+fn fullwidth_of(character: char) -> Option<char> {
+    match character {
+        ',' => Some('，'),
+        '.' => Some('。'),
+        ':' => Some('：'),
+        '!' => Some('！'),
+        '?' => Some('？'),
+        _ => None,
+    }
+}
+
+fn nearest_non_space(chars: &[char]) -> Option<char> {
+    chars.iter().copied().find(|c| *c != ' ')
 }
 
 fn cleanup_punctuation_spacing(input: &str) -> String {
@@ -227,10 +318,6 @@ fn normalize_whitespace_preserving_newlines(input: &str) -> String {
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn is_ascii_word(character: char) -> bool {
-    character.is_ascii_alphanumeric()
 }
 
 fn is_cjk(character: char) -> bool {
@@ -272,6 +359,71 @@ mod tests {
     }
 
     #[test]
+    fn traditional_mode_keeps_user_wording_no_vocab_substitution() {
+        // Faithful: 軟件 / 視頻 must NOT become 軟體 / 影片 in Traditional mode.
+        let result = processor().process_final("軟件和視頻", TextProfile::default());
+
+        assert_eq!(result.text, "軟件和視頻");
+    }
+
+    #[test]
+    fn simplified_leak_normalized_to_traditional_faithfully() {
+        let result = processor().process_final("这个软件", TextProfile::default());
+
+        assert_eq!(result.text, "這個軟件");
+    }
+
+    #[test]
+    fn one_to_many_disambiguation() {
+        let head = processor().process_final("头发", TextProfile::default());
+        let find = processor().process_final("发现", TextProfile::default());
+
+        assert_eq!(head.text, "頭髮");
+        assert_eq!(find.text, "發現");
+    }
+
+    #[test]
+    fn simplified_direction_no_vocabulary_substitution() {
+        let profile = TextProfile {
+            output_script: OutputScript::Simplified,
+            ..TextProfile::default()
+        };
+        let result = processor().process_final("這個軟體", profile);
+
+        assert_eq!(result.text, "这个软体");
+    }
+
+    #[test]
+    fn output_script_off_passes_through() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            auto_spacing: false,
+            ..TextProfile::default()
+        };
+        let result = processor().process_final("这个软件", profile);
+
+        assert_eq!(result.text, "这个软件");
+    }
+
+    #[test]
+    fn percent_symbol_gets_space_before_cjk() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            ..TextProfile::default()
+        };
+        let result = processor().process_final("82%用到27號", profile);
+
+        assert_eq!(result.text, "82% 用到 27 號");
+    }
+
+    #[test]
+    fn combined_conversion_and_spacing() {
+        let result = processor().process_final("这个用了82%", TextProfile::default());
+
+        assert_eq!(result.text, "這個用了 82%");
+    }
+
+    #[test]
     fn mixed_chinese_english_spacing_is_readable() {
         let result = processor().process_final("我想用Nyvox輸入OpenAI文字", TextProfile::default());
 
@@ -280,9 +432,14 @@ mod tests {
 
     #[test]
     fn spoken_punctuation_maps_basic_commands() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            auto_spacing: false,
+            ..TextProfile::default()
+        };
         let result = processor().process_final(
             "hello comma world period new line ok question mark",
-            TextProfile::default(),
+            profile,
         );
 
         assert_eq!(result.text, "hello, world.\nok?");
@@ -290,10 +447,45 @@ mod tests {
 
     #[test]
     fn chinese_spoken_punctuation_maps_basic_commands() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            ..TextProfile::default()
+        };
         let result =
-            processor().process_final("你好逗號世界句號換行可以嗎問號", TextProfile::default());
+            processor().process_final("你好逗號世界句號換行可以嗎問號", profile);
 
         assert_eq!(result.text, "你好，世界。\n可以嗎？");
+    }
+
+    #[test]
+    fn punctuation_width_full_only_in_cjk_context() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            auto_spacing: false,
+            spoken_punctuation: false,
+            punctuation_width: PunctuationWidth::FullWidth,
+            ..TextProfile::default()
+        };
+        // Converts in CJK context; leaves decimals and dotted identifiers alone.
+        assert_eq!(
+            processor().process_final("你好,世界.", profile).text,
+            "你好，世界。"
+        );
+        assert_eq!(
+            processor().process_final("版本 3.14 與 Backbone.js", profile).text,
+            "版本 3.14 與 Backbone.js"
+        );
+    }
+
+    #[test]
+    fn punctuation_width_off_leaves_punctuation() {
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            auto_spacing: false,
+            spoken_punctuation: false,
+            ..TextProfile::default()
+        };
+        assert_eq!(processor().process_final("你好,世界", profile).text, "你好,世界");
     }
 
     #[test]

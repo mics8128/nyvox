@@ -5,6 +5,10 @@ version.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+ferrous-opencc = "0.4"
+regex = "1"
+
 [features]
 default = ["macos"]
 macos = []
