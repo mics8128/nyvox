@@ -7,9 +7,13 @@ Defines the settings-side capability scan that resolves recognition endpoint sup
 ### Requirement: Test connection against the configured endpoint
 The system SHALL provide a connection action that resolves the configured endpoint/model's capability and reports a stable, plain-language result without running a full dictation session. The action SHALL resolve capability two ways: a catalog model id resolves from the catalog with no probe; an unknown model id is resolved by a behavioral probe. The behavioral probe SHALL detect batch (vs a 404 realtime-only endpoint), SSE (requiring a real `text/event-stream` with delta events, so a silently ignored `stream=true` is classified as no-SSE), and realtime — where realtime SHALL be accepted only when a short paused test clip produces transcript deltas during speech, discovered by trying candidate session shapes and recording which shape streamed. The action SHALL continue probing remaining paths when one shape is incompatible and SHALL NOT infer support or failure from the model name.
 
-#### Scenario: Known model resolves without probing
-- **WHEN** the connection action runs for a catalog model id
+#### Scenario: Known model resolves through default endpoint without probing
+- **WHEN** the connection action runs for a catalog model id on the default OpenAI endpoint
 - **THEN** it reports the catalog capability (supported paths and realtime session shape) in plain language without sending probe traffic
+
+#### Scenario: Known model through custom proxy verifies transport
+- **WHEN** the connection action runs for a catalog model id through a custom OpenAI-compatible proxy
+- **THEN** it starts from the catalog capability but verifies endpoint-specific transport support before advertising realtime or endpoint-specific upload codecs
 
 #### Scenario: Realtime accepted only on real streaming
 - **WHEN** the behavioral probe streams a short paused test clip to the realtime endpoint for an unknown model

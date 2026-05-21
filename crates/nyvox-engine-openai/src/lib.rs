@@ -359,9 +359,10 @@ pub struct RateLimitWait {
 /// fallback path exists, and curated speed/quality selection hints.
 ///
 /// Values are measured against the live OpenAI endpoint (2026-05-21). The
-/// catalog is the authoritative capability source for a known model id with
-/// zero network probe — this holds even through a custom OpenAI-compatible
-/// proxy, because behaviour follows the model id and not the host.
+/// catalog is the authoritative model capability source for the default OpenAI
+/// endpoint. Custom OpenAI-compatible proxies may expose only a subset of host
+/// paths, so endpoint-specific transport support is verified during connection
+/// resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CatalogModel {
     pub id: &'static str,
@@ -701,11 +702,12 @@ impl OpenAiCompatibleEngine {
             .collect())
     }
 
-    /// Two-layer capability resolution: a catalog model id resolves path support
-    /// from the catalog (D2); an unknown id is resolved by the behavioral probe
-    /// (D3). For custom endpoints hosting a known model, path behavior follows
-    /// the model id, but upload codec support is endpoint-specific and is probed
-    /// with a short Ogg/Opus upload.
+    /// Two-layer capability resolution: a catalog model id resolves model
+    /// support from the catalog (D2); an unknown id is resolved by the behavioral
+    /// probe (D3). For custom endpoints hosting a known model, endpoint-specific
+    /// transport support (Opus upload and realtime WebSocket availability) is
+    /// verified so a proxy cannot accidentally advertise paths it does not
+    /// expose.
     pub fn resolve_capabilities(&self, options: &RecognitionOptions) -> EndpointCapabilityReport {
         let model = match self.config.model(options) {
             Ok(model) => model,
@@ -727,21 +729,45 @@ impl OpenAiCompatibleEngine {
         };
         if let Some(entry) = catalog_lookup(&model) {
             let mut report = entry.to_report();
-            // The catalog records per-model Opus support, but non-default
-            // endpoints/proxies may reject that file type. Probe those endpoints
-            // once during connection resolution and persist the result; a failed
-            // codec probe only disables Opus and leaves the path classification.
-            if report.opus_upload_supported && !self.config.is_openai_default_endpoint() {
-                match self.probe_opus_upload_support(options) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        report.opus_upload_supported = false;
-                        report
-                            .warnings
-                            .push("ogg/opus upload probe was rejected; using wav-pcm16".to_owned());
+            if !self.config.is_openai_default_endpoint() {
+                // The catalog records per-model Opus support, but proxies may
+                // reject that file type. A failed codec probe only disables Opus
+                // and leaves the path classification.
+                if report.opus_upload_supported {
+                    match self.probe_opus_upload_support(options) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            report.opus_upload_supported = false;
+                            report.warnings.push(
+                                "ogg/opus upload probe was rejected; using wav-pcm16".to_owned(),
+                            );
+                        }
+                        Err(error) => return endpoint_resolution_failure(error),
                     }
-                    Err(error) => return endpoint_resolution_failure(error),
                 }
+                // Realtime support is endpoint-specific. Some proxies expose
+                // /audio/transcriptions but return an HTML app for /realtime.
+                if report.realtime_supported {
+                    match self.probe_realtime(options) {
+                        Ok(shape) => {
+                            report.realtime_shape = shape;
+                        }
+                        Err(error) => {
+                            report.realtime_supported = false;
+                            report.realtime_shape = RealtimeShape::None;
+                            report.warnings.push(format!(
+                                "realtime endpoint probe failed: {error:?}"
+                            ));
+                        }
+                    }
+                }
+                report.resolved =
+                    report.batch_supported || report.sse_supported || report.realtime_supported;
+                report.error = if report.resolved {
+                    None
+                } else {
+                    Some(StableErrorCode::RealtimeUnavailable)
+                };
             }
             return report;
         }
