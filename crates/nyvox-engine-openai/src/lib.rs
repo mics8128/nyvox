@@ -560,6 +560,22 @@ impl EndpointCapabilityReport {
     }
 }
 
+fn endpoint_resolution_failure(error: StableErrorCode) -> EndpointCapabilityReport {
+    EndpointCapabilityReport {
+        resolved: false,
+        from_catalog: false,
+        batch_supported: false,
+        sse_supported: false,
+        realtime_supported: false,
+        realtime_shape: RealtimeShape::None,
+        has_batch_fallback: false,
+        opus_upload_supported: false,
+        upload_metadata: None,
+        warnings: Vec::new(),
+        error: Some(error),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct OpenAiCompatibleEngine {
     config: OpenAiCompatibleConfig,
@@ -685,10 +701,11 @@ impl OpenAiCompatibleEngine {
             .collect())
     }
 
-    /// Two-layer capability resolution: a catalog model id resolves from the
-    /// catalog with zero network probe (D2); an unknown id is resolved by the
-    /// behavioral probe (D3). The catalog fast path holds even through a custom
-    /// proxy because behaviour follows the model id, not the host.
+    /// Two-layer capability resolution: a catalog model id resolves path support
+    /// from the catalog (D2); an unknown id is resolved by the behavioral probe
+    /// (D3). For custom endpoints hosting a known model, path behavior follows
+    /// the model id, but upload codec support is endpoint-specific and is probed
+    /// with a short Ogg/Opus upload.
     pub fn resolve_capabilities(&self, options: &RecognitionOptions) -> EndpointCapabilityReport {
         let model = match self.config.model(options) {
             Ok(model) => model,
@@ -710,14 +727,56 @@ impl OpenAiCompatibleEngine {
         };
         if let Some(entry) = catalog_lookup(&model) {
             let mut report = entry.to_report();
-            // Gate Opus upload on the OpenAI default endpoint: the catalog records
-            // the per-model truth, but only the OpenAI default endpoint is proven
-            // to accept Ogg/Opus. A custom proxy hosting the same model id stays on
-            // WAV.
-            report.opus_upload_supported &= self.config.is_openai_default_endpoint();
+            // The catalog records per-model Opus support, but non-default
+            // endpoints/proxies may reject that file type. Probe those endpoints
+            // once during connection resolution and persist the result; a failed
+            // codec probe only disables Opus and leaves the path classification.
+            if report.opus_upload_supported && !self.config.is_openai_default_endpoint() {
+                match self.probe_opus_upload_support(options) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        report.opus_upload_supported = false;
+                        report
+                            .warnings
+                            .push("ogg/opus upload probe was rejected; using wav-pcm16".to_owned());
+                    }
+                    Err(error) => return endpoint_resolution_failure(error),
+                }
+            }
             return report;
         }
         self.probe_capabilities(options)
+    }
+
+    /// Check whether the configured endpoint accepts Ogg/Opus uploads. This is
+    /// only used for custom endpoints hosting catalog models; the default OpenAI
+    /// endpoint uses the catalog truth, and unknown models already use the
+    /// broader behavioral probe path.
+    fn probe_opus_upload_support(
+        &self,
+        options: &RecognitionOptions,
+    ) -> Result<bool, StableErrorCode> {
+        let probe_audio = AudioSegment::new(
+            nyvox_core::types::SegmentId(0),
+            vec![0; (AudioSegment::CANONICAL_SAMPLE_RATE_HZ / 10) as usize],
+            Duration::from_millis(100),
+        );
+        let mut config = self.config.clone();
+        config.upload_encoder = UploadEncoderKind::OggOpus;
+        let engine = OpenAiCompatibleEngine::new(config)?;
+        match engine.send_transcription_request(&probe_audio, options, false) {
+            Ok(response) if response.status.is_success() => Ok(true),
+            Ok(response) => match map_provider_status(response.status, &response.body) {
+                StableErrorCode::ProviderIncompatible
+                | StableErrorCode::UnsupportedAudioFormat
+                | StableErrorCode::EncoderFailure => Ok(false),
+                error => Err(error),
+            },
+            Err(StableErrorCode::UnsupportedAudioFormat | StableErrorCode::EncoderFailure) => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Behavioral probe for an unknown model (D3). Detects batch (200 vs a 404
@@ -3383,10 +3442,9 @@ mod tests {
     }
 
     #[test]
-    fn opus_upload_is_gated_on_the_openai_default_endpoint() {
-        // Catalog records per-model Opus support, but only the OpenAI default
-        // endpoint is proven to accept it. The same model id on a custom proxy
-        // resolves with `opus_upload_supported = false` → stays on WAV.
+    fn opus_upload_is_true_for_the_openai_default_endpoint_without_probe() {
+        // Catalog records per-model Opus support, and the OpenAI default endpoint
+        // is the known-good host, so no upload probe is needed.
         let default = OpenAiCompatibleConfig {
             api_key: Some("test-key".to_owned()),
             model: "gpt-4o-mini-transcribe".to_owned(),
@@ -3398,10 +3456,47 @@ mod tests {
             .resolve_capabilities(&options());
         assert!(report.from_catalog);
         assert!(report.opus_upload_supported);
+    }
 
+    #[test]
+    fn custom_catalog_endpoint_probes_opus_upload_support() {
+        let server = MockHttpServer::spawn(vec![json_response(
+            r#"{"text":"hi","model":"gpt-4o-mini-transcribe"}"#,
+        )]);
+        let engine = OpenAiCompatibleEngine::new(OpenAiCompatibleConfig {
+            base_url: server.base_url.clone(),
+            api_key: Some("test-key".to_owned()),
+            model: "gpt-4o-mini-transcribe".to_owned(),
+            ..OpenAiCompatibleConfig::default()
+        })
+        .unwrap();
+
+        let report = engine.resolve_capabilities(&options());
+
+        assert!(report.from_catalog);
+        assert!(report.opus_upload_supported);
+        let requests = server.requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "custom catalog endpoint should run one codec probe"
+        );
+        assert!(requests[0].contains("nyvox-segment-0.ogg"));
+        assert!(requests[0].contains("Content-Type: audio/ogg"));
+        server.join();
+    }
+
+    #[test]
+    fn custom_catalog_endpoint_falls_back_to_wav_when_opus_probe_is_rejected() {
+        let server = MockHttpServer::spawn(vec![MockHttpResponse {
+            status: 415,
+            content_type: "application/json",
+            body: r#"{"error":"unsupported media type"}"#,
+            retry_after: None,
+        }]);
         let proxy = OpenAiCompatibleConfig {
             api_key: Some("test-key".to_owned()),
-            base_url: "https://proxy.example.com/v1".to_owned(),
+            base_url: server.base_url.clone(),
             model: "gpt-4o-mini-transcribe".to_owned(),
             ..OpenAiCompatibleConfig::default()
         };
@@ -3412,8 +3507,37 @@ mod tests {
         assert!(report.from_catalog);
         assert!(
             !report.opus_upload_supported,
-            "a custom proxy hosting an OpenAI model id stays on WAV"
+            "a custom proxy rejecting Ogg/Opus stays on WAV"
         );
+        assert!(report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("using wav-pcm16")));
+        server.join();
+    }
+
+    #[test]
+    fn custom_catalog_endpoint_fails_connection_when_opus_probe_hits_auth_error() {
+        let server = MockHttpServer::spawn(vec![MockHttpResponse {
+            status: 401,
+            content_type: "application/json",
+            body: r#"{"error":"unauthorized"}"#,
+            retry_after: None,
+        }]);
+        let engine = OpenAiCompatibleEngine::new(OpenAiCompatibleConfig {
+            base_url: server.base_url.clone(),
+            api_key: Some("bad-key".to_owned()),
+            model: "gpt-4o-mini-transcribe".to_owned(),
+            ..OpenAiCompatibleConfig::default()
+        })
+        .unwrap();
+
+        let report = engine.resolve_capabilities(&options());
+
+        assert!(!report.resolved);
+        assert_eq!(report.error, Some(StableErrorCode::ProviderAuthFailed));
+        assert!(!report.opus_upload_supported);
+        server.join();
     }
 
     #[test]

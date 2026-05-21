@@ -71,7 +71,7 @@ The system SHALL require recognition engines to accept 16 kHz mono signed 16-bit
 - **THEN** the engine rejects the request with an audio format error and does not attempt recognition
 
 ### Requirement: Pluggable upload audio encoding
-The system SHALL encode canonical PCM audio into provider upload payloads through a replaceable upload audio encoder. On the batch and SSE paths the system SHALL prefer a compressed Ogg/Opus payload when the configured endpoint supports it, and SHALL fall back to the WAV encoder otherwise. Any compressed codec SHALL be linked into the application so that the end user does not install any additional software. The realtime path is unaffected and continues to send raw PCM16.
+The system SHALL encode canonical PCM audio into provider upload payloads through a replaceable upload audio encoder. On the batch and SSE paths the system SHALL prefer a compressed Ogg/Opus payload when the configured endpoint supports it, and SHALL fall back to the WAV encoder otherwise. For custom or proxy endpoints hosting a known catalog model, endpoint resolution SHALL probe Ogg/Opus upload support before selecting the encoder; rejected or failed codec probes SHALL persist WAV as the selected encoder. Any compressed codec SHALL be linked into the application so that the end user does not install any additional software. The realtime path is unaffected and continues to send raw PCM16.
 
 #### Scenario: Opus preferred when supported
 - **WHEN** the OpenAI-compatible batch or SSE path prepares a canonical 16 kHz mono segment for upload and the configured endpoint is known or proven to accept Opus
@@ -84,6 +84,14 @@ The system SHALL encode canonical PCM audio into provider upload payloads throug
 #### Scenario: Encoder unsupported by provider
 - **WHEN** the selected upload encoder is not supported by the configured endpoint or fails provider capability probing
 - **THEN** the engine refuses that encoder or falls back to the verified WAV encoder and surfaces the downgrade in diagnostics
+
+#### Scenario: Custom endpoint upload codec is resolved
+- **GIVEN** the configured endpoint is a custom or proxy endpoint
+- **AND** the selected model is a known catalog model whose default provider supports Ogg/Opus uploads
+- **WHEN** endpoint resolution runs after the endpoint/model is configured
+- **THEN** the system probes whether that endpoint accepts an Ogg/Opus upload
+- **AND** persists `ogg-opus` as the selected upload encoder only when the probe succeeds
+- **AND** persists `wav-pcm16` when the probe is rejected or fails
 
 #### Scenario: Compressed codec needs no end-user install
 - **WHEN** the application ships with the compressed (Opus) encoder
