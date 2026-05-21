@@ -68,6 +68,9 @@ export const ko: Catalog = {
   "recform.connection.notConnected": "연결되지 않음",
   "recform.connection.fillEndpointModel": "먼저 엔드포인트와 모델을 입력하세요",
   "recform.connection.connecting": "연결 중…",
+  "recform.connection.savedNeedsTest": "저장됨 · 준비되면 연결 테스트",
+  "recform.connection.test": "연결 테스트",
+  "recform.connection.timeout": "연결 테스트가 너무 오래 걸립니다. 엔드포인트를 확인하거나 다시 시도하세요.",
   "recform.model.current": "{model}(현재)",
   "recform.hint.customModel":
     "사용자 지정 엔드포인트에서는 모델 이름을 직접 입력하세요(알려진 이름은 기능을 바로 적용하고, 그 외에는 동작으로 감지합니다).",
@@ -153,7 +156,7 @@ export const ko: Catalog = {
   "about.section.desc": "Nyvox 버전 및 고급 옵션.",
   "about.version.label": "버전",
   "about.platform.label": "플랫폼",
-  "about.platform.value": "macOS(Windows는 추후 지원)",
+  "about.platform.value": "현재 실행 플랫폼",
   "about.provider.label": "공급자",
   "about.provider.value": "OpenAI 호환 클라우드 STT(MVP)",
   "about.advanced.title": "고급",
