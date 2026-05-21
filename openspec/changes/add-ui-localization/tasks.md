@@ -9,6 +9,7 @@
 - [x] 2.1 Define the supported-locale set and a typed message-key catalog with one record per locale (`zh-TW`, `en`, `zh-CN`, `ja`, `es`).
 - [x] 2.2 Add a locale provider/hook (`t(key, params)`) with default-locale fallback for missing keys and a generic fallback for unknown stable codes.
 - [x] 2.3 Make the HUD window read the same resolved locale and catalog.
+- [x] 2.4 Localize the native macOS menu-bar status item (labels + tooltip), resolving the OS locale for "system" and re-labeling on locale change.
 
 ## 3. Migrate UI strings
 

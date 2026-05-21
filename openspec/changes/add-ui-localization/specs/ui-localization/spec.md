@@ -40,6 +40,10 @@ The active locale SHALL apply consistently to every user-facing surface, includi
 - **WHEN** the active locale changes
 - **THEN** the HUD window text uses the same locale as the settings window without requiring a restart
 
+#### Scenario: Native menu bar reflects locale
+- **WHEN** the active locale changes (or the app starts)
+- **THEN** the macOS menu-bar status item labels and tooltip use the active locale, resolving the OS locale when the preference is "system"
+
 ### Requirement: Backend results are localized by the UI
 Backend user-facing results (hotkey, permission, registration, and remediation outcomes) SHALL be returned as stable codes, and the UI SHALL localize them via the message catalog; the backend SHALL NOT return locale-specific display strings for these.
 
