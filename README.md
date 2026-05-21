@@ -2,9 +2,11 @@
 
 # 🎙️ Nyvox
 
-### 按下熱鍵 → 講話 → 文字落到游標位置
+### Press a hotkey. Speak. Your words land at the cursor — in any app.
 
-跨平台、模組化的語音輸入系統。目前 **macOS 是主要可用路徑**，Windows adapter 正在逐步補齊。
+**The fast, private, no-compromise voice-to-text layer for your entire desktop.**
+
+English · [繁體中文](./README.zh-TW.md) · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · [Español](./README.es.md)
 
 ![status](https://img.shields.io/badge/status-MVP-orange)
 ![platform](https://img.shields.io/badge/platform-macOS%20primary%20%7C%20Windows%20in%20progress-000000)
@@ -17,116 +19,122 @@
 
 ---
 
-## 這是什麼
+## What is Nyvox
 
-Nyvox 讓你在**任何** macOS 應用程式裡用講的輸入文字:按住熱鍵說話,辨識結果直接打進目前游標所在的輸入框。它以 Rust 為核心、Tauri + React 為外殼,辨識、VAD、文字注入、設定儲存全都是可替換的 trait —— 換辨識引擎或加新平台都不必動核心。
+Nyvox turns your voice into text **anywhere on your desktop**. Hold a hotkey, speak, and the recognized text is typed straight into whatever field your cursor is in — your editor, your browser, your chat app, your terminal. No window to switch to, no copy-paste dance.
 
-- **快**:串流 partial 即時顯示,講完幾乎同時落字。
-- **可靠**:辨識完成的文字**永不靜默丟失** —— 失敗會保留文字並提供複製 / 重試。
-- **不打回自己**:Nyvox 視窗在前景時自動改走剪貼簿,絕不把文字打進自己的設定視窗。
-- **隱私自主**:API key 存在 macOS Keychain,辨識端點由你自己設定,預設不保存原始音訊。
+Under the hood it's engineered like a serious tool, not a toy: a **Rust core** with a **Tauri + React** shell, where recognition, voice activity detection, text insertion, and settings are all swappable traits. Swap the recognition engine or add a new platform without touching the core.
 
-## 運作方式
+- ⚡ **Instant** — streaming partials show as you talk; text lands the moment you stop.
+- 🛟 **Never loses your words** — recognized text is *never* silently dropped. If insertion fails, the text is preserved with one-tap copy / retry.
+- 🎯 **Inserts where you mean it** — direct keyboard-event insertion at the cursor; it never types into its own settings window.
+- 🔒 **Private by default** — your API key lives in the macOS Keychain, you choose the recognition endpoint, and raw audio is discarded after recognition.
+- 🌍 **Speaks your language** — the entire interface is localized in **English, 繁體中文, 简体中文, 日本語, and Español**, following your system language with a manual override.
+- 🪶 **Stays out of the way** — a floating HUD appears only during a voice session; otherwise Nyvox lives quietly in the menu bar.
+
+## How it works
 
 ```mermaid
 flowchart LR
-    HK([全域熱鍵]) --> CAP[麥克風擷取<br/>cpal · VAD]
-    CAP --> ENG[OpenAI-compatible<br/>辨識引擎<br/>SSE 串流 / batch]
-    ENG --> POST[後處理<br/>標點 · 語言]
-    POST --> OUT{輸出模式}
-    OUT -->|auto-insert primary| CG[CGEvent / native input<br/>插入游標處]
-    OUT -->|explicit recovery| CB[複製 / retry paste<br/>剪貼簿救援]
-    CAP -. 音量/狀態 .-> HUD[[浮動 HUD]]
+    HK([Global hotkey]) --> CAP[Mic capture<br/>cpal · VAD]
+    CAP --> ENG[OpenAI-compatible<br/>recognition engine<br/>SSE streaming / batch]
+    ENG --> POST[Post-processing<br/>punctuation · language]
+    POST --> OUT{Output}
+    OUT -->|auto-insert primary| CG[CGEvent / native input<br/>insert at cursor]
+    OUT -->|explicit recovery| CB[copy / retry paste<br/>clipboard recovery]
+    CAP -. level/state .-> HUD[[Floating HUD]]
     ENG -. partial .-> HUD
 ```
 
-## 特色
+## Highlights
 
 | | |
 |---|---|
-| 🧩 **模組化核心** | 辨識引擎、VAD、文字注入、設定儲存皆為可替換 trait,平台無關邏輯集中在 `nyvox-core`。 |
-| 🔌 **辨識引擎可換** | MVP 採 OpenAI-compatible 雲端辨識(SSE streaming,弱 SSE 自動退回 batch);本機辨識(Whisper.cpp 等)保留為後續。 |
-| 🖥️ **平台 adapter** | macOS 以 Accessibility / CGEvent direct insertion 為主;Windows 以 SendInput Unicode 路徑逐步驗證。 |
-| 🛟 **失敗安全** | Secure Input、插入失敗 → 保留文字 + HUD 救援卡(複製 / ⌘V 重試,含剪貼簿存還隔離)。 |
-| 🪟 **浮動 HUD** | 獨立無邊框 always-on-top 視窗,只在語音 session 期間出現,顯示即時音量與辨識文字。 |
-| 🛡️ **權限引導** | 互動式 onboarding:一鍵觸發系統授權 + 直接開到對應隱私權面板,授權後自動偵測,必要時提示重啟。 |
+| 🧩 **Modular core** | Recognition engine, VAD, text insertion, and settings storage are all swappable traits; platform-agnostic logic lives in `nyvox-core`. |
+| 🔌 **Pluggable recognition** | MVP uses OpenAI-compatible cloud recognition (SSE streaming, auto-fallback to batch when SSE is weak); on-device recognition (Whisper.cpp, etc.) is a planned track. |
+| ⌨️ **Flexible hotkeys** | Standard chords everywhere; on macOS you can also use a bare **right Command / right Option / right Control** as a push-to-talk key. Capture-time validation blocks unsafe or typo-prone bindings. |
+| 🖥️ **Platform adapters** | macOS uses Accessibility / CGEvent direct insertion; Windows uses the SendInput Unicode path (in progress). |
+| 🛡️ **Fail-safe** | Secure Input detection and insertion failure preserve your text and route to a HUD recovery card (copy / ⌘V retry with clipboard save-restore isolation). |
+| 🪟 **Floating HUD** | A borderless, always-on-top window that appears only during a session, showing live audio level and recognized text. |
+| 🌍 **Five-language UI** | English, Traditional Chinese, Simplified Chinese, Japanese, and Spanish — including the menu-bar item — following the OS locale with a manual override. |
+| 🧭 **Guided permissions** | Interactive onboarding triggers the system prompt, adds Nyvox to the list, and deep-links to the right privacy pane. |
 
-## 架構
+## Architecture
 
 ```
 nyvox/
 ├── crates/
-│   ├── nyvox-core/            # 平台無關核心:audio、VAD、engine trait、insertion、session、settings、post-processing
-│   ├── nyvox-engine-openai/   # OpenAI-compatible 辨識引擎(SSE streaming + batch fallback)
-│   └── nyvox-platform-macos/  # macOS adapter:CGEvent 文字插入、權限偵測/請求、剪貼簿隔離、麥克風
-├── src-tauri/                 # Tauri shell:IPC commands、capture runtime、HUD 生命週期、全域熱鍵
-├── ui/                        # React 19 前端:浮動 HUD + 側欄設定 + onboarding 精靈
-└── openspec/                  # spec-driven 真實來源:capability 行為契約與變更
+│   ├── nyvox-core/            # Platform-agnostic core: audio, VAD, engine trait, insertion, session, settings, post-processing
+│   ├── nyvox-engine-openai/   # OpenAI-compatible recognition engine (SSE streaming + batch fallback)
+│   └── nyvox-platform-macos/  # macOS adapter: CGEvent insertion, permission probe/request, clipboard isolation, microphone
+├── src-tauri/                 # Tauri shell: IPC commands, capture runtime, HUD lifecycle, global hotkey, menu bar
+├── ui/                        # React 19 frontend: floating HUD + sidebar settings + onboarding wizard + i18n catalog
+└── openspec/                  # Spec-driven source of truth: capability contracts and changes
 ```
 
-**技術棧:** Rust 1.85 · Tauri 2 · React 19 · TypeScript · Vite · cpal(音訊)· reqwest(HTTP/SSE)
+**Stack:** Rust 1.85 · Tauri 2 · React 19 · TypeScript · Vite · cpal (audio) · reqwest (HTTP/SSE)
 
-## 開始開發
+## Getting started
 
-### 需求
+### Requirements
 
-- macOS(Apple Silicon 或 Intel)+ Xcode Command Line Tools
-- Rust ≥ 1.85 · Node ≥ 20(建議 24)· pnpm ≥ 10
+- macOS (Apple Silicon or Intel) + Xcode Command Line Tools
+- Rust ≥ 1.85 · Node ≥ 20 (24 recommended) · pnpm ≥ 10
 
-### 安裝與啟動
+### Install and run
 
 ```bash
-pnpm install          # 安裝 @tauri-apps/cli 與前端依賴(workspace)
-pnpm tauri dev        # 啟動 Nyvox(前端 HMR + Rust 自動重建)
+pnpm install          # install @tauri-apps/cli and frontend deps (workspace)
+pnpm tauri dev        # launch Nyvox (frontend HMR + Rust auto-rebuild)
 ```
 
-### 打包
+### Package
 
 ```bash
-pnpm tauri build      # 產出 .app / .dmg 於 src-tauri/target/release/bundle/
+pnpm tauri build      # produces .app / .dmg in src-tauri/target/release/bundle/
 ```
 
-### 驗證
+### Verify
 
 ```bash
-cargo test --workspace        # Rust 測試
-cargo check --workspace       # 型別/借用檢查(應 0 warning)
-pnpm --dir ui build           # 前端型別檢查 + 打包
-openspec validate --strict    # spec 契約驗證
+cargo test --workspace        # Rust tests
+cargo clippy --workspace      # lint (should be warning-free)
+pnpm --dir ui build           # frontend type-check + build
+openspec validate --strict    # spec contract validation
 ```
 
-## macOS 權限
+## macOS permissions
 
-| 權限 | 用途 | 必要性 |
-|------|------|--------|
-| **Microphone** | 擷取語音 | 必要 |
-| **Accessibility** | 以 CGEvent 把文字插入使用中 app | auto-insert 必要(clipboard-only 不需要) |
-| **Input Monitoring** | 全域熱鍵偵測(進階情境) | 視熱鍵機制而定 |
+| Permission | Purpose | Required |
+|------------|---------|----------|
+| **Microphone** | Capture your voice | Required |
+| **Accessibility** | Insert text into the active app via CGEvent | Required for auto-insert (not for clipboard-only) |
+| **Input Monitoring** | Low-level hotkeys (e.g. bare right-modifier activation) | Only for low-level bindings |
 
-App 內的 onboarding 會引導你授權:按鈕會觸發系統提示**並把 Nyvox 自動加進清單**,你只要打開開關即可(現代 macOS 不需拖拉)。
+The in-app onboarding guides you through granting these: the button triggers the system prompt **and adds Nyvox to the list** — just flip the switch (no drag-and-drop on modern macOS).
 
-> **開發小撇步:** `tauri dev` 跑的是 ad-hoc 簽章 binary,Accessibility 授權會隨每次 rebuild 失效。最省事的做法是把**終端機**加進「輔助功能」並從它啟動 `pnpm tauri dev`(子程序會繼承終端機的穩定授權)。Nyvox 的正常行為是 auto-insert first；剪貼簿只作為明確的 copy/retry recovery。
+> **Dev tip:** `tauri dev` runs an ad-hoc-signed binary, so the Accessibility grant resets on every rebuild. The easiest fix is to add your **terminal** to Accessibility and launch `pnpm tauri dev` from it (the child process inherits the terminal's stable grant). Nyvox's normal behavior is auto-insert first; the clipboard is only an explicit copy/retry recovery.
 
-## 隱私
+## Privacy
 
-- API key 儲存在 **macOS Keychain**(release)/ 本機檔案(dev),不寫入一般設定檔。
-- 音訊送往**你自己設定**的 OpenAI-compatible endpoint 進行辨識;UI 全程顯示經消毒的 endpoint host。
-- 預設**不保存**原始音訊;診斷資料不含原始音訊、API key 或目標 app 內文。
+- Your API key is stored in the **macOS Keychain** (release) / a local file (dev), never in plain settings.
+- Audio is sent to the OpenAI-compatible endpoint **you configure**; the UI shows a sanitized endpoint host throughout.
+- Raw audio is **not** retained by default; diagnostics never contain raw audio, the API key, or target-app content.
 
-## 專案狀態
+## Project status
 
-MVP 核心路徑(熱鍵 → 錄音 → 串流辨識 → 插入游標處)以 macOS 為主要 release target；Windows 具備部分 adapter/runtime 能力但仍需 compatibility gate。**Non-goals(本階段不做):** IMK、本機辨識、preview-first 編輯、多段插入。
+The MVP core path (hotkey → record → streaming recognition → insert at cursor) targets **macOS** as the primary release platform; Windows has partial adapter/runtime support but still needs a compatibility gate. **Non-goals (this phase):** InputMethodKit, on-device recognition, preview-first editing, multi-segment insertion.
 
-## Spec-driven 開發
+## Spec-driven development
 
-實作的真實來源是 `openspec/`。每個能力都有行為契約(spec),每個變更走 proposal → design → tasks → specs delta 流程,合併後歸檔到 `openspec/specs/`。
+The source of truth for behavior is `openspec/`. Every capability has a behavior contract (spec), and every change follows proposal → design → tasks → specs delta, archived to `openspec/specs/` after merge.
 
-## 文件
+## Documentation
 
-- [架構說明](./ARCHITECTURE.md)
-- [開發路線圖](./ROADMAP.md)
-- [OpenSpec 能力契約與變更](./openspec/)
+- [Architecture](./ARCHITECTURE.md)
+- [Roadmap](./ROADMAP.md)
+- [OpenSpec capability contracts & changes](./openspec/)
 
-## 授權
+## License
 
 [MIT](./Cargo.toml)

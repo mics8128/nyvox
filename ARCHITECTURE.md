@@ -1,6 +1,6 @@
 # Nyvox Architecture — Concept Background
 
-> 實作真實來源為 OpenSpec change：`openspec/changes/build-efficient-voice-input/`。
+> 實作真實來源為 OpenSpec：能力契約在 `openspec/specs/`，進行中與已歸檔的變更在 `openspec/changes/`。
 > 本文件只提供高層次背景；若與 OpenSpec spec、design、tasks 衝突，一律以 OpenSpec 為準。
 
 ## Product direction
@@ -50,6 +50,9 @@ Nyvox runs **two windows**, not one combined GUI:
 
 - **Settings window (`main`)** — a sidebar app (General / Recognition / Input / Output / Privacy / Diagnostics / About). Until first-run onboarding completes, a wizard takes over the window. Closing this window hides it; the background listener and HUD stay alive (Quit is the only way to terminate, via the app menu).
 - **HUD window (`hud`)** — a borderless, transparent, always-on-top overlay that does not appear in the Dock/Alt-Tab and does not steal focus. It is hidden by default and shown only while a voice session needs feedback. Visibility is arbitrated in Rust (`dispatch_session_event` → show / hide-soon / hide-now), and content is driven by `session-event` Tauri events — there is no mock/preview surface and no demo session-event command.
+- **macOS menu bar status item** — the stable background entry point while the settings window is hidden: Open Settings, Start at Login, Pause Listening, and Quit. Its labels are localized natively in Rust (the React catalog covers the windows). When the settings window is hidden, macOS switches to menu-bar-only presence (Dock icon hidden).
+
+All user-facing windows are localized through a shared message catalog (`ui/src/i18n`) with English as the typed fallback and Traditional/Simplified Chinese, Japanese, and Spanish alongside it; the active locale follows the OS with a persisted manual override. Backend commands return stable codes that the UI localizes, so wording has a single source of truth.
 
 The capture runtime that emits real session events is a later milestone; `dispatch_session_event` and the `cancel_active_session` / `retry_insertion` commands are the seams it will drive. A DEV-only fixture (`hud.html?debug=1`) exercises HUD visuals without that runtime.
 
