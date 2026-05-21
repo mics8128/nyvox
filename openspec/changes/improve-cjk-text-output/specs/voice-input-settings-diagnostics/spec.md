@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Voice input settings
-The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint (with a custom-endpoint toggle), a primary recognition model selected from the catalog/discovery, a batch-fallback model used when the primary model has no batch path, a recognition path preference, recognition prompt, capture limits, output mode, an output script normalization preference (Off, Traditional, or Simplified) defaulted from the active locale, Chinese text formatting preferences (auto spacing, punctuation width, and word correction) defaulted from the active locale, developer mode, the persisted endpoint profile (supported paths + realtime session shape + batch-fallback availability + measured-against config), onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a backend selector, a separate realtime-model setting, a user-facing partial-transcript toggle, or a recognition language-profile selector; live preview follows the resolved path and language guidance is expressed through the recognition prompt, which SHALL default to a Traditional-Chinese hint. The output script and Chinese text formatting preferences are output-only normalizations and are distinct from any recognition language profile.
+The system SHALL provide persistent settings for hotkey behavior, activation mode, OpenAI-compatible endpoint (with a custom-endpoint toggle), a primary recognition model selected from the catalog/discovery, a batch-fallback model used when the primary model has no batch path, a recognition path preference, recognition prompt, capture limits, output mode, an output script normalization preference (Off, Traditional, or Simplified) defaulted from the active locale, Chinese text formatting preferences (auto spacing and punctuation width) defaulted from the active locale, developer mode, the persisted endpoint profile (supported paths + realtime session shape + batch-fallback availability + measured-against config), onboarding completion, and remote-disclosure acknowledgement. The system SHALL NOT expose a backend selector, a separate realtime-model setting, a user-facing partial-transcript toggle, or a recognition language-profile selector; live preview follows the resolved path and language guidance is expressed through the recognition prompt, which SHALL default to a Traditional-Chinese hint. The output script and Chinese text formatting preferences are output-only normalizations and are distinct from any recognition language profile.
 
 #### Scenario: Settings saved
 - **WHEN** the user changes voice input settings
@@ -40,9 +40,9 @@ The system SHALL provide persistent settings for hotkey behavior, activation mod
 - **THEN** the system persists it and applies it during post-processing of partial and final text for subsequent sessions
 
 #### Scenario: Chinese text formatting configured
-- **WHEN** the user changes auto spacing, punctuation width, or word correction
+- **WHEN** the user changes auto spacing or punctuation width
 - **THEN** the system persists each preference and applies them during post-processing for subsequent sessions
 
 #### Scenario: Older settings file without output script or formatting fields
 - **WHEN** a settings file predating these changes is loaded with no output script or text formatting fields
-- **THEN** the system derives them from the resolved active locale (a `system` locale resolved to the OS locale first; output script and auto spacing follow zh-TW → Traditional/on, zh-CN → Simplified/on, otherwise Off/off; punctuation width leave-unchanged; word correction off) without manual user action
+- **THEN** the system derives them from the resolved active locale (a `system` locale resolved to the OS locale first; output script and auto spacing follow zh-TW → Traditional/on, zh-CN → Simplified/on, otherwise Off/off; punctuation width leave-unchanged) without manual user action
