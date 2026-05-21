@@ -20,6 +20,23 @@ pub struct ClipboardIsolationDiagnostics {
     pub restore_failures: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InsertionPathDiagnostics {
+    pub path: &'static str,
+    pub status: &'static str,
+    pub error_code: Option<&'static str>,
+}
+
+impl Default for InsertionPathDiagnostics {
+    fn default() -> Self {
+        Self {
+            path: "none",
+            status: "none",
+            error_code: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MacosReadinessProbe;
 
@@ -83,7 +100,7 @@ mod platform {
     use nyvox_core::types::StableErrorCode;
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 
-    use super::ClipboardIsolationDiagnostics;
+    use super::{ClipboardIsolationDiagnostics, InsertionPathDiagnostics};
 
     const K_CG_HID_EVENT_TAP: u32 = 0;
     const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 1 << 20;
@@ -91,6 +108,7 @@ mod platform {
     const PASTEBOARD_RESTORE_WINDOW: Duration = Duration::from_millis(500);
 
     static CLIPBOARD_DIAGNOSTICS: OnceLock<Mutex<ClipboardIsolationDiagnostics>> = OnceLock::new();
+    static INSERTION_DIAGNOSTICS: OnceLock<Mutex<InsertionPathDiagnostics>> = OnceLock::new();
 
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
@@ -246,6 +264,27 @@ mod platform {
             .clone()
     }
 
+    pub(super) fn insertion_diagnostics() -> InsertionPathDiagnostics {
+        insertion_diagnostics_cell()
+            .lock()
+            .expect("insertion diagnostics lock")
+            .clone()
+    }
+
+    pub(super) fn record_insertion_path(
+        path: &'static str,
+        status: &'static str,
+        error_code: Option<StableErrorCode>,
+    ) {
+        *insertion_diagnostics_cell()
+            .lock()
+            .expect("insertion diagnostics lock") = InsertionPathDiagnostics {
+            path,
+            status,
+            error_code: error_code.map(stable_error_code_label),
+        };
+    }
+
     pub(super) fn reset_clipboard_diagnostics() {
         *clipboard_diagnostics_cell()
             .lock()
@@ -254,6 +293,43 @@ mod platform {
 
     fn clipboard_diagnostics_cell() -> &'static Mutex<ClipboardIsolationDiagnostics> {
         CLIPBOARD_DIAGNOSTICS.get_or_init(|| Mutex::new(ClipboardIsolationDiagnostics::default()))
+    }
+
+    fn insertion_diagnostics_cell() -> &'static Mutex<InsertionPathDiagnostics> {
+        INSERTION_DIAGNOSTICS.get_or_init(|| Mutex::new(InsertionPathDiagnostics::default()))
+    }
+
+    fn stable_error_code_label(code: StableErrorCode) -> &'static str {
+        match code {
+            StableErrorCode::PermissionAccessibilityMissing => "PermissionAccessibilityMissing",
+            StableErrorCode::PermissionInputMonitoringMissing => "PermissionInputMonitoringMissing",
+            StableErrorCode::PermissionMicrophoneMissing => "PermissionMicrophoneMissing",
+            StableErrorCode::DeviceUnavailable => "DeviceUnavailable",
+            StableErrorCode::CredentialMissing => "CredentialMissing",
+            StableErrorCode::CredentialStorageUnavailable => "CredentialStorageUnavailable",
+            StableErrorCode::ConfigurationMissing => "ConfigurationMissing",
+            StableErrorCode::NetworkUnreachable => "NetworkUnreachable",
+            StableErrorCode::ProviderAuthFailed => "ProviderAuthFailed",
+            StableErrorCode::ProviderQuotaExhausted => "ProviderQuotaExhausted",
+            StableErrorCode::ProviderRateLimited => "ProviderRateLimited",
+            StableErrorCode::ProviderIncompatible => "ProviderIncompatible",
+            StableErrorCode::RealtimeUnavailable => "RealtimeUnavailable",
+            StableErrorCode::RealtimeBackpressure => "RealtimeBackpressure",
+            StableErrorCode::RealtimeProtocolError => "RealtimeProtocolError",
+            StableErrorCode::RecognitionTimeout => "RecognitionTimeout",
+            StableErrorCode::EncoderFailure => "EncoderFailure",
+            StableErrorCode::UnsupportedAudioFormat => "UnsupportedAudioFormat",
+            StableErrorCode::StreamingFailed => "StreamingFailed",
+            StableErrorCode::InsertionTargetMissing => "InsertionTargetMissing",
+            StableErrorCode::InsertionTargetLost => "InsertionTargetLost",
+            StableErrorCode::SecureInputBlocked => "SecureInputBlocked",
+            StableErrorCode::HotkeyPermissionMissing => "HotkeyPermissionMissing",
+            StableErrorCode::SessionBusy => "SessionBusy",
+            StableErrorCode::EmptyInput => "EmptyInput",
+            StableErrorCode::ResetTimeout => "ResetTimeout",
+            StableErrorCode::PlatformNotSupportedYet => "PlatformNotSupportedYet",
+            StableErrorCode::Internal => "Internal",
+        }
     }
 
     fn record_clipboard_snapshot_saved() {
@@ -453,6 +529,10 @@ impl MacosInsertionAdapter {
         platform::clipboard_diagnostics()
     }
 
+    pub fn insertion_diagnostics(&self) -> InsertionPathDiagnostics {
+        platform::insertion_diagnostics()
+    }
+
     pub fn reset_clipboard_diagnostics(&self) {
         platform::reset_clipboard_diagnostics();
     }
@@ -469,8 +549,14 @@ impl MacosInsertionAdapter {
         }
 
         let status = match platform::pasteboard_fallback_insert(&text) {
-            Ok(()) => InsertionStatus::Inserted,
-            Err(error) => InsertionStatus::Failed(error),
+            Ok(()) => {
+                platform::record_insertion_path("pasteboard-retry", "inserted", None);
+                InsertionStatus::Inserted
+            }
+            Err(error) => {
+                platform::record_insertion_path("pasteboard-retry", "failed", Some(error));
+                InsertionStatus::Failed(error)
+            }
         };
 
         InsertionResult {
@@ -496,17 +582,34 @@ impl TextInsertionAdapter for MacosInsertionAdapter {
         let status = match request.output_mode {
             nyvox_core::insertion::OutputMode::ClipboardOnly => {
                 match platform::copy_to_clipboard(&request.text) {
-                    Ok(()) => InsertionStatus::CopiedToClipboard,
-                    Err(error) => InsertionStatus::Failed(error),
+                    Ok(()) => {
+                        platform::record_insertion_path("clipboard-only", "copied", None);
+                        InsertionStatus::CopiedToClipboard
+                    }
+                    Err(error) => {
+                        platform::record_insertion_path("clipboard-only", "failed", Some(error));
+                        InsertionStatus::Failed(error)
+                    }
                 }
             }
             nyvox_core::insertion::OutputMode::AutoInsert => {
                 match platform::type_unicode_text(&request.text) {
-                    Ok(()) => InsertionStatus::Inserted,
-                    Err(error) => InsertionStatus::Failed(error),
+                    Ok(()) => {
+                        platform::record_insertion_path("cg-event-unicode", "inserted", None);
+                        InsertionStatus::Inserted
+                    }
+                    Err(error) => {
+                        platform::record_insertion_path("cg-event-unicode", "failed", Some(error));
+                        InsertionStatus::Failed(error)
+                    }
                 }
             }
             nyvox_core::insertion::OutputMode::PreviewFirst => {
+                platform::record_insertion_path(
+                    "preview-first",
+                    "failed",
+                    Some(StableErrorCode::PlatformNotSupportedYet),
+                );
                 InsertionStatus::Failed(StableErrorCode::PlatformNotSupportedYet)
             }
         };

@@ -41,6 +41,13 @@ pub struct VoiceInputSettings {
     pub onboarding_complete: bool,
     pub onboarding_dismissed: bool,
     pub remote_disclosure_acknowledged: bool,
+    /// User preference mirrored from the platform launch-at-login backend after
+    /// successful enable/disable operations. The backend remains the source of
+    /// truth when diagnostics are read.
+    pub launch_at_login: bool,
+    /// Whether new voice activation should be paused while the app remains
+    /// running in the background.
+    pub listening_paused: bool,
     pub capture_limits: CaptureLimitSettings,
     /// Free-text recognition prompt sent to the provider. Language guidance is
     /// expressed here (seeded with a Traditional-Chinese hint); empty sends no
@@ -281,6 +288,8 @@ impl Default for VoiceInputSettings {
             onboarding_complete: false,
             onboarding_dismissed: false,
             remote_disclosure_acknowledged: false,
+            launch_at_login: false,
+            listening_paused: false,
             capture_limits: CaptureLimitSettings::default(),
             prompt: DEFAULT_TRADITIONAL_CHINESE_PROMPT.to_owned(),
             developer_mode: false,
@@ -519,6 +528,8 @@ struct SettingsFile {
     onboarding_complete: bool,
     onboarding_dismissed: bool,
     remote_disclosure_acknowledged: bool,
+    launch_at_login: bool,
+    listening_paused: bool,
     min_recording_ms: u64,
     max_recording_ms: u64,
     pre_roll_ms: u64,
@@ -554,6 +565,8 @@ impl SettingsFile {
             onboarding_complete: self.onboarding_complete,
             onboarding_dismissed: self.onboarding_dismissed,
             remote_disclosure_acknowledged: self.remote_disclosure_acknowledged,
+            launch_at_login: self.launch_at_login,
+            listening_paused: self.listening_paused,
             capture_limits: CaptureLimitSettings {
                 min_recording: Duration::from_millis(self.min_recording_ms),
                 max_recording: Duration::from_millis(self.max_recording_ms),
@@ -593,6 +606,8 @@ impl SettingsFile {
                 "  \"onboarding_complete\": {},\n",
                 "  \"onboarding_dismissed\": {},\n",
                 "  \"remote_disclosure_acknowledged\": {},\n",
+                "  \"launch_at_login\": {},\n",
+                "  \"listening_paused\": {},\n",
                 "  \"min_recording_ms\": {},\n",
                 "  \"max_recording_ms\": {},\n",
                 "  \"pre_roll_ms\": {},\n",
@@ -623,6 +638,8 @@ impl SettingsFile {
             self.onboarding_complete,
             self.onboarding_dismissed,
             self.remote_disclosure_acknowledged,
+            self.launch_at_login,
+            self.listening_paused,
             self.min_recording_ms,
             self.max_recording_ms,
             self.pre_roll_ms,
@@ -654,6 +671,8 @@ impl SettingsFile {
             onboarding_complete: json_bool(input, "onboarding_complete")?,
             onboarding_dismissed: json_bool(input, "onboarding_dismissed").unwrap_or(false),
             remote_disclosure_acknowledged: json_bool(input, "remote_disclosure_acknowledged")?,
+            launch_at_login: json_bool(input, "launch_at_login").unwrap_or(false),
+            listening_paused: json_bool(input, "listening_paused").unwrap_or(false),
             min_recording_ms: json_u64(input, "min_recording_ms")?,
             max_recording_ms: json_u64(input, "max_recording_ms")?,
             pre_roll_ms: json_u64(input, "pre_roll_ms")?,
@@ -681,7 +700,8 @@ impl SettingsFile {
                 .unwrap_or(false),
             profile_measured_endpoint: json_string(input, "profile_measured_endpoint")
                 .unwrap_or_default(),
-            profile_measured_model: json_string(input, "profile_measured_model").unwrap_or_default(),
+            profile_measured_model: json_string(input, "profile_measured_model")
+                .unwrap_or_default(),
         })
     }
 }
@@ -718,6 +738,8 @@ impl From<&VoiceInputSettings> for SettingsFile {
             onboarding_complete: settings.onboarding_complete,
             onboarding_dismissed: settings.onboarding_dismissed,
             remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
+            launch_at_login: settings.launch_at_login,
+            listening_paused: settings.listening_paused,
             min_recording_ms: settings.capture_limits.min_recording.as_millis() as u64,
             max_recording_ms: settings.capture_limits.max_recording.as_millis() as u64,
             pre_roll_ms: settings.capture_limits.pre_roll.as_millis() as u64,
@@ -1081,7 +1103,10 @@ mod tests {
         ] {
             assert_eq!(RealtimeShape::from_str_lenient(shape.as_str()), shape);
         }
-        assert_eq!(RealtimeShape::from_str_lenient("bogus"), RealtimeShape::None);
+        assert_eq!(
+            RealtimeShape::from_str_lenient("bogus"),
+            RealtimeShape::None
+        );
     }
 
     #[test]

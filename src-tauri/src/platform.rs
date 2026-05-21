@@ -1,58 +1,29 @@
-use nyvox_core::insertion::InsertionResult;
-use nyvox_core::session::ReadinessReport;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-use nyvox_core::types::StableErrorCode;
-
 #[cfg(target_os = "macos")]
-pub use nyvox_platform_macos::MacosInsertionAdapter as PlatformInsertionAdapter;
-#[cfg(target_os = "windows")]
-pub use nyvox_platform_windows::WindowsInsertionAdapter as PlatformInsertionAdapter;
+mod imp {
+    use nyvox_core::insertion::InsertionResult;
+    use nyvox_core::session::{ReadinessReport, SessionReadinessProbe};
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PlatformInsertionAdapter;
+    pub use nyvox_platform_macos::MacosInsertionAdapter as PlatformInsertionAdapter;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-impl nyvox_core::insertion::TextInsertionAdapter for PlatformInsertionAdapter {
-    fn insert_text(
-        &self,
-        request: nyvox_core::insertion::InsertionRequest,
-    ) -> nyvox_core::insertion::InsertionResult {
-        nyvox_core::insertion::InsertionResult {
-            status: nyvox_core::insertion::InsertionStatus::Failed(
-                StableErrorCode::PlatformNotSupportedYet,
-            ),
-            preserved_text: request.text,
-            elapsed: std::time::Duration::ZERO,
-        }
+    #[derive(Clone, Debug, Default)]
+    pub struct ClipboardDiagnostics {
+        pub snapshots_saved: u64,
+        pub restores_completed: u64,
     }
-}
 
-pub fn check_readiness() -> ReadinessReport {
-    #[cfg(target_os = "macos")]
-    {
-        use nyvox_core::session::SessionReadinessProbe;
+    #[derive(Clone, Debug, Default)]
+    pub struct WindowsNativeInsertionDiagnostics {
+        pub available: bool,
+        pub backend: &'static str,
+        pub clipboard_free_auto_insert: bool,
+        pub remediation: &'static str,
+    }
+
+    pub fn check_readiness() -> ReadinessReport {
         nyvox_platform_macos::MacosReadinessProbe.check_readiness()
     }
-    #[cfg(target_os = "windows")]
-    {
-        use nyvox_core::session::SessionReadinessProbe;
-        nyvox_platform_windows::WindowsReadinessProbe.check_readiness()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        ReadinessReport {
-            microphone_permission: Err(StableErrorCode::PlatformNotSupportedYet),
-            accessibility_permission: Err(StableErrorCode::PlatformNotSupportedYet),
-            input_monitoring_permission: Err(StableErrorCode::PlatformNotSupportedYet),
-            input_device: Err(StableErrorCode::PlatformNotSupportedYet),
-        }
-    }
-}
 
-pub fn request_permission(kind: &str) {
-    #[cfg(target_os = "macos")]
-    {
+    pub fn request_permission(kind: &str) {
         match kind {
             "accessibility" => {
                 nyvox_platform_macos::request_accessibility_access();
@@ -67,24 +38,7 @@ pub fn request_permission(kind: &str) {
         }
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(uri) = privacy_pane_url(kind) {
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", "", uri])
-                .spawn();
-        }
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = kind;
-    }
-}
-
-pub fn privacy_pane_url(kind: &str) -> Option<&'static str> {
-    #[cfg(target_os = "macos")]
-    {
+    pub fn privacy_pane_url(kind: &str) -> Option<&'static str> {
         match kind {
             "accessibility" => Some(
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
@@ -99,8 +53,150 @@ pub fn privacy_pane_url(kind: &str) -> Option<&'static str> {
         }
     }
 
-    #[cfg(target_os = "windows")]
-    {
+    pub fn accessibility_needs_relaunch() -> bool {
+        nyvox_platform_macos::accessibility_needs_relaunch()
+    }
+
+    pub fn retry_insertion(text: String) -> InsertionResult {
+        PlatformInsertionAdapter.pasteboard_fallback_user_initiated(text)
+    }
+
+    pub fn platform_label() -> &'static str {
+        "macos"
+    }
+
+    pub fn credential_store_label() -> &'static str {
+        "macOS Keychain"
+    }
+
+    pub fn credential_source_label(debug_build: bool) -> &'static str {
+        if debug_build {
+            "development-file"
+        } else {
+            "keychain"
+        }
+    }
+
+    pub fn diagnostics_labels() -> (&'static str, &'static str) {
+        ("Accessibility", "Input monitoring")
+    }
+
+    pub fn desktop_integration_available() -> bool {
+        true
+    }
+
+    pub fn enter_background_presence(app: &tauri::AppHandle) {
+        let _ = app.set_dock_visibility(false);
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+
+    pub fn enter_foreground_presence(app: &tauri::AppHandle) {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+        let _ = app.set_dock_visibility(true);
+    }
+
+    pub fn launch_at_login_enabled(app: &tauri::AppHandle) -> Result<bool, String> {
+        use tauri_plugin_autostart::ManagerExt;
+        app.autolaunch()
+            .is_enabled()
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn set_launch_at_login(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
+        use tauri_plugin_autostart::ManagerExt;
+        if enabled {
+            app.autolaunch().enable()
+        } else {
+            app.autolaunch().disable()
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn native_insertion_diagnostics_available() -> bool {
+        false
+    }
+
+    pub fn insertion_path_diagnostics_available() -> bool {
+        true
+    }
+
+    pub fn play_feedback(sound: &str) {
+        let file = match sound {
+            "start" => "/System/Library/Sounds/Tink.aiff",
+            "stop" => "/System/Library/Sounds/Pop.aiff",
+            _ => return,
+        };
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("/usr/bin/afplay")
+                .arg(file)
+                .status();
+        });
+    }
+
+    pub fn hotkey_label_style() -> &'static str {
+        "macos"
+    }
+
+    pub fn display_hotkey_label(binding: &str) -> String {
+        super::display_hotkey_label_with_style(binding, hotkey_label_style())
+    }
+
+    pub fn clipboard_diagnostics() -> ClipboardDiagnostics {
+        let d = PlatformInsertionAdapter.clipboard_diagnostics();
+        ClipboardDiagnostics {
+            snapshots_saved: d.snapshots_saved,
+            restores_completed: d.restores_completed,
+        }
+    }
+
+    pub fn last_insertion_path() -> &'static str {
+        PlatformInsertionAdapter.insertion_diagnostics().path
+    }
+
+    pub fn last_insertion_status() -> &'static str {
+        PlatformInsertionAdapter.insertion_diagnostics().status
+    }
+
+    pub fn last_insertion_error_code() -> Option<&'static str> {
+        PlatformInsertionAdapter.insertion_diagnostics().error_code
+    }
+
+    pub fn windows_native_insertion_diagnostics() -> WindowsNativeInsertionDiagnostics {
+        WindowsNativeInsertionDiagnostics {
+            backend: "unsupported-platform",
+            remediation: "unsupported-platform",
+            ..WindowsNativeInsertionDiagnostics::default()
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use nyvox_core::insertion::InsertionResult;
+    use nyvox_core::session::{ReadinessReport, SessionReadinessProbe};
+
+    pub use nyvox_platform_windows::WindowsInsertionAdapter as PlatformInsertionAdapter;
+    pub use nyvox_platform_windows::WindowsNativeInsertionDiagnostics;
+
+    #[derive(Clone, Debug, Default)]
+    pub struct ClipboardDiagnostics {
+        pub snapshots_saved: u64,
+        pub restores_completed: u64,
+    }
+
+    pub fn check_readiness() -> ReadinessReport {
+        nyvox_platform_windows::WindowsReadinessProbe.check_readiness()
+    }
+
+    pub fn request_permission(kind: &str) {
+        if let Some(uri) = privacy_pane_url(kind) {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", uri])
+                .spawn();
+        }
+    }
+
+    pub fn privacy_pane_url(kind: &str) -> Option<&'static str> {
         match kind {
             "microphone" => Some("ms-settings:privacy-microphone"),
             "accessibility" => Some("ms-settings:easeofaccess-keyboard"),
@@ -109,132 +205,293 @@ pub fn privacy_pane_url(kind: &str) -> Option<&'static str> {
         }
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = kind;
-        None
-    }
-}
-
-pub fn accessibility_needs_relaunch() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        nyvox_platform_macos::accessibility_needs_relaunch()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
+    pub fn accessibility_needs_relaunch() -> bool {
         false
     }
+
+    pub fn retry_insertion(text: String) -> InsertionResult {
+        PlatformInsertionAdapter.clipboard_fallback_user_initiated(text)
+    }
+
+    pub fn platform_label() -> &'static str {
+        "windows"
+    }
+
+    pub fn credential_store_label() -> &'static str {
+        "Windows Credential Store"
+    }
+
+    pub fn credential_source_label(debug_build: bool) -> &'static str {
+        if debug_build {
+            "development-file"
+        } else {
+            "credential-store"
+        }
+    }
+
+    pub fn diagnostics_labels() -> (&'static str, &'static str) {
+        ("Text insertion", "Global hotkey")
+    }
+
+    pub fn desktop_integration_available() -> bool {
+        false
+    }
+
+    pub fn enter_background_presence(_app: &tauri::AppHandle) {}
+
+    pub fn enter_foreground_presence(_app: &tauri::AppHandle) {}
+
+    pub fn launch_at_login_enabled(app: &tauri::AppHandle) -> Result<bool, String> {
+        use tauri_plugin_autostart::ManagerExt;
+        app.autolaunch()
+            .is_enabled()
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn set_launch_at_login(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
+        use tauri_plugin_autostart::ManagerExt;
+        if enabled {
+            app.autolaunch().enable()
+        } else {
+            app.autolaunch().disable()
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn native_insertion_diagnostics_available() -> bool {
+        true
+    }
+
+    pub fn insertion_path_diagnostics_available() -> bool {
+        false
+    }
+
+    pub fn play_feedback(_sound: &str) {}
+
+    pub fn hotkey_label_style() -> &'static str {
+        "windows"
+    }
+
+    pub fn display_hotkey_label(binding: &str) -> String {
+        super::display_hotkey_label_with_style(binding, hotkey_label_style())
+    }
+
+    pub fn clipboard_diagnostics() -> ClipboardDiagnostics {
+        let d = PlatformInsertionAdapter.clipboard_diagnostics();
+        ClipboardDiagnostics {
+            snapshots_saved: d.snapshots_saved,
+            restores_completed: d.restores_completed,
+        }
+    }
+
+    pub fn last_insertion_path() -> &'static str {
+        "windows-native"
+    }
+
+    pub fn last_insertion_status() -> &'static str {
+        "unknown"
+    }
+
+    pub fn last_insertion_error_code() -> Option<&'static str> {
+        None
+    }
+
+    pub fn windows_native_insertion_diagnostics() -> WindowsNativeInsertionDiagnostics {
+        PlatformInsertionAdapter.native_insertion_diagnostics()
+    }
 }
 
-pub fn retry_insertion(text: String) -> InsertionResult {
-    #[cfg(target_os = "macos")]
-    {
-        let adapter = PlatformInsertionAdapter;
-        adapter.pasteboard_fallback_user_initiated(text)
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+mod imp {
+    use nyvox_core::insertion::{
+        InsertionRequest, InsertionResult, InsertionStatus, TextInsertionAdapter,
+    };
+    use nyvox_core::session::ReadinessReport;
+    use nyvox_core::types::StableErrorCode;
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct PlatformInsertionAdapter;
+
+    impl TextInsertionAdapter for PlatformInsertionAdapter {
+        fn insert_text(&self, request: InsertionRequest) -> InsertionResult {
+            InsertionResult {
+                status: InsertionStatus::Failed(StableErrorCode::PlatformNotSupportedYet),
+                preserved_text: request.text,
+                elapsed: std::time::Duration::ZERO,
+            }
+        }
     }
-    #[cfg(target_os = "windows")]
-    {
-        let adapter = PlatformInsertionAdapter;
-        adapter.clipboard_fallback_user_initiated(text)
+
+    #[derive(Clone, Debug, Default)]
+    pub struct ClipboardDiagnostics {
+        pub snapshots_saved: u64,
+        pub restores_completed: u64,
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
+
+    #[derive(Clone, Debug, Default)]
+    pub struct WindowsNativeInsertionDiagnostics {
+        pub available: bool,
+        pub backend: &'static str,
+        pub clipboard_free_auto_insert: bool,
+        pub remediation: &'static str,
+    }
+
+    pub fn check_readiness() -> ReadinessReport {
+        ReadinessReport {
+            microphone_permission: Err(StableErrorCode::PlatformNotSupportedYet),
+            accessibility_permission: Err(StableErrorCode::PlatformNotSupportedYet),
+            input_monitoring_permission: Err(StableErrorCode::PlatformNotSupportedYet),
+            input_device: Err(StableErrorCode::PlatformNotSupportedYet),
+        }
+    }
+
+    pub fn request_permission(_kind: &str) {}
+
+    pub fn privacy_pane_url(_kind: &str) -> Option<&'static str> {
+        None
+    }
+
+    pub fn accessibility_needs_relaunch() -> bool {
+        false
+    }
+
+    pub fn retry_insertion(text: String) -> InsertionResult {
         InsertionResult {
-            status: nyvox_core::insertion::InsertionStatus::Failed(
-                StableErrorCode::PlatformNotSupportedYet,
-            ),
+            status: InsertionStatus::Failed(StableErrorCode::PlatformNotSupportedYet),
             preserved_text: text,
             elapsed: std::time::Duration::ZERO,
         }
     }
-}
 
-pub fn platform_label() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        "macos"
-    }
-    #[cfg(target_os = "windows")]
-    {
-        "windows"
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
+    pub fn platform_label() -> &'static str {
         "unsupported"
     }
-}
 
-pub fn credential_store_label() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        "macOS Keychain"
-    }
-    #[cfg(target_os = "windows")]
-    {
-        "Windows Credential Store"
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
+    pub fn credential_store_label() -> &'static str {
         "platform credential store"
     }
-}
 
-pub fn credential_source_label(debug_build: bool) -> &'static str {
-    if debug_build {
-        "development-file"
-    } else {
-        #[cfg(target_os = "macos")]
-        {
-            "keychain"
-        }
-        #[cfg(target_os = "windows")]
-        {
-            "credential-store"
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            "credential-store"
-        }
+    pub fn credential_source_label(_debug_build: bool) -> &'static str {
+        "credential-store"
     }
-}
 
-pub fn diagnostics_labels() -> (&'static str, &'static str) {
-    #[cfg(target_os = "macos")]
-    {
-        ("Accessibility", "Input monitoring")
-    }
-    #[cfg(target_os = "windows")]
-    {
-        ("Text insertion", "Global hotkey")
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
+    pub fn diagnostics_labels() -> (&'static str, &'static str) {
         ("Text insertion", "Hotkey")
     }
+
+    pub fn desktop_integration_available() -> bool {
+        false
+    }
+
+    pub fn enter_background_presence(_app: &tauri::AppHandle) {}
+
+    pub fn enter_foreground_presence(_app: &tauri::AppHandle) {}
+
+    pub fn launch_at_login_enabled(_app: &tauri::AppHandle) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    pub fn set_launch_at_login(_app: &tauri::AppHandle, _enabled: bool) -> Result<(), String> {
+        Err("autostart-unavailable".to_owned())
+    }
+
+    pub fn native_insertion_diagnostics_available() -> bool {
+        false
+    }
+
+    pub fn insertion_path_diagnostics_available() -> bool {
+        false
+    }
+
+    pub fn play_feedback(_sound: &str) {}
+
+    pub fn hotkey_label_style() -> &'static str {
+        "generic"
+    }
+
+    pub fn display_hotkey_label(binding: &str) -> String {
+        super::display_hotkey_label_with_style(binding, hotkey_label_style())
+    }
+
+    pub fn clipboard_diagnostics() -> ClipboardDiagnostics {
+        ClipboardDiagnostics::default()
+    }
+
+    pub fn last_insertion_path() -> &'static str {
+        "unsupported-platform"
+    }
+
+    pub fn last_insertion_status() -> &'static str {
+        "unknown"
+    }
+
+    pub fn last_insertion_error_code() -> Option<&'static str> {
+        None
+    }
+
+    pub fn windows_native_insertion_diagnostics() -> WindowsNativeInsertionDiagnostics {
+        WindowsNativeInsertionDiagnostics {
+            backend: "unsupported-platform",
+            remediation: "unsupported-platform",
+            ..WindowsNativeInsertionDiagnostics::default()
+        }
+    }
 }
 
-#[cfg(target_os = "windows")]
-pub fn windows_native_insertion_diagnostics(
-) -> nyvox_platform_windows::WindowsNativeInsertionDiagnostics {
-    nyvox_platform_windows::WindowsInsertionAdapter.native_insertion_diagnostics()
+#[allow(unused_imports)]
+pub use imp::{
+    accessibility_needs_relaunch, check_readiness, clipboard_diagnostics, credential_source_label,
+    credential_store_label, desktop_integration_available, diagnostics_labels,
+    display_hotkey_label, enter_background_presence, enter_foreground_presence, hotkey_label_style,
+    insertion_path_diagnostics_available, last_insertion_error_code, last_insertion_path,
+    last_insertion_status, launch_at_login_enabled, native_insertion_diagnostics_available,
+    platform_label, play_feedback, privacy_pane_url, request_permission, retry_insertion,
+    set_launch_at_login, windows_native_insertion_diagnostics, ClipboardDiagnostics,
+    PlatformInsertionAdapter, WindowsNativeInsertionDiagnostics,
+};
+
+fn display_hotkey_label_with_style(binding: &str, style: &str) -> String {
+    binding
+        .split('+')
+        .map(|part| display_hotkey_part(part.trim(), style))
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
-#[cfg(not(target_os = "windows"))]
-#[derive(Clone, Debug, Default)]
-pub struct WindowsNativeInsertionDiagnostics {
-    pub available: bool,
-    pub backend: &'static str,
-    pub clipboard_free_auto_insert: bool,
-    pub remediation: &'static str,
+fn display_hotkey_part(part: &str, style: &str) -> String {
+    match (style, part) {
+        ("macos", "CmdOrCtrl") => "Command".to_owned(),
+        ("macos", "Alt") | ("macos", "LAlt") | ("macos", "RAlt") => "Option".to_owned(),
+        ("macos", "Super") | ("macos", "LSuper") | ("macos", "RSuper") => "Command".to_owned(),
+        ("windows", "CmdOrCtrl") => "Ctrl".to_owned(),
+        ("windows", "Control") | ("windows", "LControl") | ("windows", "RControl") => {
+            "Ctrl".to_owned()
+        }
+        ("windows", "Super") | ("windows", "LSuper") | ("windows", "RSuper") => "Win".to_owned(),
+        _ => generic_hotkey_part(part).to_owned(),
+    }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn windows_native_insertion_diagnostics() -> WindowsNativeInsertionDiagnostics {
-    WindowsNativeInsertionDiagnostics {
-        backend: "unsupported-platform",
-        remediation: "unsupported-platform",
-        ..WindowsNativeInsertionDiagnostics::default()
+fn generic_hotkey_part(part: &str) -> &str {
+    match part {
+        "Control" => "Ctrl",
+        "LControl" => "Left Ctrl",
+        "RControl" => "Right Ctrl",
+        "LShift" => "Left Shift",
+        "RShift" => "Right Shift",
+        "LAlt" => "Left Alt",
+        "RAlt" => "Right Alt",
+        "LSuper" => "Left Win",
+        "RSuper" => "Right Win",
+        "AppsKey" => "Menu",
+        "Media_Play_Pause" => "Play/Pause",
+        "Media_Stop" => "Stop",
+        "Media_Next" => "Next Track",
+        "Media_Prev" => "Previous Track",
+        "Volume_Mute" => "Mute",
+        "Volume_Up" => "Volume Up",
+        "Volume_Down" => "Volume Down",
+        other => other,
     }
 }
 
@@ -251,5 +508,21 @@ mod tests {
     #[test]
     fn credential_store_label_is_non_empty() {
         assert!(!credential_store_label().is_empty());
+    }
+
+    #[test]
+    fn hotkey_display_labels_are_platform_specific() {
+        assert_eq!(
+            display_hotkey_label_with_style("Shift+CmdOrCtrl+S", "macos"),
+            "Shift+Command+S"
+        );
+        assert_eq!(
+            display_hotkey_label_with_style("Shift+CmdOrCtrl+S", "windows"),
+            "Shift+Ctrl+S"
+        );
+        assert_eq!(
+            display_hotkey_label_with_style("RControl+Space", "generic"),
+            "Right Ctrl+Space"
+        );
     }
 }

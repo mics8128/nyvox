@@ -3,7 +3,7 @@ mod hotkey;
 mod platform;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,12 +26,21 @@ use nyvox_engine_openai::{
     catalog_lookup, EndpointCapabilityReport, OpenAiCompatibleConfig, OpenAiCompatibleEngine,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, WindowEvent};
+use tauri::{
+    menu::{CheckMenuItem, Menu, MenuItem},
+    tray::{TrayIcon, TrayIconBuilder},
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, WindowEvent, Wry,
+};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use tauri_plugin_keyring::KeyringExt;
 
 const HUD_LABEL: &str = "hud";
 const MAIN_LABEL: &str = "main";
+const TRAY_MENU_OPEN_SETTINGS: &str = "open-settings";
+const TRAY_MENU_START_AT_LOGIN: &str = "start-at-login";
+const TRAY_MENU_PAUSE: &str = "pause-listening";
+const TRAY_MENU_QUIT: &str = "quit-nyvox";
+const AUTOSTART_ARG: &str = "--nyvox-autostart";
 const HUD_HIDE_DELAY_MS: u64 = 600;
 const HUD_SUCCESS_HIDE_DELAY_MS: u64 = 1800;
 const HUD_BOTTOM_MARGIN: f64 = 120.0;
@@ -53,7 +62,9 @@ struct UiSettings {
     hotkey: String,
     hotkey_binding: String,
     hotkey_binding_label: String,
+    hotkey_label_style: &'static str,
     hotkey_backend_preference: &'static str,
+    hotkey_capture_strategy: &'static str,
     endpoint_base_url: String,
     endpoint_host: String,
     /// Primary recognition model.
@@ -69,6 +80,9 @@ struct UiSettings {
     language_profile: &'static str,
     partial_transcripts: bool,
     output_mode: &'static str,
+    launch_at_login: bool,
+    listening_paused: bool,
+    desktop_integration_available: bool,
     onboarding_complete: bool,
     remote_disclosure_acknowledged: bool,
     raw_audio_retention: &'static str,
@@ -161,6 +175,18 @@ struct UiDiagnostics {
     hotkey_registered: bool,
     hotkey_fallback_active: bool,
     hotkey_remediation: &'static str,
+    menu_bar_available: bool,
+    launch_at_login_enabled: bool,
+    launch_at_login_remediation: &'static str,
+    listening_paused: bool,
+    desktop_integration_available: bool,
+    native_insertion_diagnostics_available: bool,
+    insertion_path_diagnostics_available: bool,
+    insertion_path: &'static str,
+    insertion_status: &'static str,
+    insertion_error_code: Option<&'static str>,
+    insertion_clipboard_snapshots_saved: u64,
+    insertion_clipboard_restores_completed: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -241,6 +267,78 @@ struct RealtimeSmokeEventCounts {
     completed: u32,
 }
 
+#[derive(Default)]
+struct DesktopIntegrationState {
+    listening_paused: AtomicBool,
+    menu_bar_available: AtomicBool,
+    tray: Mutex<Option<TrayIcon>>,
+    start_at_login_item: Mutex<Option<CheckMenuItem<Wry>>>,
+    pause_item: Mutex<Option<CheckMenuItem<Wry>>>,
+}
+
+impl DesktopIntegrationState {
+    fn listening_paused(&self) -> bool {
+        self.listening_paused.load(Ordering::SeqCst)
+    }
+
+    fn set_listening_paused(&self, paused: bool) {
+        self.listening_paused.store(paused, Ordering::SeqCst);
+    }
+
+    fn menu_bar_available(&self) -> bool {
+        self.menu_bar_available.load(Ordering::SeqCst)
+    }
+
+    fn set_menu_bar_available(&self, available: bool) {
+        self.menu_bar_available.store(available, Ordering::SeqCst);
+    }
+
+    fn set_tray(&self, tray: TrayIcon) {
+        if let Ok(mut current) = self.tray.lock() {
+            *current = Some(tray);
+        }
+        self.set_menu_bar_available(true);
+    }
+
+    fn set_menu_items(&self, start_at_login: CheckMenuItem<Wry>, pause: CheckMenuItem<Wry>) {
+        if let Ok(mut current) = self.start_at_login_item.lock() {
+            *current = Some(start_at_login);
+        }
+        if let Ok(mut current) = self.pause_item.lock() {
+            *current = Some(pause);
+        }
+    }
+
+    fn update_start_at_login_item(&self, enabled: bool) {
+        if let Ok(current) = self.start_at_login_item.lock() {
+            if let Some(item) = current.as_ref() {
+                let _ = item.set_checked(enabled);
+            }
+        }
+    }
+
+    fn update_pause_item(&self) {
+        if let Ok(current) = self.pause_item.lock() {
+            if let Some(item) = current.as_ref() {
+                let _ = item.set_checked(self.listening_paused());
+            }
+        }
+    }
+
+    fn update_tray_tooltip(&self) {
+        if let Ok(current) = self.tray.lock() {
+            if let Some(tray) = current.as_ref() {
+                let tooltip = if self.listening_paused() {
+                    "Nyvox paused"
+                } else {
+                    "Nyvox listening"
+                };
+                let _ = tray.set_tooltip(Some(tooltip));
+            }
+        }
+    }
+}
+
 impl ConnectionTestResult {
     fn failure(code: StableErrorCode) -> Self {
         Self {
@@ -255,7 +353,9 @@ impl ConnectionTestResult {
 
     fn from_report(report: EndpointCapabilityReport) -> Self {
         if !report.resolved {
-            let code = report.error.unwrap_or(StableErrorCode::ProviderIncompatible);
+            let code = report
+                .error
+                .unwrap_or(StableErrorCode::ProviderIncompatible);
             return Self {
                 warnings: report.warnings,
                 from_catalog: report.from_catalog,
@@ -302,7 +402,9 @@ pub(crate) fn connection_message(code: StableErrorCode) -> &'static str {
         RealtimeProtocolError => "realtime 協定事件不完整或順序不符。",
         RecognitionTimeout => "逾時：請檢查網路或 endpoint。",
         NetworkUnreachable => "無法連線：請檢查網路或 endpoint URL。",
-        StreamingFailed => "辨識串流失敗：請重試；若持續發生，請到 Provider 重新連線以重新偵測能力。",
+        StreamingFailed => {
+            "辨識串流失敗：請重試；若持續發生，請到 Provider 重新連線以重新偵測能力。"
+        }
         EncoderFailure => "音訊編碼失敗（內部錯誤）。",
         UnsupportedAudioFormat => "endpoint 不接受此音訊格式。",
         PermissionMicrophoneMissing => "沒有麥克風權限：請到系統設定開啟。",
@@ -412,6 +514,10 @@ impl HotkeyStatus {
             .lock()
             .map(|state| state.failure.is_some())
             .unwrap_or(false)
+    }
+
+    fn failure_message(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|state| state.failure.clone())
     }
 
     fn diagnostics(&self) -> hotkey::HotkeyDiagnostics {
@@ -657,18 +763,32 @@ fn path_preference_label(settings: &VoiceInputSettings) -> &'static str {
     settings.path_preference.as_str()
 }
 
-fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
+fn to_ui_settings_with_app(app: Option<&AppHandle>, settings: VoiceInputSettings) -> UiSettings {
     let profile = UiEndpointProfile::from_settings(&settings);
+    let launch_at_login = app
+        .and_then(|app| platform::launch_at_login_enabled(app).ok())
+        .unwrap_or(settings.launch_at_login);
+    let listening_paused = app
+        .and_then(|app| {
+            app.try_state::<DesktopIntegrationState>()
+                .map(|state| state.listening_paused())
+        })
+        .unwrap_or(false);
     UiSettings {
         activation_mode: activation_label(&settings),
         hotkey: settings.hotkey.clone(),
         hotkey_binding: settings.hotkey_binding.normalized.clone(),
-        hotkey_binding_label: settings.hotkey_binding.display_label.clone(),
+        hotkey_binding_label: platform::display_hotkey_label(&settings.hotkey_binding.normalized),
+        hotkey_label_style: platform::hotkey_label_style(),
         hotkey_backend_preference: settings.hotkey_binding.backend_label(),
+        hotkey_capture_strategy: hotkey::capture_strategy(),
         endpoint_host: nyvox_core::diagnostics::sanitize_endpoint_host(&settings.endpoint_base_url),
         language_profile: language_profile(&settings),
         partial_transcripts: settings.partial_transcripts,
         output_mode: output_mode_label(&settings),
+        launch_at_login,
+        listening_paused,
+        desktop_integration_available: platform::desktop_integration_available(),
         onboarding_complete: settings.onboarding_complete,
         remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
         raw_audio_retention: "off",
@@ -685,13 +805,17 @@ fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
     }
 }
 
+fn to_ui_settings(settings: VoiceInputSettings) -> UiSettings {
+    to_ui_settings_with_app(None, settings)
+}
+
 // ---------------------------------------------------------------------------
 // Settings-window commands
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
 fn get_voice_input_settings(app: AppHandle) -> UiSettings {
-    to_ui_settings(load_settings(&app))
+    to_ui_settings_with_app(Some(&app), load_settings(&app))
 }
 
 /// Honest optimized-streaming status derived from the persisted profile and the
@@ -767,6 +891,8 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         .try_state::<HotkeyStatus>()
         .map(|status| status.diagnostics())
         .unwrap_or_default();
+    let desktop_state = app.try_state::<DesktopIntegrationState>();
+    let launch_at_login_state = platform::launch_at_login_enabled(&app);
 
     UiDiagnostics {
         microphone_ready: snapshot.permissions.microphone_ready,
@@ -816,6 +942,29 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         hotkey_registered: hotkey_diagnostics.registered,
         hotkey_fallback_active: hotkey_diagnostics.fallback_active,
         hotkey_remediation: hotkey_diagnostics.remediation,
+        menu_bar_available: desktop_state
+            .as_ref()
+            .map(|state| state.menu_bar_available())
+            .unwrap_or(false),
+        launch_at_login_enabled: launch_at_login_state.unwrap_or(false),
+        launch_at_login_remediation: if platform::launch_at_login_enabled(&app).is_ok() {
+            "none"
+        } else {
+            "autostart-unavailable"
+        },
+        listening_paused: desktop_state
+            .as_ref()
+            .map(|state| state.listening_paused())
+            .unwrap_or(false),
+        desktop_integration_available: platform::desktop_integration_available(),
+        native_insertion_diagnostics_available: platform::native_insertion_diagnostics_available(),
+        insertion_path_diagnostics_available: platform::insertion_path_diagnostics_available(),
+        insertion_path: platform::last_insertion_path(),
+        insertion_status: platform::last_insertion_status(),
+        insertion_error_code: platform::last_insertion_error_code(),
+        insertion_clipboard_snapshots_saved: platform::clipboard_diagnostics().snapshots_saved,
+        insertion_clipboard_restores_completed: platform::clipboard_diagnostics()
+            .restores_completed,
     }
 }
 
@@ -870,6 +1019,45 @@ fn accessibility_needs_relaunch() -> bool {
 fn restart_app(app: AppHandle) {
     clear_realtime_warm(&app);
     app.restart();
+}
+
+#[tauri::command]
+fn set_launch_at_login(app: AppHandle, enabled: bool) -> Result<UiSettings, String> {
+    platform::set_launch_at_login(&app, enabled)?;
+    let confirmed = platform::launch_at_login_enabled(&app)?;
+    if let Some(state) = app.try_state::<DesktopIntegrationState>() {
+        state.update_start_at_login_item(confirmed);
+    }
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.launch_at_login = confirmed;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
+#[tauri::command]
+fn set_listening_paused(app: AppHandle, paused: bool) -> Result<UiSettings, String> {
+    if let Some(state) = app.try_state::<DesktopIntegrationState>() {
+        state.set_listening_paused(paused);
+        state.update_tray_tooltip();
+        state.update_pause_item();
+    }
+    let store = settings_store(&app);
+    let settings = store.load().map(|r| r.settings).unwrap_or_default();
+    if paused {
+        if let Some(channel) = app
+            .try_state::<CaptureChannel>()
+            .and_then(|channel| channel.sender())
+        {
+            let _ = channel.send(capture::CaptureCommand::Cancel);
+        }
+    }
+    Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
+#[tauri::command]
+fn open_settings_window(app: AppHandle) {
+    show_settings_window(&app);
 }
 
 #[tauri::command]
@@ -941,11 +1129,42 @@ fn save_hotkey_binding(app: AppHandle, binding: String) -> Result<UiSettings, St
     let parsed = hotkey::parse_binding(&binding).map_err(|error| hotkey_error_message(&error))?;
     let store = settings_store(&app);
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    if let Err(error) = register_hotkey_candidate(&app, &parsed) {
+        register_hotkey(&app);
+        return Err(error);
+    }
+
     settings.hotkey = parsed.normalized.clone();
     settings.hotkey_binding = parsed;
-    store.save(&settings).map_err(|e| format!("{e:?}"))?;
-    register_hotkey(&app);
-    Ok(to_ui_settings(settings))
+    if let Err(error) = store.save(&settings) {
+        register_hotkey(&app);
+        return Err(format!("{error:?}"));
+    }
+    Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
+fn register_hotkey_candidate(
+    app: &AppHandle,
+    binding: &nyvox_core::settings::HotkeyBinding,
+) -> Result<hotkey::HotkeyDiagnostics, String> {
+    let channel = app
+        .try_state::<CaptureChannel>()
+        .and_then(|channel| channel.sender())
+        .ok_or_else(|| "熱鍵 runtime 尚未就緒，請重新啟動 Nyvox".to_owned())?;
+    let diagnostics = hotkey::register_activation_hotkey(app, binding, channel);
+    if let Some(failure) = app
+        .try_state::<HotkeyStatus>()
+        .and_then(|status| status.failure_message())
+    {
+        return Err(hotkey_error_message(&failure));
+    }
+    if !diagnostics.registered {
+        return Err("熱鍵註冊失敗，已保留原本設定".to_owned());
+    }
+    if diagnostics.fallback_active || diagnostics.active_binding != binding.normalized {
+        return Err("這組熱鍵無法在目前平台註冊，已保留原本設定".to_owned());
+    }
+    Ok(diagnostics)
 }
 
 fn hotkey_error_message(error: &str) -> String {
@@ -953,6 +1172,16 @@ fn hotkey_error_message(error: &str) -> String {
         "capture-timeout" => "沒有捕捉到按鍵".to_owned(),
         "capture-cancelled" => "已取消熱鍵捕捉".to_owned(),
         "capture-hook-install-failed" => "無法啟動原生熱鍵捕捉".to_owned(),
+        "hotkey registration failed" => "熱鍵註冊失敗，已保留原本設定".to_owned(),
+        "macos-event-tap-install-failed" => {
+            "無法啟動 macOS 低階熱鍵監聽，請確認 Input Monitoring 權限並重新啟動 Nyvox".to_owned()
+        }
+        "macos-event-tap-source-failed" | "macos-event-tap-start-timeout" => {
+            "macOS 低階熱鍵監聽啟動失敗，請重新啟動 Nyvox 後再試".to_owned()
+        }
+        "unsupported-macos-low-level-hotkey" => {
+            "macOS 目前支援 CapsLock+按鍵 作為低階熱鍵".to_owned()
+        }
         "unsupported-platform" => "此平台尚不支援原生熱鍵捕捉".to_owned(),
         "unsupported-low-level-hotkey" => {
             "此熱鍵不在支援清單內，請使用右 Ctrl、右 Alt、CapsLock+按鍵、F13-F24、AppsKey 或媒體鍵"
@@ -991,7 +1220,7 @@ fn reset_hotkey_binding(app: AppHandle) -> Result<UiSettings, String> {
 async fn capture_hotkey_binding(app: AppHandle) -> Result<String, String> {
     let _ = app.global_shortcut().unregister_all();
     if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
-        runtime.clear_low_level();
+        runtime.clear_activation();
     }
 
     let captured = tauri::async_runtime::spawn_blocking(|| {
@@ -1005,24 +1234,34 @@ async fn capture_hotkey_binding(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn cancel_hotkey_capture() -> bool {
-    hotkey::cancel_capture()
+fn cancel_hotkey_capture(app: AppHandle) -> bool {
+    let cancelled = hotkey::cancel_capture();
+    if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
+        runtime.clear_capture();
+    }
+    register_hotkey(&app);
+    cancelled
 }
 
 #[tauri::command]
 fn start_hotkey_capture(app: AppHandle) -> Result<(), String> {
     let _ = app.global_shortcut().unregister_all();
     if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
-        runtime.clear_low_level();
+        runtime.clear_activation();
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
     let runtime = app
         .try_state::<hotkey::HotkeyRuntime>()
         .ok_or_else(|| "Hotkey runtime unavailable".to_owned())?;
-    runtime
-        .start_capture(tx)
-        .map_err(|error| hotkey_error_message(&error))?;
+    match runtime.start_capture(tx) {
+        Ok(hotkey::HotkeyCaptureStart::Native) => {}
+        Ok(hotkey::HotkeyCaptureStart::WebviewFallback) => return Ok(()),
+        Err(error) => {
+            register_hotkey(&app);
+            return Err(hotkey_error_message(&error));
+        }
+    }
 
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -1611,7 +1850,10 @@ fn monitor_under_cursor(app: &AppHandle) -> Option<tauri::Monitor> {
         let size = monitor.size();
         let right = pos.x as f64 + size.width as f64;
         let bottom = pos.y as f64 + size.height as f64;
-        cursor.x >= pos.x as f64 && cursor.x < right && cursor.y >= pos.y as f64 && cursor.y < bottom
+        cursor.x >= pos.x as f64
+            && cursor.x < right
+            && cursor.y >= pos.y as f64
+            && cursor.y < bottom
     })
 }
 
@@ -1685,17 +1927,11 @@ enum FeedbackSound {
 /// when it has stopped — without the HUD needing focus (the HUD never activates,
 /// so a webview/WebAudio cue would be suppressed). Fire-and-forget on a detached
 /// thread; the thread waits so no zombie child is left behind.
-fn play_feedback(_sound: FeedbackSound) {
-    #[cfg(target_os = "macos")]
-    {
-        let file = match _sound {
-            FeedbackSound::Start => "/System/Library/Sounds/Tink.aiff",
-            FeedbackSound::Stop => "/System/Library/Sounds/Pop.aiff",
-        };
-        std::thread::spawn(move || {
-            let _ = std::process::Command::new("/usr/bin/afplay").arg(file).status();
-        });
-    }
+fn play_feedback(sound: FeedbackSound) {
+    platform::play_feedback(match sound {
+        FeedbackSound::Start => "start",
+        FeedbackSound::Stop => "stop",
+    });
 }
 
 /// Broadcast a session event to the HUD window and apply the show/hide rule.
@@ -1834,15 +2070,130 @@ fn register_hotkey(app: &AppHandle) {
     }
 }
 
+fn show_settings_window(app: &AppHandle) {
+    platform::enter_foreground_presence(app);
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn quit_nyvox(app: &AppHandle) {
+    clear_realtime_warm(app);
+    let _ = app.global_shortcut().unregister_all();
+    if let Some(runtime) = app.try_state::<hotkey::HotkeyRuntime>() {
+        runtime.clear_activation();
+        runtime.clear_capture();
+    }
+    hide_hud_window(app);
+    app.exit(0);
+}
+
+fn create_menu_bar_status_item(app: &tauri::App) {
+    let open = MenuItem::with_id(
+        app,
+        TRAY_MENU_OPEN_SETTINGS,
+        "Open Settings",
+        true,
+        None::<&str>,
+    );
+    let start_at_login = CheckMenuItem::with_id(
+        app,
+        TRAY_MENU_START_AT_LOGIN,
+        "Start at Login",
+        true,
+        platform::launch_at_login_enabled(app.handle()).unwrap_or(false),
+        None::<&str>,
+    );
+    let pause = CheckMenuItem::with_id(
+        app,
+        TRAY_MENU_PAUSE,
+        "Pause Listening",
+        true,
+        false,
+        None::<&str>,
+    );
+    let quit = MenuItem::with_id(app, TRAY_MENU_QUIT, "Quit Nyvox", true, None::<&str>);
+    let Ok((open, start_at_login, pause, quit)) = open
+        .and_then(|open| start_at_login.map(|start_at_login| (open, start_at_login)))
+        .and_then(|(open, start_at_login)| pause.map(|pause| (open, start_at_login, pause)))
+        .and_then(|(open, start_at_login, pause)| {
+            quit.map(|quit| (open, start_at_login, pause, quit))
+        })
+    else {
+        return;
+    };
+    let Ok(menu) = Menu::with_items(app, &[&open, &start_at_login, &pause, &quit]) else {
+        return;
+    };
+    let start_at_login_item = start_at_login.clone();
+    let pause_item = pause.clone();
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .tooltip("Nyvox listening")
+        .on_menu_event(move |app, event| match event.id().as_ref() {
+            TRAY_MENU_OPEN_SETTINGS => show_settings_window(app),
+            TRAY_MENU_START_AT_LOGIN => {
+                let next = !platform::launch_at_login_enabled(app).unwrap_or(false);
+                if platform::set_launch_at_login(app, next).is_ok() {
+                    let _ = start_at_login_item.set_checked(next);
+                    let store = settings_store(app);
+                    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+                    settings.launch_at_login = next;
+                    let _ = store.save(&settings);
+                } else if let Ok(current) = platform::launch_at_login_enabled(app) {
+                    let _ = start_at_login_item.set_checked(current);
+                }
+            }
+            TRAY_MENU_PAUSE => {
+                let next = app
+                    .try_state::<DesktopIntegrationState>()
+                    .map(|state| !state.listening_paused())
+                    .unwrap_or(false);
+                let _ = set_listening_paused(app.clone(), next);
+                let _ = pause_item.set_checked(next);
+            }
+            TRAY_MENU_QUIT => quit_nyvox(app),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone()).icon_as_template(true);
+    }
+    match builder.build(app) {
+        Ok(tray) => {
+            if let Some(state) = app.try_state::<DesktopIntegrationState>() {
+                state.set_menu_items(start_at_login.clone(), pause.clone());
+                state.set_tray(tray);
+            }
+        }
+        Err(error) => {
+            eprintln!("[menu-bar] failed to create status item: {error}");
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use tauri_plugin_global_shortcut::ShortcutState;
 
     tauri::Builder::default()
         .plugin(tauri_plugin_keyring::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![AUTOSTART_ARG]),
+        ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
+                    if app
+                        .try_state::<DesktopIntegrationState>()
+                        .map(|state| state.listening_paused())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     if let Some(channel) = app.try_state::<CaptureChannel>() {
                         match event.state {
                             ShortcutState::Pressed => {
@@ -1858,6 +2209,7 @@ pub fn run() {
         )
         .manage(HudLifecycle::default())
         .manage(HotkeyStatus::default())
+        .manage(DesktopIntegrationState::default())
         .manage(hotkey::HotkeyRuntime::default())
         .manage(RealtimeWarmState::default())
         .invoke_handler(tauri::generate_handler![
@@ -1870,6 +2222,9 @@ pub fn run() {
             request_permission,
             accessibility_needs_relaunch,
             restart_app,
+            set_launch_at_login,
+            set_listening_paused,
+            open_settings_window,
             capture_hotkey_binding,
             start_hotkey_capture,
             cancel_hotkey_capture,
@@ -1904,6 +2259,7 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    platform::enter_background_presence(window.app_handle());
                 }
             }
         })
@@ -1918,6 +2274,17 @@ pub fn run() {
             }
             let sender = capture::start_capture_worker(&handle);
             app.manage(CaptureChannel(Mutex::new(sender)));
+            let settings = load_settings(&handle);
+            if let Some(state) = handle.try_state::<DesktopIntegrationState>() {
+                state.set_listening_paused(false);
+            }
+            create_menu_bar_status_item(app);
+            if std::env::args().any(|arg| arg == AUTOSTART_ARG) && settings.onboarding_complete {
+                if let Some(main) = handle.get_webview_window(MAIN_LABEL) {
+                    let _ = main.hide();
+                }
+                platform::enter_background_presence(&handle);
+            }
             register_hotkey(&handle);
             Ok(())
         })
@@ -2088,8 +2455,13 @@ mod tests {
         assert!(r.message.contains("皆可用"));
 
         // batch-only
-        let r =
-            ConnectionTestResult::from_report(report(true, false, false, RealtimeShape::None, true));
+        let r = ConnectionTestResult::from_report(report(
+            true,
+            false,
+            false,
+            RealtimeShape::None,
+            true,
+        ));
         assert_eq!(r.classification.as_deref(), Some("batch-only"));
         assert!(r.message.contains("穩定模式"));
     }

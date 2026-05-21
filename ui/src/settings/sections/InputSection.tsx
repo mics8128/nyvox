@@ -12,6 +12,7 @@ import { Card, Field, Section } from "../components";
 
 export function InputSection(props: { settings: UiSettings; onSettingsChange?: (settings: UiSettings) => void }) {
   const { settings } = props;
+  const browserCaptureEnabled = settings.hotkey_capture_strategy === "webview";
   const [busy, setBusy] = useState(false);
   const [candidate, setCandidate] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -19,7 +20,10 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
   const captureActiveRef = useRef(false);
   const pressedRef = useRef<Map<string, string>>(new Map());
   const seenRef = useRef<string[]>([]);
-  const shownBinding = candidate ?? settings.hotkey_binding ?? settings.hotkey;
+  const finishTimerRef = useRef<number | null>(null);
+  const shownBinding = candidate
+    ? displayHotkeyLabel(candidate, settings.hotkey_label_style)
+    : settings.hotkey_binding_label || displayHotkeyLabel(settings.hotkey_binding || settings.hotkey, settings.hotkey_label_style);
 
   async function changeMode(mode: "push-to-talk" | "toggle") {
     if (mode === settings.activation_mode || busy) return;
@@ -65,7 +69,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
   }, []);
 
   useEffect(() => {
-    if (!capturing) {
+    if (!capturing || !browserCaptureEnabled) {
       return;
     }
 
@@ -75,7 +79,15 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       event.stopImmediatePropagation();
     }
 
+    function clearFinishTimer() {
+      if (finishTimerRef.current !== null) {
+        window.clearTimeout(finishTimerRef.current);
+        finishTimerRef.current = null;
+      }
+    }
+
     function finish(binding: string | null, error?: string) {
+      clearFinishTimer();
       captureActiveRef.current = false;
       pressedRef.current.clear();
       seenRef.current = [];
@@ -89,6 +101,15 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
       }
     }
 
+    function scheduleFinish() {
+      clearFinishTimer();
+      finishTimerRef.current = window.setTimeout(() => {
+        if (captureActiveRef.current && seenRef.current.length > 0 && pressedRef.current.size === 0) {
+          finish(seenRef.current.join("+"));
+        }
+      }, 700);
+    }
+
     function remember(token: string) {
       if (!seenRef.current.includes(token)) {
         seenRef.current = [...seenRef.current, token];
@@ -100,7 +121,8 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         return;
       }
       stopEvent(event);
-      const token = keyToken(event);
+      clearFinishTimer();
+      const token = keyToken(event, { commandAsCmdOrCtrl: browserCaptureEnabled });
       if (!token) {
         return;
       }
@@ -117,23 +139,30 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
         return;
       }
       stopEvent(event);
-      const token = keyToken(event);
+      const token = keyToken(event, { commandAsCmdOrCtrl: browserCaptureEnabled });
       if (token) {
         remember(token);
         pressedRef.current.delete(event.code || token);
       }
       if (seenRef.current.length > 0 && pressedRef.current.size === 0) {
-        finish(seenRef.current.join("+"));
+        scheduleFinish();
       }
     }
 
     window.addEventListener("keydown", onKeyDown, { capture: true });
     window.addEventListener("keyup", onKeyUp, { capture: true });
+    const timeout = window.setTimeout(() => {
+      if (captureActiveRef.current) {
+        finish(null, "沒有捕捉到按鍵");
+      }
+    }, 8000);
     return () => {
+      clearFinishTimer();
+      window.clearTimeout(timeout);
       window.removeEventListener("keydown", onKeyDown, { capture: true });
       window.removeEventListener("keyup", onKeyUp, { capture: true });
     };
-  }, [capturing]);
+  }, [capturing, browserCaptureEnabled]);
 
   async function save() {
     if (!candidate) {
@@ -243,6 +272,80 @@ function normalizeBrowserBinding(binding: string): string {
   return parts.map(genericModifierToken).join("+");
 }
 
+function displayHotkeyLabel(binding: string, style: string): string {
+  return binding
+    .split("+")
+    .map((part) => displayHotkeyPart(part.trim(), style))
+    .join("+");
+}
+
+function displayHotkeyPart(part: string, style: string): string {
+  if (style === "macos") {
+    switch (part) {
+      case "CmdOrCtrl":
+      case "Super":
+      case "LSuper":
+      case "RSuper":
+        return "Command";
+      case "Alt":
+      case "LAlt":
+      case "RAlt":
+        return "Option";
+    }
+  }
+  if (style === "windows") {
+    switch (part) {
+      case "CmdOrCtrl":
+      case "Control":
+      case "LControl":
+      case "RControl":
+        return "Ctrl";
+      case "Super":
+      case "LSuper":
+      case "RSuper":
+        return "Win";
+    }
+  }
+  switch (part) {
+    case "Control":
+      return "Ctrl";
+    case "LControl":
+      return "Left Ctrl";
+    case "RControl":
+      return "Right Ctrl";
+    case "LShift":
+      return "Left Shift";
+    case "RShift":
+      return "Right Shift";
+    case "LAlt":
+      return "Left Alt";
+    case "RAlt":
+      return "Right Alt";
+    case "LSuper":
+      return "Left Win";
+    case "RSuper":
+      return "Right Win";
+    case "AppsKey":
+      return "Menu";
+    case "Media_Play_Pause":
+      return "Play/Pause";
+    case "Media_Stop":
+      return "Stop";
+    case "Media_Next":
+      return "Next Track";
+    case "Media_Prev":
+      return "Previous Track";
+    case "Volume_Mute":
+      return "Mute";
+    case "Volume_Up":
+      return "Volume Up";
+    case "Volume_Down":
+      return "Volume Down";
+    default:
+      return part;
+  }
+}
+
 function genericModifierToken(token: string): string {
   switch (token) {
     case "LControl":
@@ -259,7 +362,7 @@ function genericModifierToken(token: string): string {
   }
 }
 
-function keyToken(event: KeyboardEvent): string | null {
+function keyToken(event: KeyboardEvent, options: { commandAsCmdOrCtrl: boolean }): string | null {
   switch (event.code) {
     case "ControlLeft":
       return "LControl";
@@ -275,7 +378,7 @@ function keyToken(event: KeyboardEvent): string | null {
       return "RAlt";
     case "MetaLeft":
     case "MetaRight":
-      return null;
+      return options.commandAsCmdOrCtrl ? "CmdOrCtrl" : null;
     case "Space":
       return "Space";
     case "Escape":

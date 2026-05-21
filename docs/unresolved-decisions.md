@@ -7,7 +7,7 @@ These remain outside the MVP implementation source of truth for `build-efficient
 - IMK strategy: keep behind a separate adapter milestone with official-doc verification, signing/install PoC, and per-app compatibility evidence.
 - Windows compatibility: native `SendInput` Unicode insertion is the primary Windows AutoInsert path; future work should expand target compatibility evidence before considering any IME/TSF milestone again.
 - Future local recognition backend: Whisper.cpp or another local engine remains behind `LocalRecognitionEngine`; not implemented in this change.
-- Realtime recognition: WebSocket adapter slot is reserved for PCM16 24 kHz `input_audio_buffer.append` and delta/completed events.
+- Realtime recognition: WebSocket adapter exists behind capability/profile verification; remaining work is provider compatibility and latency hardening, not a reserved slot.
 - Preview-first UX: reserved/disabled; no full preview editor in MVP.
 - Debug retention UX: raw audio retention is off; any future retention requires explicit opt-in and disclosure.
 - Vocabulary manager scope: MVP has vocabulary hook; full alias-management UI remains future.

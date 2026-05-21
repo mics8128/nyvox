@@ -109,7 +109,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         )}
       </Card>
 
-      {d.platform === "windows" && (
+      {d.native_insertion_diagnostics_available && (
         <Card title="Windows AutoInsert">
           <Field label="Available">{boolBadge(d.windows_native_insertion_available)}</Field>
           <Field label="Backend">
@@ -140,6 +140,41 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
           <code>{d.hotkey_remediation}</code>
         </Field>
       </Card>
+
+      {d.desktop_integration_available && (
+        <>
+          <Card title="macOS Integration">
+            <Field label="Menu bar">{boolBadge(d.menu_bar_available)}</Field>
+            <Field label="Listening">
+              <code>{d.listening_paused ? "paused" : "active"}</code>
+            </Field>
+            <Field label="Launch at login">
+              {boolBadge(d.launch_at_login_enabled)}
+            </Field>
+            <Field label="Launch remediation">
+              <code>{d.launch_at_login_remediation}</code>
+            </Field>
+          </Card>
+
+          {d.insertion_path_diagnostics_available && <Card title="macOS Insertion">
+            <Field label="Path">
+              <code>{d.insertion_path}</code>
+            </Field>
+            <Field label="Status">
+              <code>{d.insertion_status}</code>
+            </Field>
+            <Field label="Error">
+              <code>{d.insertion_error_code ?? "none"}</code>
+            </Field>
+            <Field label="Clipboard snapshots">
+              <code>{d.insertion_clipboard_snapshots_saved}</code>
+            </Field>
+            <Field label="Clipboard restores">
+              <code>{d.insertion_clipboard_restores_completed}</code>
+            </Field>
+          </Card>}
+        </>
+      )}
     </>
   );
 }

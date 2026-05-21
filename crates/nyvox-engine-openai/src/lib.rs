@@ -634,10 +634,7 @@ impl OpenAiCompatibleEngine {
     /// catalog with zero network probe (D2); an unknown id is resolved by the
     /// behavioral probe (D3). The catalog fast path holds even through a custom
     /// proxy because behaviour follows the model id, not the host.
-    pub fn resolve_capabilities(
-        &self,
-        options: &RecognitionOptions,
-    ) -> EndpointCapabilityReport {
+    pub fn resolve_capabilities(&self, options: &RecognitionOptions) -> EndpointCapabilityReport {
         let model = match self.config.model(options) {
             Ok(model) => model,
             Err(error) => {
@@ -679,9 +676,7 @@ impl OpenAiCompatibleEngine {
             Ok(response) => {
                 let error = map_provider_status(response.status, &response.body);
                 if response.status == StatusCode::NOT_FOUND {
-                    warnings.push(
-                        "batch endpoint returned 404 (realtime-only model)".to_owned(),
-                    );
+                    warnings.push("batch endpoint returned 404 (realtime-only model)".to_owned());
                 } else {
                     warnings.push(format!("batch probe failed: {error:?}"));
                 }
@@ -734,19 +729,17 @@ impl OpenAiCompatibleEngine {
                 None
             }
         };
-        EndpointCapabilityReport::from_probe_results(
-            batch,
-            sse_supported,
-            realtime_shape,
-            warnings,
-        )
+        EndpointCapabilityReport::from_probe_results(batch, sse_supported, realtime_shape, warnings)
     }
 
     /// Corrected realtime probe: stream a short **paused** clip, try candidate
     /// session shapes (continuous-no-VAD and server-VAD), and accept realtime
     /// only when transcript **deltas arrive during the clip** — recording which
     /// profile shape streamed. Mere WebSocket session acceptance does NOT count.
-    fn probe_realtime(&self, options: &RecognitionOptions) -> Result<RealtimeShape, StableErrorCode> {
+    fn probe_realtime(
+        &self,
+        options: &RecognitionOptions,
+    ) -> Result<RealtimeShape, StableErrorCode> {
         let realtime_model = self.config.model(options)?;
         let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
             options,
@@ -1829,7 +1822,11 @@ fn peak_normalized(pcm: &[i16]) -> Option<Vec<i16>> {
     rec_log!("upload gain x{gain:.2} (peak {peak} -> ~{UPLOAD_TARGET_PEAK:.0})");
     Some(
         pcm.iter()
-            .map(|&s| (s as f32 * gain).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16)
+            .map(|&s| {
+                (s as f32 * gain)
+                    .round()
+                    .clamp(i16::MIN as f32, i16::MAX as f32) as i16
+            })
             .collect(),
     )
 }

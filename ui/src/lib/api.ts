@@ -82,6 +82,18 @@ export function setDeveloperMode(enabled: boolean): Promise<UiSettings> {
   return invoke<UiSettings>("set_developer_mode", { enabled });
 }
 
+export function setLaunchAtLogin(enabled: boolean): Promise<UiSettings> {
+  return invoke<UiSettings>("set_launch_at_login", { enabled });
+}
+
+export function setListeningPaused(paused: boolean): Promise<UiSettings> {
+  return invoke<UiSettings>("set_listening_paused", { paused });
+}
+
+export function openSettingsWindow(): Promise<void> {
+  return invoke("open_settings_window");
+}
+
 export function saveHotkeyBinding(binding: string): Promise<UiSettings> {
   return invoke<UiSettings>("save_hotkey_binding", { binding });
 }

@@ -4,10 +4,10 @@
 
 ### 按下熱鍵 → 講話 → 文字落到游標位置
 
-跨平台、模組化的語音輸入系統。目前 **macOS MVP 已可端到端使用**。
+跨平台、模組化的語音輸入系統。目前 **macOS 是主要可用路徑**，Windows adapter 正在逐步補齊。
 
 ![status](https://img.shields.io/badge/status-MVP-orange)
-![platform](https://img.shields.io/badge/platform-macOS-000000?logo=apple)
+![platform](https://img.shields.io/badge/platform-macOS%20primary%20%7C%20Windows%20in%20progress-000000)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-1.85+-CE412B?logo=rust&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)
@@ -34,8 +34,8 @@ flowchart LR
     CAP --> ENG[OpenAI-compatible<br/>辨識引擎<br/>SSE 串流 / batch]
     ENG --> POST[後處理<br/>標點 · 語言]
     POST --> OUT{輸出模式}
-    OUT -->|auto-insert| CG[CGEvent<br/>插入游標處]
-    OUT -->|clipboard-only| CB[複製到剪貼簿]
+    OUT -->|auto-insert primary| CG[CGEvent / native input<br/>插入游標處]
+    OUT -->|explicit recovery| CB[複製 / retry paste<br/>剪貼簿救援]
     CAP -. 音量/狀態 .-> HUD[[浮動 HUD]]
     ENG -. partial .-> HUD
 ```
@@ -46,7 +46,7 @@ flowchart LR
 |---|---|
 | 🧩 **模組化核心** | 辨識引擎、VAD、文字注入、設定儲存皆為可替換 trait,平台無關邏輯集中在 `nyvox-core`。 |
 | 🔌 **辨識引擎可換** | MVP 採 OpenAI-compatible 雲端辨識(SSE streaming,弱 SSE 自動退回 batch);本機辨識(Whisper.cpp 等)保留為後續。 |
-| 🖥️ **平台 adapter** | macOS 以 Accessibility / CGEvent 注入文字;Windows 與 IMK/TSF 為後續迭代。 |
+| 🖥️ **平台 adapter** | macOS 以 Accessibility / CGEvent direct insertion 為主;Windows 以 SendInput Unicode 路徑逐步驗證。 |
 | 🛟 **失敗安全** | Secure Input、插入失敗 → 保留文字 + HUD 救援卡(複製 / ⌘V 重試,含剪貼簿存還隔離)。 |
 | 🪟 **浮動 HUD** | 獨立無邊框 always-on-top 視窗,只在語音 session 期間出現,顯示即時音量與辨識文字。 |
 | 🛡️ **權限引導** | 互動式 onboarding:一鍵觸發系統授權 + 直接開到對應隱私權面板,授權後自動偵測,必要時提示重啟。 |
@@ -105,7 +105,7 @@ openspec validate --strict    # spec 契約驗證
 
 App 內的 onboarding 會引導你授權:按鈕會觸發系統提示**並把 Nyvox 自動加進清單**,你只要打開開關即可(現代 macOS 不需拖拉)。
 
-> **開發小撇步:** `tauri dev` 跑的是 ad-hoc 簽章 binary,Accessibility 授權會隨每次 rebuild 失效。最省事的做法是把**終端機**加進「輔助功能」並從它啟動 `pnpm tauri dev`(子程序會繼承終端機的穩定授權)。要驗 auto-insert 之外的功能時,用 **clipboard-only** 模式可完全免權限。
+> **開發小撇步:** `tauri dev` 跑的是 ad-hoc 簽章 binary,Accessibility 授權會隨每次 rebuild 失效。最省事的做法是把**終端機**加進「輔助功能」並從它啟動 `pnpm tauri dev`(子程序會繼承終端機的穩定授權)。Nyvox 的正常行為是 auto-insert first；剪貼簿只作為明確的 copy/retry recovery。
 
 ## 隱私
 
@@ -115,7 +115,7 @@ App 內的 onboarding 會引導你授權:按鈕會觸發系統提示**並把 Nyv
 
 ## 專案狀態
 
-MVP 核心路徑(熱鍵 → 錄音 → 串流辨識 → 插入游標處)在 macOS 已可端到端運作。**Non-goals(本階段不做):** Windows 插入、IMK/TSF、本機辨識、preview-first 編輯、多段插入。
+MVP 核心路徑(熱鍵 → 錄音 → 串流辨識 → 插入游標處)以 macOS 為主要 release target；Windows 具備部分 adapter/runtime 能力但仍需 compatibility gate。**Non-goals(本階段不做):** IMK、本機辨識、preview-first 編輯、多段插入。
 
 ## Spec-driven 開發
 

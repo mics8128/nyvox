@@ -27,8 +27,8 @@ nyvox-core
   └─ diagnostics contracts
       ↓
 platform adapter
-  ├─ nyvox-platform-macos (MVP target)
-  └─ Windows adapter behind feature flag / future milestone
+  ├─ nyvox-platform-macos (primary release target)
+  └─ nyvox-platform-windows (in-progress adapter with compatibility gates)
       ↓
 Tauri v2 shell + React/Vite UI
 ```
@@ -38,7 +38,8 @@ Tauri v2 shell + React/Vite UI
 | Area | Purpose |
 |---|---|
 | `crates/nyvox-core` | Platform-neutral session, shared types, engine/post-processing/insertion/settings/diagnostics contracts. |
-| `crates/nyvox-platform-macos` | macOS adapter boundary for future permissions, hotkey, insertion, keychain work. |
+| `crates/nyvox-platform-macos` | macOS adapter boundary for permissions, CGEvent insertion, clipboard recovery, and Keychain work. |
+| `crates/nyvox-platform-windows` | Windows adapter boundary for readiness, SendInput Unicode insertion, clipboard fallback recovery, and compatibility verification. |
 | `crates/nyvox-engine-openai` | OpenAI-compatible backend boundary; HTTP/SSE implementation lands in later tasks. |
 | `src-tauri` | Tauri v2 Rust shell. Owns two windows (`main` settings, `hud` overlay), HUD show/hide arbitration, and the session-event broadcast seam. |
 | `ui` | React + Vite frontend with two entries: `index.html` (settings shell + onboarding wizard) and `hud.html` (floating HUD). |

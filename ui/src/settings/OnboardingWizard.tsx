@@ -9,6 +9,7 @@ import {
 } from "../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../lib/types";
 import { boolBadge } from "./components";
+import { InputSection } from "./sections/InputSection";
 import { RecognitionForm } from "./RecognitionForm";
 
 type StepId = "disclosure" | "recognition" | "permissions" | "hotkey" | "test";
@@ -109,12 +110,13 @@ export function OnboardingWizard(props: {
           {step.id === "permissions" && (
             <PermissionsStep
               diagnostics={diagnostics}
-              platform={settings.platform}
               onReloadDiagnostics={onReloadDiagnostics}
             />
           )}
-          {step.id === "hotkey" && <HotkeyStep settings={settings} />}
-          {step.id === "test" && <TestStep hotkey={settings.hotkey} />}
+          {step.id === "hotkey" && (
+            <HotkeyStep settings={settings} onSettingsChanged={onSettingsChanged} />
+          )}
+          {step.id === "test" && <TestStep hotkey={settings.hotkey_binding_label || settings.hotkey} />}
         </div>
 
         {error && <p className="wizard-error">{error}</p>}
@@ -186,10 +188,9 @@ function RecognitionStep(props: {
 
 function PermissionsStep(props: {
   diagnostics: Loadable<UiDiagnostics>;
-  platform: string;
   onReloadDiagnostics: () => void;
 }) {
-  const { diagnostics, platform, onReloadDiagnostics } = props;
+  const { diagnostics, onReloadDiagnostics } = props;
   const [needsRelaunch, setNeedsRelaunch] = useState(false);
   const [lastGood, setLastGood] = useState<UiDiagnostics | null>(null);
 
@@ -207,14 +208,12 @@ function PermissionsStep(props: {
     if (!hasData || allReady) return;
     const id = setInterval(() => {
       onReloadDiagnostics();
-      if (platform === "macos") {
-        accessibilityNeedsRelaunch()
-          .then(setNeedsRelaunch)
-          .catch(() => {});
-      }
+      accessibilityNeedsRelaunch()
+        .then(setNeedsRelaunch)
+        .catch(() => {});
     }, 1200);
     return () => clearInterval(id);
-  }, [hasData, allReady, platform, onReloadDiagnostics]);
+  }, [hasData, allReady, onReloadDiagnostics]);
 
   if (!d) {
     return (
@@ -284,19 +283,17 @@ function PermissionsStep(props: {
   );
 }
 
-function HotkeyStep(props: { settings: UiSettings }) {
+function HotkeyStep(props: {
+  settings: UiSettings;
+  onSettingsChanged: (updated: UiSettings) => void;
+}) {
   return (
     <div className="step">
       <h1>啟動快捷鍵</h1>
-      <p>請使用預設快捷鍵啟動語音輸入：</p>
-      <dl className="kv">
-        <dt>快捷鍵</dt>
-        <dd>
-          <code>{props.settings.hotkey}</code>
-        </dd>
-        <dt>啟用模式</dt>
-        <dd>{props.settings.activation_mode}</dd>
-      </dl>
+      <InputSection
+        settings={props.settings}
+        onSettingsChange={props.onSettingsChanged}
+      />
     </div>
   );
 }

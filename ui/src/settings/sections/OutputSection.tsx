@@ -9,22 +9,14 @@ export function OutputSection(props: { settings: UiSettings }) {
       description="設定辨識後文字的輸出方式與插入行為。"
     >
       <Card title="Mode">
-        <Field label="Output mode">
-          <code>{settings.output_mode}</code>
+        <Field label="Behavior">
+          AutoInsert first
         </Field>
-        <Field label="auto-insert" hint="自動插入游標處，失敗時可手動複製或重試。">
-          {settings.output_mode === "auto-insert" ? (
-            <StatusBadge state="ok">active</StatusBadge>
-          ) : (
-            <StatusBadge state="unknown">inactive</StatusBadge>
-          )}
+        <Field label="Direct insert" hint="優先把辨識文字直接輸入目前游標所在位置。">
+          <StatusBadge state="ok">primary</StatusBadge>
         </Field>
-        <Field label="clipboard-only" hint="僅複製至剪貼簿，不進行自動輸入。">
-          {settings.output_mode === "clipboard-only" ? (
-            <StatusBadge state="ok">active</StatusBadge>
-          ) : (
-            <StatusBadge state="unknown">inactive</StatusBadge>
-          )}
+        <Field label="Clipboard" hint="只有在插入失敗後，才由 HUD 的複製或重試動作明確使用。">
+          <StatusBadge state="unknown">recovery</StatusBadge>
         </Field>
       </Card>
 

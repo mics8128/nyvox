@@ -18,6 +18,8 @@ Default diagnostics include technical metadata only:
 - Selected model and upload encoder
 - Encoded payload size
 - Stage timings: capture, upload encoding, recognition, post-processing, insertion
+- macOS insertion path: direct Unicode event insertion, explicit copy recovery, or pasteboard retry fallback
+- Clipboard save/restore counters for explicit pasteboard retry fallback
 - First-delta latency for SSE
 - Stable error codes and remediation hints
 
@@ -29,3 +31,7 @@ Default diagnostics exclude:
 - Clipboard payload contents
 
 Debug audio retention is off by default and remains a future/disabled surface until an explicit retention UX and disclosure exist.
+
+## macOS insertion paths
+
+Normal macOS dictation uses AutoInsert first. The primary path posts a Unicode keyboard event through CoreGraphics and does not use the clipboard when it succeeds. If direct insertion is blocked or fails, Nyvox preserves the final text and shows recovery actions. Clipboard writes happen only when the user explicitly copies the preserved text or invokes retry insertion, where the pasteboard fallback snapshots and restores clipboard contents within a bounded window.

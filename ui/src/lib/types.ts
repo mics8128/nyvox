@@ -22,7 +22,9 @@ export type UiSettings = {
   hotkey: string;
   hotkey_binding: string;
   hotkey_binding_label: string;
+  hotkey_label_style: string;
   hotkey_backend_preference: string;
+  hotkey_capture_strategy: string;
   endpoint_base_url: string;
   endpoint_host: string;
   // Primary recognition model.
@@ -38,6 +40,9 @@ export type UiSettings = {
   language_profile: string;
   partial_transcripts: boolean;
   output_mode: string;
+  launch_at_login: boolean;
+  listening_paused: boolean;
+  desktop_integration_available: boolean;
   onboarding_complete: boolean;
   remote_disclosure_acknowledged: boolean;
   raw_audio_retention: string;
@@ -79,6 +84,18 @@ export type UiDiagnostics = {
   hotkey_registered: boolean;
   hotkey_fallback_active: boolean;
   hotkey_remediation: string;
+  menu_bar_available: boolean;
+  launch_at_login_enabled: boolean;
+  launch_at_login_remediation: string;
+  listening_paused: boolean;
+  desktop_integration_available: boolean;
+  native_insertion_diagnostics_available: boolean;
+  insertion_path_diagnostics_available: boolean;
+  insertion_path: string;
+  insertion_status: string;
+  insertion_error_code: string | null;
+  insertion_clipboard_snapshots_saved: number;
+  insertion_clipboard_restores_completed: number;
 };
 
 // A model offered for selection: a discovered id annotated with catalog metadata

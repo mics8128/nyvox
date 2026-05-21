@@ -14,7 +14,9 @@ The settings UI capture flow is preferred over hand-written syntax because it re
 
 ## Backend Selection
 
-Nyvox uses the standard global shortcut backend for ordinary chords, including on Windows. Windows uses the low-level backend only for allowlisted special single-key activation bindings that the shortcut backend cannot reliably represent.
+Nyvox uses the standard global shortcut backend for ordinary chords. Platform modules own the exceptions that the shortcut backend cannot reliably represent.
+
+On macOS, `CapsLock+<key>` prefix bindings use a macOS CGEvent tap activation backend. This requires Input Monitoring permission. The event tap suppresses CapsLock while it is acting as the Nyvox prefix so the hotkey does not toggle the system CapsLock state. Other macOS ordinary chords continue to use the standard shortcut backend.
 
 The Windows low-level allowlist is intentionally small:
 
@@ -28,7 +30,7 @@ The Windows low-level allowlist is intentionally small:
 
 On Windows, low-level bindings use a keyboard hook for background observation and suppression. This matters for bindings such as bare `RControl`: pressing the key starts activation without also sending that modifier to the active application.
 
-macOS keeps its existing shortcut behavior. Arbitrary Windows `vkNN` and `scNNN` bindings are not accepted by the product UI in this version.
+Arbitrary Windows `vkNN` and `scNNN` bindings are not accepted by the macOS product UI in this version.
 
 ## Reserved Bindings
 
@@ -43,11 +45,11 @@ Nyvox rejects bindings that are too likely to break normal app or system behavio
 - `Alt+Tab`
 - Any `Win` / `Super` binding
 
-Ordinary shortcut chords, including common `Ctrl+...` and `Alt+...` combinations, are accepted and routed through the standard shortcut backend. When a chord is captured with left/right modifier identity, Nyvox normalizes it to generic `Control`, `Alt`, or `Shift` so the standard backend can handle it without side-specific assumptions. Unsupported low-level candidates are rejected instead of being stored. Use an ordinary shortcut chord through the standard backend, a `CapsLock+key` prefix binding, or one of the Windows low-level allowlisted special keys.
+Ordinary shortcut chords, including common `Ctrl+...` and `Alt+...` combinations, are accepted and routed through the standard shortcut backend. When a chord is captured with left/right modifier identity, Nyvox normalizes it to generic `Control`, `Alt`, or `Shift` so the standard backend can handle it without side-specific assumptions. Unsupported low-level candidates are rejected instead of being stored. Use an ordinary shortcut chord through the standard backend, a macOS `CapsLock+key` prefix binding, or one of the Windows low-level allowlisted special keys.
 
 ## Capture Flow
 
-When the settings window has focus, capture first uses a WebView capture-phase keyboard listener so the UI can record normal chords without defocusing the window. A Windows native low-level hook runs as a fallback for special keys that the WebView may not expose. Capture ends when the user releases the candidate key, presses `Esc`, or times out.
+When the settings window has focus, macOS capture uses a WebView capture-phase keyboard listener so the UI can record normal chords and `CapsLock+<key>` candidates without defocusing the window. Windows capture uses its native low-level hook for special keys that the WebView may not expose. Capture ends when the user releases the candidate key, presses `Esc`, or times out.
 
 ## Limitations
 

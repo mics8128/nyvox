@@ -38,12 +38,14 @@ Goal: add offline/local option without changing session behavior.
 - Add model management, resource diagnostics, and local-vs-cloud settings.
 - Update privacy disclosure so cloud and local modes are clearly distinct.
 
-## Phase 4 — IMK / Windows / advanced UI
+## Phase 4 — macOS desktop integration / Windows / advanced UI
 
 Goal: deepen system integration after core path is proven.
 
+- macOS menu bar presence, Launch at Login, pause/resume, and hotkey setup.
+- macOS direct-insertion compatibility matrix and recovery diagnostics.
 - macOS IMK milestone after verification and PoC.
-- Windows SendInput/clipboard-safe path first; TSF later if justified.
+- Windows SendInput compatibility gate first; TSF later if justified.
 - Preview-first workflow, richer vocabulary manager, advanced diagnostics, debug retention UX.
 - Broader app compatibility matrix and beta release hardening.
 

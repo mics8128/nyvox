@@ -11,6 +11,9 @@ use crate::HotkeyStatus;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyBackendKind {
     StandardShortcut,
+    // Constructed only on macOS today; Windows owns a separate low-level hook.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    MacosEventTap,
     // Constructed only on Windows today; macOS low-level support is a follow-up.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     WindowsLowLevel,
@@ -22,6 +25,7 @@ impl HotkeyBackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StandardShortcut => "standard-shortcut",
+            Self::MacosEventTap => "macos-event-tap",
             Self::WindowsLowLevel => "windows-low-level",
             Self::Fallback => "fallback",
             Self::Unavailable => "unavailable",
@@ -37,6 +41,17 @@ pub struct HotkeyDiagnostics {
     pub registered: bool,
     pub fallback_active: bool,
     pub remediation: &'static str,
+}
+
+pub enum HotkeyCaptureStart {
+    Native,
+    WebviewFallback,
+}
+
+struct PlatformRegistration {
+    diagnostics: HotkeyDiagnostics,
+    activation_guard: Option<platform::ActivationHotkeyGuard>,
+    failure: Option<String>,
 }
 
 impl Default for HotkeyDiagnostics {
@@ -55,19 +70,19 @@ impl Default for HotkeyDiagnostics {
 
 #[derive(Default)]
 pub struct HotkeyRuntime {
-    low_level: Mutex<Option<platform::LowLevelHotkeyGuard>>,
+    activation: Mutex<Option<platform::ActivationHotkeyGuard>>,
     capture: Mutex<Option<platform::CaptureHookGuard>>,
 }
 
 impl HotkeyRuntime {
-    fn replace_low_level(&self, guard: Option<platform::LowLevelHotkeyGuard>) {
-        if let Ok(mut current) = self.low_level.lock() {
+    fn replace_activation(&self, guard: Option<platform::ActivationHotkeyGuard>) {
+        if let Ok(mut current) = self.activation.lock() {
             *current = guard;
         }
     }
 
-    pub fn clear_low_level(&self) {
-        self.replace_low_level(None);
+    pub fn clear_activation(&self) {
+        self.replace_activation(None);
     }
 
     fn replace_capture(&self, guard: Option<platform::CaptureHookGuard>) {
@@ -76,10 +91,20 @@ impl HotkeyRuntime {
         }
     }
 
-    pub fn start_capture(&self, tx: mpsc::Sender<Result<String, String>>) -> Result<(), String> {
+    pub fn start_capture(
+        &self,
+        tx: mpsc::Sender<Result<String, String>>,
+    ) -> Result<HotkeyCaptureStart, String> {
         self.replace_capture(None);
-        self.replace_capture(Some(platform::CaptureHookGuard::install(tx)?));
-        Ok(())
+        match platform::start_capture(tx)? {
+            platform::PlatformCaptureStart::Native(guard) => {
+                self.replace_capture(Some(guard));
+                Ok(HotkeyCaptureStart::Native)
+            }
+            platform::PlatformCaptureStart::WebviewFallback => {
+                Ok(HotkeyCaptureStart::WebviewFallback)
+            }
+        }
     }
 
     pub fn clear_capture(&self) {
@@ -217,6 +242,10 @@ pub fn cancel_capture() -> bool {
     platform::cancel_capture()
 }
 
+pub fn capture_strategy() -> &'static str {
+    platform::capture_strategy()
+}
+
 pub fn register_activation_hotkey(
     app: &AppHandle,
     binding: &HotkeyBinding,
@@ -224,58 +253,21 @@ pub fn register_activation_hotkey(
 ) -> HotkeyDiagnostics {
     let _ = app.global_shortcut().unregister_all();
     if let Some(runtime) = app.try_state::<HotkeyRuntime>() {
-        runtime.replace_low_level(None);
+        runtime.replace_activation(None);
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        if binding.backend_preference == HotkeyBackendPreference::LowLevel {
-            match platform::LowLevelHotkeyGuard::install(binding, tx.clone()) {
-                Ok(guard) => {
-                    if let Some(runtime) = app.try_state::<HotkeyRuntime>() {
-                        runtime.replace_low_level(Some(guard));
-                    }
-                    let diagnostics = HotkeyDiagnostics {
-                        configured_binding: binding.normalized.clone(),
-                        active_binding: binding.normalized.clone(),
-                        backend: HotkeyBackendKind::WindowsLowLevel,
-                        registered: true,
-                        fallback_active: false,
-                        remediation: "none",
-                    };
-                    update_status(app, None, diagnostics.clone());
-                    return diagnostics;
-                }
-                Err(error) => {
-                    let fallback = register_standard_or_default(app, binding, true);
-                    update_status(app, Some(error), fallback.clone());
-                    return fallback;
-                }
-            }
-        }
-        let diagnostics = register_standard_or_default(app, binding, false);
-        update_status(
-            app,
-            (!diagnostics.registered).then(|| "hotkey registration failed".to_owned()),
-            diagnostics.clone(),
-        );
-        return diagnostics;
+    let registration = platform::register_activation_hotkey(app, binding, tx);
+    if let Some(runtime) = app.try_state::<HotkeyRuntime>() {
+        runtime.replace_activation(registration.activation_guard);
     }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        // The low-level backend is Windows-only today; macOS uses the standard
-        // shortcut path. `tx` is consumed by a low-level guard on platforms that
-        // have one (macOS low-level is a follow-up).
-        let _ = tx;
-        let diagnostics = register_standard_or_default(app, binding, false);
-        update_status(
-            app,
-            (!diagnostics.registered).then(|| "hotkey registration failed".to_owned()),
-            diagnostics.clone(),
-        );
-        diagnostics
-    }
+    update_status(
+        app,
+        registration.failure.clone().or_else(|| {
+            (!registration.diagnostics.registered).then(|| "hotkey registration failed".to_owned())
+        }),
+        registration.diagnostics.clone(),
+    );
+    registration.diagnostics
 }
 
 fn register_standard_or_default(
@@ -337,9 +329,9 @@ mod platform {
     use std::collections::HashSet;
     use std::sync::{mpsc, Mutex, OnceLock};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use nyvox_core::settings::{HotkeyBinding, HotkeyKey, HotkeyKeyKind};
+    use nyvox_core::settings::{HotkeyBackendPreference, HotkeyBinding, HotkeyKey, HotkeyKeyKind};
     use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -349,6 +341,9 @@ mod platform {
         WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
+    use super::{
+        register_standard_or_default, HotkeyBackendKind, HotkeyDiagnostics, PlatformRegistration,
+    };
     use crate::capture::CaptureCommand;
 
     const LLKHF_INJECTED: u32 = 0x10;
@@ -357,7 +352,7 @@ mod platform {
     static CAPTURE_STATE: OnceLock<Mutex<Option<CaptureHookState>>> = OnceLock::new();
 
     #[derive(Debug)]
-    pub struct LowLevelHotkeyGuard {
+    pub struct ActivationHotkeyGuard {
         thread_id: u32,
         join: Option<thread::JoinHandle<()>>,
     }
@@ -366,6 +361,57 @@ mod platform {
     pub struct CaptureHookGuard {
         thread_id: u32,
         join: Option<thread::JoinHandle<()>>,
+    }
+
+    pub fn register_activation_hotkey(
+        app: &tauri::AppHandle,
+        binding: &HotkeyBinding,
+        tx: mpsc::Sender<CaptureCommand>,
+    ) -> PlatformRegistration {
+        if binding.backend_preference == HotkeyBackendPreference::LowLevel {
+            return match ActivationHotkeyGuard::install(binding, tx) {
+                Ok(guard) => PlatformRegistration {
+                    diagnostics: HotkeyDiagnostics {
+                        configured_binding: binding.normalized.clone(),
+                        active_binding: binding.normalized.clone(),
+                        backend: HotkeyBackendKind::WindowsLowLevel,
+                        registered: true,
+                        fallback_active: false,
+                        remediation: "none",
+                    },
+                    activation_guard: Some(guard),
+                    failure: None,
+                },
+                Err(error) => PlatformRegistration {
+                    diagnostics: register_standard_or_default(app, binding, true),
+                    activation_guard: None,
+                    failure: Some(error),
+                },
+            };
+        }
+
+        PlatformRegistration {
+            diagnostics: register_standard_or_default(app, binding, false),
+            activation_guard: None,
+            failure: None,
+        }
+    }
+
+    #[allow(dead_code)]
+    #[allow(dead_code)]
+    pub enum PlatformCaptureStart {
+        Native(CaptureHookGuard),
+        WebviewFallback,
+    }
+
+    pub fn start_capture(
+        tx: mpsc::Sender<Result<String, String>>,
+    ) -> Result<PlatformCaptureStart, String> {
+        CaptureHookGuard::install(tx).map(PlatformCaptureStart::Native)
+    }
+
+    pub fn capture_strategy() -> &'static str {
+        "native"
     }
 
     pub fn capture_next_binding(timeout: Duration) -> Result<String, String> {
@@ -452,7 +498,7 @@ mod platform {
         true
     }
 
-    impl LowLevelHotkeyGuard {
+    impl ActivationHotkeyGuard {
         pub fn install(
             binding: &HotkeyBinding,
             tx: mpsc::Sender<CaptureCommand>,
@@ -502,7 +548,7 @@ mod platform {
         }
     }
 
-    impl Drop for LowLevelHotkeyGuard {
+    impl Drop for ActivationHotkeyGuard {
         fn drop(&mut self) {
             let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
             if let Some(join) = self.join.take() {
@@ -863,37 +909,632 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use nyvox_core::settings::{HotkeyBackendPreference, HotkeyBinding};
+    use tauri::AppHandle;
+
+    use super::{
+        register_standard_or_default, HotkeyBackendKind, HotkeyDiagnostics, PlatformRegistration,
+    };
+    use crate::capture::CaptureCommand;
+
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+    const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
+    const K_CG_EVENT_KEY_DOWN: u32 = 10;
+    const K_CG_EVENT_KEY_UP: u32 = 11;
+    const K_CG_EVENT_FLAGS_CHANGED: u32 = 12;
+    const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+    const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+    const CAPSLOCK_PREFIX_WINDOW: Duration = Duration::from_millis(1200);
+
+    type CFMachPortRef = *mut c_void;
+    type CFRunLoopRef = *mut c_void;
+    type CGEventRef = *mut c_void;
+    type CGEventTapProxy = *mut c_void;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventTapCreate(
+            tap: u32,
+            place: u32,
+            options: u32,
+            events_of_interest: u64,
+            callback: unsafe extern "C" fn(
+                CGEventTapProxy,
+                u32,
+                CGEventRef,
+                *mut c_void,
+            ) -> CGEventRef,
+            user_info: *mut c_void,
+        ) -> CFMachPortRef;
+        fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+        fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopCommonModes: *const c_void;
+
+        fn CFRelease(cf: *const c_void);
+        fn CFMachPortCreateRunLoopSource(
+            allocator: *const c_void,
+            port: CFMachPortRef,
+            order: isize,
+        ) -> *mut c_void;
+        fn CFRunLoopAddSource(rl: CFRunLoopRef, source: *mut c_void, mode: *const c_void);
+        fn CFRunLoopGetCurrent() -> CFRunLoopRef;
+        fn CFRunLoopRun();
+        fn CFRunLoopStop(rl: CFRunLoopRef);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    struct MacKey {
+        keycode: u16,
+    }
+
+    struct EventTapState {
+        required: Vec<MacKey>,
+        pressed: HashSet<MacKey>,
+        active: bool,
+        capslock_armed_until: Option<Instant>,
+        active_trigger: Option<MacKey>,
+        tx: mpsc::Sender<CaptureCommand>,
+    }
+
+    #[derive(Debug)]
+    pub struct ActivationHotkeyGuard {
+        run_loop: usize,
+        join: Option<thread::JoinHandle<()>>,
+    }
+
+    #[derive(Debug)]
+    pub struct CaptureHookGuard;
+
+    #[allow(dead_code)]
+    pub enum PlatformCaptureStart {
+        Native(CaptureHookGuard),
+        WebviewFallback,
+    }
+
+    pub fn register_activation_hotkey(
+        app: &AppHandle,
+        binding: &HotkeyBinding,
+        tx: mpsc::Sender<CaptureCommand>,
+    ) -> PlatformRegistration {
+        if binding.backend_preference == HotkeyBackendPreference::LowLevel {
+            return match ActivationHotkeyGuard::install(binding, tx) {
+                Ok(guard) => PlatformRegistration {
+                    diagnostics: HotkeyDiagnostics {
+                        configured_binding: binding.normalized.clone(),
+                        active_binding: binding.normalized.clone(),
+                        backend: HotkeyBackendKind::MacosEventTap,
+                        registered: true,
+                        fallback_active: false,
+                        remediation: "none",
+                    },
+                    activation_guard: Some(guard),
+                    failure: None,
+                },
+                Err(error) => PlatformRegistration {
+                    diagnostics: register_standard_or_default(app, binding, true),
+                    activation_guard: None,
+                    failure: Some(error),
+                },
+            };
+        }
+
+        PlatformRegistration {
+            diagnostics: register_standard_or_default(app, binding, false),
+            activation_guard: None,
+            failure: None,
+        }
+    }
+
+    pub fn start_capture(
+        _tx: mpsc::Sender<Result<String, String>>,
+    ) -> Result<PlatformCaptureStart, String> {
+        Ok(PlatformCaptureStart::WebviewFallback)
+    }
+
+    pub fn capture_strategy() -> &'static str {
+        "webview"
+    }
+
+    pub fn capture_next_binding(_timeout: Duration) -> Result<String, String> {
+        Err("unsupported-platform".to_owned())
+    }
+
+    pub fn cancel_capture() -> bool {
+        false
+    }
+
+    impl ActivationHotkeyGuard {
+        fn install(
+            binding: &HotkeyBinding,
+            tx: mpsc::Sender<CaptureCommand>,
+        ) -> Result<Self, String> {
+            let required = binding_to_mac_keys(binding)?;
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let join = thread::spawn(move || {
+                let mut state = Box::new(EventTapState {
+                    required,
+                    pressed: HashSet::new(),
+                    active: false,
+                    capslock_armed_until: None,
+                    active_trigger: None,
+                    tx,
+                });
+                let state_ptr = state.as_mut() as *mut EventTapState as *mut c_void;
+                let tap = unsafe {
+                    CGEventTapCreate(
+                        K_CG_HID_EVENT_TAP,
+                        K_CG_HEAD_INSERT_EVENT_TAP,
+                        K_CG_EVENT_TAP_OPTION_DEFAULT,
+                        event_mask(&[
+                            K_CG_EVENT_KEY_DOWN,
+                            K_CG_EVENT_KEY_UP,
+                            K_CG_EVENT_FLAGS_CHANGED,
+                        ]),
+                        event_tap_callback,
+                        state_ptr,
+                    )
+                };
+                if tap.is_null() {
+                    let _ = ready_tx.send(Err("macos-event-tap-install-failed".to_owned()));
+                    return;
+                }
+
+                let source = unsafe { CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0) };
+                if source.is_null() {
+                    unsafe {
+                        CFRelease(tap.cast());
+                    }
+                    let _ = ready_tx.send(Err("macos-event-tap-source-failed".to_owned()));
+                    return;
+                }
+
+                let run_loop = unsafe { CFRunLoopGetCurrent() };
+                unsafe {
+                    CFRunLoopAddSource(run_loop, source, kCFRunLoopCommonModes);
+                    CGEventTapEnable(tap, true);
+                }
+                let _ = ready_tx.send(Ok(run_loop as usize));
+                unsafe {
+                    CFRunLoopRun();
+                    CGEventTapEnable(tap, false);
+                    CFRelease(source.cast());
+                    CFRelease(tap.cast());
+                }
+                drop(state);
+            });
+
+            let run_loop = ready_rx
+                .recv_timeout(Duration::from_secs(2))
+                .map_err(|_| "macos-event-tap-start-timeout".to_owned())??;
+            Ok(Self {
+                run_loop,
+                join: Some(join),
+            })
+        }
+    }
+
+    impl Drop for ActivationHotkeyGuard {
+        fn drop(&mut self) {
+            if self.run_loop != 0 {
+                unsafe {
+                    CFRunLoopStop(self.run_loop as CFRunLoopRef);
+                }
+            }
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+
+    unsafe extern "C" fn event_tap_callback(
+        _proxy: CGEventTapProxy,
+        event_type: u32,
+        event: CGEventRef,
+        user_info: *mut c_void,
+    ) -> CGEventRef {
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT {
+            return event;
+        }
+        if user_info.is_null() || event.is_null() {
+            return event;
+        }
+        let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
+        if keycode < 0 || keycode > u16::MAX as i64 {
+            return event;
+        }
+        let Some(key) = keycode_to_mac_key(keycode as u16) else {
+            return event;
+        };
+        let state = unsafe { &mut *(user_info as *mut EventTapState) };
+        if handle_event(state, key, event_type) {
+            std::ptr::null_mut()
+        } else {
+            event
+        }
+    }
+
+    fn handle_event(state: &mut EventTapState, key: MacKey, event_type: u32) -> bool {
+        let Some(required) = state
+            .required
+            .iter()
+            .copied()
+            .find(|required| *required == key)
+        else {
+            return false;
+        };
+
+        if is_capslock_prefix(state) {
+            return handle_capslock_prefix_event(state, required, event_type);
+        }
+
+        let was_active = state.active;
+        match event_type {
+            K_CG_EVENT_KEY_DOWN => {
+                state.pressed.insert(required);
+                maybe_activate(state);
+            }
+            K_CG_EVENT_KEY_UP => {
+                state.pressed.remove(&required);
+                maybe_deactivate(state);
+            }
+            K_CG_EVENT_FLAGS_CHANGED => {
+                if state.pressed.contains(&required) {
+                    state.pressed.remove(&required);
+                    maybe_deactivate(state);
+                } else {
+                    state.pressed.insert(required);
+                    maybe_activate(state);
+                }
+            }
+            _ => return false,
+        }
+
+        should_suppress(state, required, was_active)
+    }
+
+    fn handle_capslock_prefix_event(
+        state: &mut EventTapState,
+        required: MacKey,
+        event_type: u32,
+    ) -> bool {
+        let is_capslock = required.keycode == 57;
+        let now = Instant::now();
+
+        if is_capslock {
+            if event_type == K_CG_EVENT_FLAGS_CHANGED {
+                state.capslock_armed_until = Some(now + CAPSLOCK_PREFIX_WINDOW);
+                return true;
+            }
+            return true;
+        }
+
+        match event_type {
+            K_CG_EVENT_KEY_DOWN => {
+                let prefix_armed = state
+                    .capslock_armed_until
+                    .is_some_and(|deadline| now <= deadline);
+                if prefix_armed && !state.active {
+                    state.active = true;
+                    state.active_trigger = Some(required);
+                    state.pressed.insert(required);
+                    let _ = state.tx.send(CaptureCommand::Pressed);
+                    return true;
+                }
+            }
+            K_CG_EVENT_KEY_UP => {
+                state.pressed.remove(&required);
+                if state.active && state.active_trigger == Some(required) {
+                    state.active = false;
+                    state.active_trigger = None;
+                    state.capslock_armed_until = None;
+                    let _ = state.tx.send(CaptureCommand::Released);
+                    return true;
+                }
+            }
+            _ => {}
+        }
+
+        false
+    }
+
+    fn maybe_activate(state: &mut EventTapState) {
+        if !state.active
+            && state
+                .required
+                .iter()
+                .all(|required| state.pressed.contains(required))
+        {
+            state.active = true;
+            let _ = state.tx.send(CaptureCommand::Pressed);
+        }
+    }
+
+    fn maybe_deactivate(state: &mut EventTapState) {
+        if state.active
+            && state
+                .required
+                .iter()
+                .any(|required| !state.pressed.contains(required))
+        {
+            state.active = false;
+            let _ = state.tx.send(CaptureCommand::Released);
+        }
+    }
+
+    fn should_suppress(state: &EventTapState, required: MacKey, was_active: bool) -> bool {
+        if required.keycode == 57 {
+            return true;
+        }
+        state.active || was_active
+    }
+
+    fn is_capslock_prefix(state: &EventTapState) -> bool {
+        state.required.len() == 2 && state.required[0].keycode == 57
+    }
+
+    fn binding_to_mac_keys(binding: &HotkeyBinding) -> Result<Vec<MacKey>, String> {
+        if binding.keys.len() == 2
+            && binding.keys[0].token == "CapsLock"
+            && !binding.custom_combination
+        {
+            return binding
+                .keys
+                .iter()
+                .map(|key| token_to_mac_key(&key.token))
+                .collect();
+        }
+        Err("unsupported-macos-low-level-hotkey".to_owned())
+    }
+
+    fn event_mask(types: &[u32]) -> u64 {
+        types.iter().fold(0_u64, |mask, event_type| {
+            mask | (1_u64 << (*event_type as u64))
+        })
+    }
+
+    fn token_to_mac_key(token: &str) -> Result<MacKey, String> {
+        keycode_for_token(token)
+            .map(|keycode| MacKey { keycode })
+            .ok_or_else(|| "unsupported-macos-low-level-hotkey".to_owned())
+    }
+
+    fn keycode_to_mac_key(keycode: u16) -> Option<MacKey> {
+        token_for_keycode(keycode).map(|_| MacKey { keycode })
+    }
+
+    fn keycode_for_token(token: &str) -> Option<u16> {
+        match token {
+            "A" => Some(0),
+            "S" => Some(1),
+            "D" => Some(2),
+            "F" => Some(3),
+            "H" => Some(4),
+            "G" => Some(5),
+            "Z" => Some(6),
+            "X" => Some(7),
+            "C" => Some(8),
+            "V" => Some(9),
+            "B" => Some(11),
+            "Q" => Some(12),
+            "W" => Some(13),
+            "E" => Some(14),
+            "R" => Some(15),
+            "Y" => Some(16),
+            "T" => Some(17),
+            "1" => Some(18),
+            "2" => Some(19),
+            "3" => Some(20),
+            "4" => Some(21),
+            "6" => Some(22),
+            "5" => Some(23),
+            "9" => Some(25),
+            "7" => Some(26),
+            "8" => Some(28),
+            "0" => Some(29),
+            "O" => Some(31),
+            "U" => Some(32),
+            "I" => Some(34),
+            "P" => Some(35),
+            "Enter" => Some(36),
+            "L" => Some(37),
+            "J" => Some(38),
+            "K" => Some(40),
+            "N" => Some(45),
+            "M" => Some(46),
+            "Tab" => Some(48),
+            "Space" => Some(49),
+            "Backspace" => Some(51),
+            "Escape" => Some(53),
+            "CapsLock" => Some(57),
+            "F1" => Some(122),
+            "F2" => Some(120),
+            "F3" => Some(99),
+            "F4" => Some(118),
+            "F5" => Some(96),
+            "F6" => Some(97),
+            "F7" => Some(98),
+            "F8" => Some(100),
+            "F9" => Some(101),
+            "F10" => Some(109),
+            "F11" => Some(103),
+            "F12" => Some(111),
+            "F13" => Some(105),
+            "F14" => Some(107),
+            "F15" => Some(113),
+            "F16" => Some(106),
+            "F17" => Some(64),
+            "F18" => Some(79),
+            "F19" => Some(80),
+            "F20" => Some(90),
+            "Home" => Some(115),
+            "PageUp" => Some(116),
+            "Delete" => Some(117),
+            "End" => Some(119),
+            "PageDown" => Some(121),
+            "Left" => Some(123),
+            "Right" => Some(124),
+            "Down" => Some(125),
+            "Up" => Some(126),
+            _ => None,
+        }
+    }
+
+    fn token_for_keycode(keycode: u16) -> Option<&'static str> {
+        match keycode {
+            0 => Some("A"),
+            1 => Some("S"),
+            2 => Some("D"),
+            3 => Some("F"),
+            4 => Some("H"),
+            5 => Some("G"),
+            6 => Some("Z"),
+            7 => Some("X"),
+            8 => Some("C"),
+            9 => Some("V"),
+            11 => Some("B"),
+            12 => Some("Q"),
+            13 => Some("W"),
+            14 => Some("E"),
+            15 => Some("R"),
+            16 => Some("Y"),
+            17 => Some("T"),
+            18 => Some("1"),
+            19 => Some("2"),
+            20 => Some("3"),
+            21 => Some("4"),
+            22 => Some("6"),
+            23 => Some("5"),
+            25 => Some("9"),
+            26 => Some("7"),
+            28 => Some("8"),
+            29 => Some("0"),
+            31 => Some("O"),
+            32 => Some("U"),
+            34 => Some("I"),
+            35 => Some("P"),
+            36 => Some("Enter"),
+            37 => Some("L"),
+            38 => Some("J"),
+            40 => Some("K"),
+            45 => Some("N"),
+            46 => Some("M"),
+            48 => Some("Tab"),
+            49 => Some("Space"),
+            51 => Some("Backspace"),
+            53 => Some("Escape"),
+            57 => Some("CapsLock"),
+            64 => Some("F17"),
+            79 => Some("F18"),
+            80 => Some("F19"),
+            90 => Some("F20"),
+            96 => Some("F5"),
+            97 => Some("F6"),
+            98 => Some("F7"),
+            99 => Some("F3"),
+            100 => Some("F8"),
+            101 => Some("F9"),
+            103 => Some("F11"),
+            105 => Some("F13"),
+            106 => Some("F16"),
+            107 => Some("F14"),
+            109 => Some("F10"),
+            111 => Some("F12"),
+            113 => Some("F15"),
+            115 => Some("Home"),
+            116 => Some("PageUp"),
+            117 => Some("Delete"),
+            118 => Some("F4"),
+            119 => Some("End"),
+            120 => Some("F2"),
+            121 => Some("PageDown"),
+            122 => Some("F1"),
+            123 => Some("Left"),
+            124 => Some("Right"),
+            125 => Some("Down"),
+            126 => Some("Up"),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn capslock_prefix_maps_to_macos_event_tap_keys() {
+            let binding = HotkeyBinding::parse("CapsLock+A").unwrap();
+            let keys = binding_to_mac_keys(&binding).unwrap();
+
+            assert_eq!(keys, vec![MacKey { keycode: 57 }, MacKey { keycode: 0 }]);
+        }
+
+        #[test]
+        fn macos_low_level_rejects_non_capslock_prefixes() {
+            let binding = HotkeyBinding::parse("RControl").unwrap();
+
+            assert_eq!(
+                binding_to_mac_keys(&binding).unwrap_err(),
+                "unsupported-macos-low-level-hotkey"
+            );
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
     use std::sync::mpsc;
     use std::time::Duration;
 
     use nyvox_core::settings::HotkeyBinding;
+    use tauri::AppHandle;
 
+    use super::{register_standard_or_default, PlatformRegistration};
     use crate::capture::CaptureCommand;
 
     #[derive(Debug)]
-    pub struct LowLevelHotkeyGuard;
+    pub struct ActivationHotkeyGuard;
 
     #[derive(Debug)]
     pub struct CaptureHookGuard;
 
-    impl LowLevelHotkeyGuard {
-        // No low-level backend on this platform yet (macOS is a follow-up); the
-        // standard shortcut path is used instead, so this stub stays unused.
-        #[allow(dead_code)]
-        pub fn install(
-            _binding: &HotkeyBinding,
-            _tx: mpsc::Sender<CaptureCommand>,
-        ) -> Result<Self, String> {
-            Err("unsupported-platform".to_owned())
+    pub enum PlatformCaptureStart {
+        Native(CaptureHookGuard),
+        WebviewFallback,
+    }
+
+    pub fn register_activation_hotkey(
+        app: &AppHandle,
+        binding: &HotkeyBinding,
+        _tx: mpsc::Sender<CaptureCommand>,
+    ) -> PlatformRegistration {
+        PlatformRegistration {
+            diagnostics: register_standard_or_default(app, binding, false),
+            activation_guard: None,
+            failure: None,
         }
     }
 
-    impl CaptureHookGuard {
-        pub fn install(_tx: mpsc::Sender<Result<String, String>>) -> Result<Self, String> {
-            Err("unsupported-platform".to_owned())
-        }
+    pub fn start_capture(
+        _tx: mpsc::Sender<Result<String, String>>,
+    ) -> Result<PlatformCaptureStart, String> {
+        Err("unsupported-platform".to_owned())
+    }
+
+    pub fn capture_strategy() -> &'static str {
+        "unsupported"
     }
 
     pub fn capture_next_binding(_timeout: Duration) -> Result<String, String> {
@@ -935,6 +1576,21 @@ mod tests {
     fn validation_rejects_win_bindings() {
         assert_eq!(parse_binding("RSuper").unwrap_err(), "reserved-hotkey-win");
         assert_eq!(parse_binding("Super+A").unwrap_err(), "reserved-hotkey-win");
+    }
+
+    #[test]
+    fn validation_allows_cmd_or_ctrl_without_allowing_windows_key() {
+        let binding = parse_binding("CmdOrCtrl+Shift+Space").unwrap();
+        assert_eq!(binding.normalized, "CmdOrCtrl+Shift+Space");
+        assert_ne!(
+            binding.backend_preference,
+            HotkeyBackendPreference::LowLevel
+        );
+
+        assert_eq!(
+            parse_binding("Meta+Shift+Space").unwrap_err(),
+            "reserved-hotkey-win"
+        );
     }
 
     #[test]
