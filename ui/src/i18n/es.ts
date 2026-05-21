@@ -215,7 +215,7 @@ export const es: Catalog = {
     "Permitido: combinaciones con Cmd / Ctrl / Option / Shift (p. ej. Cmd+Shift+Space), o un único Cmd derecho / Option derecho / Ctrl derecho.",
   "input.rules.macos.disallowed": "No permitido: una sola tecla, Shift+letra, CapsLock, Esc.",
   "input.rules.windows.allowed":
-    "Permitido: combinaciones con Ctrl / Alt / Shift, o Ctrl derecho / Alt derecho, CapsLock+tecla, F13–F24.",
+    "Permitido: combinaciones con Ctrl / Alt / Shift, o Ctrl derecho / Alt derecho, F13–F24, tecla Menú o teclas multimedia.",
   "input.rules.windows.disallowed": "No permitido: una sola tecla, Shift+letra, Esc, la tecla Win, Alt+F4 / Tab.",
   "input.capture.title": "Captura",
   "input.capture.maxDuration.label": "Duración máxima",
@@ -244,7 +244,6 @@ export const es: Catalog = {
   "hotkey.mod.rightAlt": "Alt derecho",
   "hotkey.mod.win": "Win",
   "hotkey.mod.leftWin": "Win izquierdo",
-  "hotkey.mod.rightWin": "Win derecho",
   "hotkey.mod.menu": "Menú",
   "hotkey.mod.playPause": "Reproducir/Pausar",
   "hotkey.mod.stop": "Detener",
@@ -323,9 +322,9 @@ export const es: Catalog = {
   "error.SecureInputBlocked": "Se detectó un campo de entrada segura; el texto se conservó.",
   "error.capture-timeout": "No se grabó ninguna tecla.",
   "error.capture-cancelled": "Grabación cancelada.",
-  "error.capture-hook-install-failed": "No se pudo iniciar la grabación nativa del atajo.",
+  "error.capture-hook-install-failed": "No se pudo iniciar el listener de atajos de bajo nivel.",
   "error.capture-hook-thread-stopped": "La grabación del atajo se detuvo inesperadamente. Inténtalo de nuevo.",
-  "error.hook-install-failed": "No se pudo iniciar la grabación nativa del atajo.",
+  "error.hook-install-failed": "No se pudo iniciar el listener de atajos de bajo nivel.",
   "error.key-not-observable": "Esta tecla no se puede capturar. Elige otro atajo.",
   "error.macos-event-tap-install-failed":
     "No se pudo iniciar el detector de atajos de bajo nivel de macOS. Activa el permiso «Monitorización de entrada» y reinicia Nyvox.",
@@ -335,12 +334,12 @@ export const es: Catalog = {
     "El detector de atajos de bajo nivel de macOS no se pudo iniciar. Reinicia Nyvox e inténtalo de nuevo.",
   "error.unsupported-macos-low-level-hotkey":
     "Los atajos de bajo nivel de macOS solo admiten un único Cmd derecho / Option derecho / Ctrl derecho.",
-  "error.unsupported-platform": "Esta plataforma aún no admite la grabación nativa de atajos.",
+  "error.unsupported-platform": "Esta plataforma aún no admite la grabación de atajos.",
   "error.unsupported-low-level-hotkey":
-    "En macOS usa una combinación estándar (p. ej. Cmd+Shift+Space) o un único Cmd derecho / Option derecho / Ctrl derecho. En otras plataformas usa Ctrl derecho / Alt derecho, CapsLock+tecla, F13–F24, la tecla Menú o una tecla multimedia.",
+    "En macOS usa una combinación estándar (p. ej. Cmd+Shift+Space) o un único Cmd derecho / Option derecho / Ctrl derecho. En otras plataformas usa Ctrl derecho / Alt derecho, F13–F24, la tecla Menú o una tecla multimedia.",
   "error.reserved-hotkey-escape": "Esc está reservada para cancelar la grabación y no puede ser un atajo.",
   "error.reserved-hotkey-capslock-single":
-    "CapsLock no puede ser un atajo por sí sola; usa una combinación o, en macOS, un único Cmd derecho / Option derecho / Ctrl derecho.",
+    "CapsLock no puede ser un atajo; elige una combinación estándar o, en macOS, un único Cmd derecho / Option derecho / Ctrl derecho.",
   "error.reserved-hotkey-single-character":
     "Una sola letra o dígito se activa por accidente con demasiada facilidad; añade un modificador.",
   "error.reserved-hotkey-single-key": "Una sola tecla se activa por accidente con demasiada facilidad; añade un modificador.",

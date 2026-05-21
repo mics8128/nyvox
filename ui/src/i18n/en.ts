@@ -222,7 +222,7 @@ export const en = {
     "Allowed: combinations with Cmd / Ctrl / Option / Shift (e.g. Cmd+Shift+Space), or a single Right Cmd / Right Option / Right Ctrl.",
   "input.rules.macos.disallowed": "Not allowed: a single key, Shift+letter, CapsLock, Esc.",
   "input.rules.windows.allowed":
-    "Allowed: combinations with Ctrl / Alt / Shift, or Right Ctrl / Right Alt, CapsLock+key, F13–F24.",
+    "Allowed: combinations with Ctrl / Alt / Shift, or Right Ctrl / Right Alt, F13–F24, Menu, media keys.",
   "input.rules.windows.disallowed": "Not allowed: a single key, Shift+letter, Esc, the Win key, Alt+F4 / Tab.",
   "input.capture.title": "Capture",
   "input.capture.maxDuration.label": "Max duration",
@@ -252,7 +252,6 @@ export const en = {
   "hotkey.mod.rightAlt": "Right Alt",
   "hotkey.mod.win": "Win",
   "hotkey.mod.leftWin": "Left Win",
-  "hotkey.mod.rightWin": "Right Win",
   "hotkey.mod.menu": "Menu",
   "hotkey.mod.playPause": "Play/Pause",
   "hotkey.mod.stop": "Stop",
@@ -334,9 +333,9 @@ export const en = {
   // Hotkey capture / validation stable codes.
   "error.capture-timeout": "No key was recorded.",
   "error.capture-cancelled": "Recording cancelled.",
-  "error.capture-hook-install-failed": "Could not start native hotkey recording.",
+  "error.capture-hook-install-failed": "Could not start the low-level hotkey listener.",
   "error.capture-hook-thread-stopped": "Hotkey recording stopped unexpectedly. Please try again.",
-  "error.hook-install-failed": "Could not start native hotkey recording.",
+  "error.hook-install-failed": "Could not start the low-level hotkey listener.",
   "error.key-not-observable": "This key cannot be captured. Please choose another hotkey.",
   "error.macos-event-tap-install-failed":
     "Could not start the macOS low-level hotkey listener. Enable “Input Monitoring” permission and restart Nyvox.",
@@ -346,12 +345,12 @@ export const en = {
     "The macOS low-level hotkey listener failed to start. Restart Nyvox and try again.",
   "error.unsupported-macos-low-level-hotkey":
     "macOS low-level hotkeys only support a single Right Cmd / Right Option / Right Ctrl.",
-  "error.unsupported-platform": "This platform does not support native hotkey recording yet.",
+  "error.unsupported-platform": "This platform does not support hotkey recording yet.",
   "error.unsupported-low-level-hotkey":
-    "On macOS use a standard combination (e.g. Cmd+Shift+Space), or a single Right Cmd / Right Option / Right Ctrl. On other platforms use Right Ctrl / Right Alt, CapsLock+key, F13–F24, the Menu key, or a media key.",
+    "On macOS use a standard combination (e.g. Cmd+Shift+Space), or a single Right Cmd / Right Option / Right Ctrl. On other platforms use Right Ctrl / Right Alt, F13–F24, the Menu key, or a media key.",
   "error.reserved-hotkey-escape": "Esc is reserved for cancelling recording and cannot be a hotkey.",
   "error.reserved-hotkey-capslock-single":
-    "CapsLock cannot be a standalone hotkey; use a combination, or on macOS a single Right Cmd / Right Option / Right Ctrl.",
+    "CapsLock cannot be a hotkey; choose a standard shortcut, or on macOS a single Right Cmd / Right Option / Right Ctrl.",
   "error.reserved-hotkey-single-character": "A single letter or digit is too easy to trigger by accident; add a modifier.",
   "error.reserved-hotkey-single-key": "A single key is too easy to trigger by accident; add a modifier.",
   "error.reserved-hotkey-shift-character":

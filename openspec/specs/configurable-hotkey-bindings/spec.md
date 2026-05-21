@@ -33,12 +33,8 @@ The system SHALL support user-facing names for ordinary keys and special keys us
 - **WHEN** the user captures an allowlisted single modifier key such as `RControl` or `RAlt`
 - **THEN** the system treats it as a low-level binding instead of routing it through the standard shortcut backend
 
-#### Scenario: CapsLock prefix activation
-- **WHEN** the user captures `CapsLock` held with another supported key such as `CapsLock+A`
-- **THEN** the system treats the combination as a low-level binding while preserving normal single-key `CapsLock` and suffix-key behavior when the full combination is not pressed
-
 #### Scenario: Unsafe low-level candidate
-- **WHEN** the user captures a reserved or unsupported low-level key such as single `CapsLock`, `LControl`, `LSuper`, `Escape`, `Alt+F4`, a scan-code token, or an arbitrary virtual-key token
+- **WHEN** the user captures a reserved or unsupported low-level key such as single `CapsLock`, `CapsLock+key`, `LControl`, `LSuper`, `RSuper` on Windows, `Escape`, `Alt+F4`, a scan-code token, or an arbitrary virtual-key token
 - **THEN** the system rejects the candidate, keeps the saved binding unchanged, and shows a remediation message
 
 ### Requirement: Binding capture and validation
@@ -50,7 +46,7 @@ The settings UI SHALL let the user record, validate, and reset the activation bi
 
 #### Scenario: Live capture feedback
 - **WHEN** capture is active and the user is pressing or holding keys that have not yet completed a binding
-- **THEN** the system shows the in-progress chord as it is being pressed, on both the WebView capture path and the native capture path, before the candidate is finalized
+- **THEN** the system shows the in-progress chord as it is being pressed before the candidate is finalized
 
 #### Scenario: Candidate validated at capture time
 - **WHEN** capture completes with a reserved or unsupported candidate
@@ -72,8 +68,8 @@ The system SHALL reject activation bindings that are likely to break window mana
 - **THEN** the system rejects the candidate and explains why it cannot be used
 
 #### Scenario: Windows key binding
-- **WHEN** the user captures or tries to save any binding containing the generic `Super`/`Win` key or left `Super`
-- **THEN** the system rejects the candidate so Windows shell behavior stays outside Nyvox hotkey handling, except that on macOS bare right `Super` is treated as the right Command activation key rather than a Windows key
+- **WHEN** the user captures or tries to save any Windows binding containing the generic `Super`/`Win`, left `Super`, or right `Super` key
+- **THEN** the system rejects the candidate so Windows shell behavior stays outside Nyvox hotkey handling, while macOS bare right `Super` continues to mean the right Command activation key
 
 #### Scenario: Common editing chord
 - **WHEN** the user captures or tries to save a common editing chord such as `Ctrl+C`
@@ -103,11 +99,11 @@ The system SHALL scope low-level (non-standard-shortcut) activation bindings to 
 - **THEN** the system accepts it as a low-level binding and activates via the macOS event tap on physical press/release, suitable for push-to-talk
 
 #### Scenario: macOS rejects CapsLock and other low-level keys
-- **WHEN** a macOS user tries to save `CapsLock`, a `CapsLock`-prefix chord, or another low-level key that macOS cannot observe as a held key
+- **WHEN** a macOS user tries to save `CapsLock`, a `CapsLock` chord, or another low-level key that macOS cannot observe as a held key
 - **THEN** the system rejects it and directs the user to a standard chord or a supported right-side modifier
 
 #### Scenario: Windows low-level set
-- **WHEN** a Windows user selects right Control, right Alt, a `CapsLock`-prefix chord, an `F13`–`F24` key, the menu key, or a media key
+- **WHEN** a Windows user selects right Control, right Alt, an `F13`–`F24` key, the menu key, or a media key
 - **THEN** the system accepts it as a low-level binding and activates via the Windows low-level keyboard hook
 
 #### Scenario: Standard chords on every platform
@@ -161,7 +157,7 @@ The system SHALL keep hotkey capture and activation registration in platform-spe
 
 #### Scenario: Windows capture strategy
 - **WHEN** the user starts hotkey capture on Windows
-- **THEN** the Windows hotkey module owns native low-level capture and activation registration, preserving Windows-specific low-level bindings without consuming macOS WebView Command/right-modifier logic
+- **THEN** the settings UI uses focused WebView capture for candidate recording, while the Windows hotkey module owns low-level activation registration for allowlisted saved bindings
 
 #### Scenario: Common hotkey flow
 - **WHEN** common settings or onboarding code needs to capture or register a hotkey

@@ -78,12 +78,8 @@ The Windows runtime SHALL provide a low-level hotkey backend for activation bind
 - **WHEN** the configured Windows binding is an allowlisted special key unsupported by the shortcut backend
 - **THEN** the runtime uses the low-level backend to observe key-down and key-up events for that binding
 
-#### Scenario: CapsLock combination preserves single-key behavior
-- **WHEN** the configured Windows binding is a `CapsLock+key` prefix combination and the user presses it
-- **THEN** the runtime uses the low-level backend for the full combination without making standalone `CapsLock` or standalone suffix key presses unusable
-
 #### Scenario: Unsupported low-level binding is rejected
-- **WHEN** the configured Windows binding is a reserved system shortcut, arbitrary scan-code token, arbitrary virtual-key token, or unsupported custom combination
+- **WHEN** the configured Windows binding is a reserved system shortcut, a Windows key, a `CapsLock` binding, arbitrary scan-code token, arbitrary virtual-key token, or unsupported custom combination
 - **THEN** the runtime rejects it before registration and keeps the previously valid binding active
 
 #### Scenario: Low-level backend unavailable
@@ -96,7 +92,7 @@ The Windows runtime SHALL provide a low-level hotkey backend for activation bind
 
 #### Scenario: Focused settings capture uses UI listener
 - **WHEN** the user starts Windows hotkey capture from settings
-- **THEN** the settings UI captures ordinary key events while focused and the native low-level hook remains available as a fallback for special keys
+- **THEN** the settings UI captures ordinary key events while focused and validates the candidate before saving, without installing a native capture hook
 
 #### Scenario: Injected events ignored
 - **WHEN** the Windows low-level backend receives a keyboard event marked as injected
