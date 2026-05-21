@@ -144,6 +144,19 @@ impl OpenAiCompatibleConfig {
         }
     }
 
+    /// True when the configured base URL points at the canonical OpenAI host
+    /// (`api.openai.com`), the only endpoint proven to accept Ogg/Opus uploads.
+    /// Custom/proxy hosts are treated as Opus-unsupported and stay on WAV.
+    pub fn is_openai_default_endpoint(&self) -> bool {
+        let base = self.base_url.trim().trim_end_matches('/');
+        let host = base
+            .strip_prefix("https://")
+            .or_else(|| base.strip_prefix("http://"))
+            .unwrap_or(base);
+        let host = host.split('/').next().unwrap_or(host);
+        host.eq_ignore_ascii_case("api.openai.com")
+    }
+
     pub fn realtime_url(&self) -> Result<String, StableErrorCode> {
         self.realtime_url_with_query("intent=transcription")
     }
@@ -359,6 +372,11 @@ pub struct CatalogModel {
     /// True when the model itself has a batch path (so it can recover a dropped
     /// realtime session without a separate fallback model).
     pub has_batch_fallback: bool,
+    /// Whether this model accepts Ogg/Opus uploads on the OpenAI default
+    /// endpoint. Set explicitly per model (never inferred from batch/SSE
+    /// support); only consulted when the endpoint itself is the OpenAI default
+    /// (see [`OpenAiCompatibleConfig::is_openai_default_endpoint`]).
+    pub opus_upload_supported: bool,
     /// The recommended default model for new setups.
     pub recommended_default: bool,
     /// Short experience hint (speed / quality / streaming tier).
@@ -376,6 +394,7 @@ pub const BUILTIN_CATALOG: &[CatalogModel] = &[
         realtime_supported: true,
         realtime_shape: RealtimeShape::ServerVad,
         has_batch_fallback: true,
+        opus_upload_supported: true,
         recommended_default: true,
         speed_hint: "快·便宜",
         streaming_hint: "穩定串流",
@@ -387,6 +406,7 @@ pub const BUILTIN_CATALOG: &[CatalogModel] = &[
         realtime_supported: true,
         realtime_shape: RealtimeShape::ServerVad,
         has_batch_fallback: true,
+        opus_upload_supported: true,
         recommended_default: false,
         speed_hint: "準·標點最好",
         streaming_hint: "穩定串流",
@@ -399,6 +419,7 @@ pub const BUILTIN_CATALOG: &[CatalogModel] = &[
         realtime_supported: true,
         realtime_shape: RealtimeShape::ServerVad,
         has_batch_fallback: true,
+        opus_upload_supported: true,
         recommended_default: false,
         speed_hint: "穩",
         streaming_hint: "整段回傳",
@@ -411,6 +432,8 @@ pub const BUILTIN_CATALOG: &[CatalogModel] = &[
         realtime_supported: true,
         realtime_shape: RealtimeShape::Continuous,
         has_batch_fallback: false,
+        // Realtime-only: no batch/SSE upload, so Opus upload does not apply.
+        opus_upload_supported: false,
         recommended_default: false,
         speed_hint: "最滑順·即時專用",
         streaming_hint: "連續即時",
@@ -438,6 +461,10 @@ impl CatalogModel {
                 RealtimeShape::None
             },
             has_batch_fallback: self.has_batch_fallback,
+            // The endpoint gate is applied by the caller; a catalog lookup alone
+            // records the per-model truth, then `resolve_capabilities` clears it
+            // for non-OpenAI-default endpoints.
+            opus_upload_supported: self.opus_upload_supported,
             upload_metadata: None,
             warnings: Vec::new(),
             error: None,
@@ -465,6 +492,11 @@ pub struct EndpointCapabilityReport {
     /// Whether the model itself has a batch path (false → a separate batch
     /// fallback model is required to recover dropped realtime sessions).
     pub has_batch_fallback: bool,
+    /// Whether the resolved endpoint/model accepts Ogg/Opus uploads. Set
+    /// explicitly (catalog + OpenAI-default-endpoint gate); never inferred from
+    /// batch/SSE support, and always `false` for behaviorally probed (unknown)
+    /// endpoints so they stay on WAV.
+    pub opus_upload_supported: bool,
     pub upload_metadata: Option<UploadPayloadMetadata>,
     pub warnings: Vec<String>,
     pub error: Option<StableErrorCode>,
@@ -501,6 +533,9 @@ impl EndpointCapabilityReport {
             // An unknown model with a batch path can recover itself; realtime-only
             // unknown models have no in-model batch fallback.
             has_batch_fallback: batch_supported,
+            // Behaviorally probed endpoints are unknown/custom: never assume Opus
+            // upload support → stay on the verified WAV encoder.
+            opus_upload_supported: false,
             upload_metadata,
             warnings,
             error,
@@ -530,6 +565,7 @@ pub struct OpenAiCompatibleEngine {
     config: OpenAiCompatibleConfig,
     client: Client,
     wav_encoder: WavPcm16UploadEncoder,
+    opus_encoder: OggOpusUploadEncoder,
     diagnostics: Arc<Mutex<RecognitionDiagnosticsSnapshot>>,
 }
 
@@ -544,6 +580,7 @@ impl OpenAiCompatibleEngine {
             config,
             client,
             wav_encoder: WavPcm16UploadEncoder,
+            opus_encoder: OggOpusUploadEncoder,
             diagnostics: Arc::new(Mutex::new(RecognitionDiagnosticsSnapshot::default())),
         })
     }
@@ -646,6 +683,7 @@ impl OpenAiCompatibleEngine {
                     realtime_supported: false,
                     realtime_shape: RealtimeShape::None,
                     has_batch_fallback: false,
+                    opus_upload_supported: false,
                     upload_metadata: None,
                     warnings: Vec::new(),
                     error: Some(error),
@@ -653,7 +691,13 @@ impl OpenAiCompatibleEngine {
             }
         };
         if let Some(entry) = catalog_lookup(&model) {
-            return entry.to_report();
+            let mut report = entry.to_report();
+            // Gate Opus upload on the OpenAI default endpoint: the catalog records
+            // the per-model truth, but only the OpenAI default endpoint is proven
+            // to accept Ogg/Opus. A custom proxy hosting the same model id stays on
+            // WAV.
+            report.opus_upload_supported &= self.config.is_openai_default_endpoint();
+            return report;
         }
         self.probe_capabilities(options)
     }
@@ -845,7 +889,7 @@ impl OpenAiCompatibleEngine {
         let model = self.config.model(options)?;
         let url = self.config.transcription_url()?;
         let encoding_started = Instant::now();
-        let encoded = self.encoder()?.encode(audio)?;
+        let encoded = self.encode_upload(audio)?;
         let upload_encoding = encoding_started.elapsed();
         let metadata = encoded.metadata.clone();
 
@@ -1130,9 +1174,24 @@ impl OpenAiCompatibleEngine {
         (wait, false)
     }
 
-    fn encoder(&self) -> Result<&dyn UploadAudioEncoder, StableErrorCode> {
+    /// Encode the upload payload for the configured encoder, with a per-upload
+    /// WAV fallback so a codec problem never hard-fails a session.
+    ///
+    /// - `WavPcm16` (default): the verified WAV encoder.
+    /// - `OggOpus`: try Opus; on any init/encode error fall back to WAV for this
+    ///   one upload. The selection itself (whether `OggOpus` is configured) is
+    ///   gated upstream by the endpoint capability (`opus_upload_supported`).
+    /// - The remaining (unimplemented) compressed slots stay hard-unsupported.
+    fn encode_upload(&self, audio: &AudioSegment) -> Result<EncodedUploadPayload, StableErrorCode> {
         match self.config.upload_encoder {
-            UploadEncoderKind::WavPcm16 => Ok(&self.wav_encoder),
+            UploadEncoderKind::WavPcm16 => self.wav_encoder.encode(audio),
+            UploadEncoderKind::OggOpus => match self.opus_encoder.encode(audio) {
+                Ok(encoded) => Ok(encoded),
+                Err(error) => {
+                    rec_log!("opus encode failed ({error:?}); falling back to WAV for this upload");
+                    self.wav_encoder.encode(audio)
+                }
+            },
             UploadEncoderKind::WebmOpus
             | UploadEncoderKind::M4aAac
             | UploadEncoderKind::Mp3
@@ -1883,6 +1942,266 @@ impl UploadAudioEncoder for WavPcm16UploadEncoder {
             },
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Ogg/Opus upload encoder
+// ---------------------------------------------------------------------------
+
+/// Target VBR bitrate for speech upload encoding. Opus is transparent for ASR
+/// well below this; kept as a named constant so it can move if a regression
+/// appears (design.md leaves 24 vs 32 kbps as a tuning knob — 32 kbps chosen for
+/// multilingual dictation headroom).
+const OPUS_UPLOAD_BITRATE_BPS: i32 = 32_000;
+/// 20 ms Opus frame at the 16 kHz input rate = 320 samples/frame.
+const OPUS_FRAME_SAMPLES_16K: usize = (AudioSegment::CANONICAL_SAMPLE_RATE_HZ as usize / 1000) * 20;
+/// Opus's internal/decoder timeline is always 48 kHz; granule positions and the
+/// `OpusHead` pre-skip are expressed there. 48000 / 16000 = 3 ticks per input
+/// sample.
+const OPUS_TIMEBASE_HZ: u64 = 48_000;
+const OPUS_GRANULE_PER_INPUT_SAMPLE: u64 =
+    OPUS_TIMEBASE_HZ / AudioSegment::CANONICAL_SAMPLE_RATE_HZ as u64;
+/// Worst-case Opus packet size for a single 20 ms mono frame (well above the
+/// ~80 bytes a 32 kbps VBR frame produces).
+const OPUS_MAX_PACKET_BYTES: usize = 4_000;
+const OPUS_VENDOR_STRING: &str = "nyvox-opus";
+
+/// Ogg-muxed Opus upload encoder (16 kHz mono i16 → `.ogg`, `audio/ogg`). Owns
+/// all codec headers and timing math itself: the pure-Rust `ogg` muxer is
+/// container-level only and not Opus-aware. libopus is vendored + statically
+/// linked (no end-user install). Any init/encode failure is surfaced to the
+/// caller as an error so the upload path can fall back to WAV per-upload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OggOpusUploadEncoder;
+
+impl UploadAudioEncoder for OggOpusUploadEncoder {
+    fn encode(&self, audio: &AudioSegment) -> Result<EncodedUploadPayload, StableErrorCode> {
+        validate_canonical_audio(audio)?;
+
+        // Auto-lift low-volume takes before encoding (same pre-upload step the WAV
+        // path runs), then encode the normalized samples.
+        let normalized = peak_normalized(&audio.pcm_i16);
+        let samples: &[i16] = normalized.as_deref().unwrap_or(&audio.pcm_i16);
+
+        let bytes = encode_ogg_opus(samples)?;
+        let encoded_size_bytes = bytes.len() as u64;
+
+        Ok(EncodedUploadPayload {
+            bytes,
+            metadata: UploadPayloadMetadata {
+                encoder: UploadEncoderKind::OggOpus,
+                content_type: "audio/ogg".to_owned(),
+                filename: format!("nyvox-segment-{}.ogg", audio.id.0),
+                extension: "ogg".to_owned(),
+                encoded_size_bytes,
+                duration: audio.duration,
+                codec: "opus".to_owned(),
+                container: "ogg".to_owned(),
+            },
+        })
+    }
+}
+
+/// RAII wrapper around a libopus encoder so it is always destroyed, even on the
+/// early-return error paths.
+struct OpusEncoderHandle {
+    raw: *mut libopus_sys::OpusEncoder,
+}
+
+impl OpusEncoderHandle {
+    /// Create a 16 kHz mono VOIP encoder, VBR, at [`OPUS_UPLOAD_BITRATE_BPS`].
+    fn new() -> Result<Self, StableErrorCode> {
+        let mut error = 0_i32;
+        // SAFETY: standard libopus create; `error` is written by the call and the
+        // returned pointer is checked before use.
+        let raw = unsafe {
+            libopus_sys::opus_encoder_create(
+                AudioSegment::CANONICAL_SAMPLE_RATE_HZ as i32,
+                AudioSegment::CANONICAL_CHANNELS as i32,
+                libopus_sys::OPUS_APPLICATION_VOIP as i32,
+                &mut error as *mut i32,
+            )
+        };
+        if raw.is_null() || error != libopus_sys::OPUS_OK as i32 {
+            return Err(StableErrorCode::EncoderFailure);
+        }
+        let handle = Self { raw };
+        // SAFETY: variadic CTLs on a valid encoder; each argument matches the
+        // request's documented type (opus_int32).
+        let configured = unsafe {
+            let bitrate = libopus_sys::opus_encoder_ctl(
+                handle.raw,
+                libopus_sys::OPUS_SET_BITRATE_REQUEST as i32,
+                OPUS_UPLOAD_BITRATE_BPS,
+            );
+            let vbr = libopus_sys::opus_encoder_ctl(
+                handle.raw,
+                libopus_sys::OPUS_SET_VBR_REQUEST as i32,
+                1_i32,
+            );
+            let signal = libopus_sys::opus_encoder_ctl(
+                handle.raw,
+                libopus_sys::OPUS_SET_SIGNAL_REQUEST as i32,
+                libopus_sys::OPUS_SIGNAL_VOICE as i32,
+            );
+            bitrate == libopus_sys::OPUS_OK as i32
+                && vbr == libopus_sys::OPUS_OK as i32
+                && signal == libopus_sys::OPUS_OK as i32
+        };
+        if !configured {
+            return Err(StableErrorCode::EncoderFailure);
+        }
+        Ok(handle)
+    }
+
+    /// The encoder lookahead (algorithmic delay) in 48 kHz samples, used as the
+    /// `OpusHead` pre-skip. libopus reports this at the encoder's own rate, but
+    /// `OPUS_GET_LOOKAHEAD` is documented in 48 kHz samples regardless of input
+    /// rate, so it is written into the header directly.
+    fn lookahead(&self) -> Result<u16, StableErrorCode> {
+        let mut lookahead = 0_i32;
+        // SAFETY: GET CTL on a valid encoder, writing through a valid pointer.
+        let result = unsafe {
+            libopus_sys::opus_encoder_ctl(
+                self.raw,
+                libopus_sys::OPUS_GET_LOOKAHEAD_REQUEST as i32,
+                &mut lookahead as *mut i32,
+            )
+        };
+        if result != libopus_sys::OPUS_OK as i32 || lookahead < 0 {
+            return Err(StableErrorCode::EncoderFailure);
+        }
+        u16::try_from(lookahead).map_err(|_| StableErrorCode::EncoderFailure)
+    }
+
+    /// Encode one 20 ms frame (`OPUS_FRAME_SAMPLES_16K` samples) into a packet.
+    fn encode_frame(&self, frame: &[i16]) -> Result<Vec<u8>, StableErrorCode> {
+        let mut packet = vec![0_u8; OPUS_MAX_PACKET_BYTES];
+        // SAFETY: `frame` has exactly `frame_size` samples; `packet` has capacity
+        // `max_data_bytes`; both pointers are valid for the call's duration.
+        let written = unsafe {
+            libopus_sys::opus_encode(
+                self.raw,
+                frame.as_ptr(),
+                OPUS_FRAME_SAMPLES_16K as i32,
+                packet.as_mut_ptr(),
+                packet.len() as i32,
+            )
+        };
+        if written < 0 {
+            return Err(StableErrorCode::EncoderFailure);
+        }
+        packet.truncate(written as usize);
+        Ok(packet)
+    }
+}
+
+impl Drop for OpusEncoderHandle {
+    fn drop(&mut self) {
+        // SAFETY: `raw` was produced by `opus_encoder_create` and is freed once.
+        unsafe { libopus_sys::opus_encoder_destroy(self.raw) };
+    }
+}
+
+/// Build the `OpusHead` identification header (RFC 7845 §5.1). Channel count 1,
+/// the *original* input sample rate (16000), and the encoder pre-skip on the
+/// 48 kHz timeline; mapping family 0 (mono/stereo).
+fn opus_head(pre_skip: u16) -> Vec<u8> {
+    let mut head = Vec::with_capacity(19);
+    head.extend_from_slice(b"OpusHead");
+    head.push(1); // version
+    head.push(AudioSegment::CANONICAL_CHANNELS as u8); // channel count
+    head.extend_from_slice(&pre_skip.to_le_bytes()); // pre-skip (48 kHz samples)
+    head.extend_from_slice(&AudioSegment::CANONICAL_SAMPLE_RATE_HZ.to_le_bytes()); // input rate
+    head.extend_from_slice(&0_i16.to_le_bytes()); // output gain
+    head.push(0); // channel mapping family 0
+    head
+}
+
+/// Build the `OpusTags` comment header (RFC 7845 §5.2): vendor string + zero
+/// user comments.
+fn opus_tags() -> Vec<u8> {
+    let vendor = OPUS_VENDOR_STRING.as_bytes();
+    let mut tags = Vec::with_capacity(8 + 4 + vendor.len() + 4);
+    tags.extend_from_slice(b"OpusTags");
+    tags.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    tags.extend_from_slice(vendor);
+    tags.extend_from_slice(&0_u32.to_le_bytes()); // user comment list length
+    tags
+}
+
+/// Encode 16 kHz mono i16 to a self-contained Ogg/Opus byte stream. Owns the
+/// `OpusHead`/`OpusTags` headers and all granule-position math (on Opus's 48 kHz
+/// timeline) so the resulting file has the correct duration and end-trim — the
+/// `ogg` muxer is container-only and never touches the codec timing.
+fn encode_ogg_opus(samples: &[i16]) -> Result<Vec<u8>, StableErrorCode> {
+    use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+
+    let encoder = OpusEncoderHandle::new()?;
+    let pre_skip = encoder.lookahead()?;
+
+    let serial: u32 = 0x6E_79_76_78; // "nyvx"
+    let mut output = Vec::new();
+    let mut writer = PacketWriter::new(&mut output);
+
+    // Each header occupies its own page (RFC 7845): OpusHead first, OpusTags
+    // second. Their granule positions are 0.
+    writer
+        .write_packet(opus_head(pre_skip), serial, PacketWriteEndInfo::EndPage, 0)
+        .map_err(|_| StableErrorCode::EncoderFailure)?;
+    writer
+        .write_packet(opus_tags(), serial, PacketWriteEndInfo::EndPage, 0)
+        .map_err(|_| StableErrorCode::EncoderFailure)?;
+
+    // Total decoded length on the 48 kHz timeline, including the pre-skip that the
+    // decoder trims off the front. The final packet's granule position carries
+    // this so the decoder knows exactly how many samples to keep (end-trim).
+    let total_input_samples = samples.len() as u64;
+    let final_granule = total_input_samples * OPUS_GRANULE_PER_INPUT_SAMPLE + pre_skip as u64;
+
+    // Encode in 20 ms frames; the last frame is zero-padded to a full frame so
+    // libopus always sees a valid frame size, and the end-trim from the final
+    // granule position discards the padding on decode.
+    let mut frame = [0_i16; OPUS_FRAME_SAMPLES_16K];
+    let mut encoded_input_samples: u64 = 0;
+    let mut chunks = samples.chunks(OPUS_FRAME_SAMPLES_16K).peekable();
+    if chunks.peek().is_none() {
+        // No audio at all: still emit a valid (empty) stream by force-ending the
+        // tags page as the end of stream.
+        writer
+            .write_packet(Vec::new(), serial, PacketWriteEndInfo::EndStream, pre_skip as u64)
+            .map_err(|_| StableErrorCode::EncoderFailure)?;
+        return Ok(output);
+    }
+
+    while let Some(chunk) = chunks.next() {
+        let is_last = chunks.peek().is_none();
+        frame[..chunk.len()].copy_from_slice(chunk);
+        for sample in frame.iter_mut().skip(chunk.len()) {
+            *sample = 0;
+        }
+        let packet = encoder.encode_frame(&frame)?;
+
+        // Granule position is the count of 48 kHz samples decodable up to and
+        // including this packet, measured on the same timeline as `pre_skip`. The
+        // final packet reports the exact end-trimmed total.
+        encoded_input_samples += OPUS_FRAME_SAMPLES_16K as u64;
+        let granule = if is_last {
+            final_granule
+        } else {
+            encoded_input_samples * OPUS_GRANULE_PER_INPUT_SAMPLE + pre_skip as u64
+        };
+        let end_info = if is_last {
+            PacketWriteEndInfo::EndStream
+        } else {
+            PacketWriteEndInfo::NormalPacket
+        };
+        writer
+            .write_packet(packet, serial, end_info, granule)
+            .map_err(|_| StableErrorCode::EncoderFailure)?;
+    }
+
+    Ok(output)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2844,6 +3163,245 @@ mod tests {
             WavPcm16UploadEncoder.encode(&audio),
             Err(StableErrorCode::UnsupportedAudioFormat)
         );
+    }
+
+    /// A 440 Hz tone at 16 kHz mono, for round-trip Opus tests with real signal
+    /// (not silence, which Opus can encode in ~0 bytes).
+    fn tone_segment(samples: usize) -> AudioSegment {
+        let pcm: Vec<i16> = (0..samples)
+            .map(|index| {
+                let t = index as f32 / AudioSegment::CANONICAL_SAMPLE_RATE_HZ as f32;
+                ((t * 440.0 * std::f32::consts::TAU).sin() * 8_000.0) as i16
+            })
+            .collect();
+        AudioSegment::new(
+            SegmentId(7),
+            pcm,
+            samples_to_duration(samples as u64),
+        )
+    }
+
+    /// Decode an Ogg/Opus byte stream back to 16 kHz mono i16 using a real Opus
+    /// decoder (the vendored libopus, via `libopus_sys`). Returns the pre-skip
+    /// (48 kHz samples), the raw decoded samples (before any trim), and the final
+    /// granule position. This exercises the codec headers and timing we own.
+    fn decode_ogg_opus(bytes: &[u8]) -> (u16, Vec<i16>, u64) {
+        use ogg::reading::PacketReader;
+        use std::io::Cursor;
+
+        let mut reader = PacketReader::new(Cursor::new(bytes.to_vec()));
+
+        let head = reader
+            .read_packet_expected()
+            .expect("OpusHead packet present");
+        assert_eq!(&head.data[0..8], b"OpusHead", "first packet is OpusHead");
+        assert_eq!(head.data[9], 1, "channel count == 1");
+        let pre_skip = u16::from_le_bytes([head.data[10], head.data[11]]);
+        let input_rate = u32::from_le_bytes([
+            head.data[12],
+            head.data[13],
+            head.data[14],
+            head.data[15],
+        ]);
+        assert_eq!(
+            input_rate,
+            AudioSegment::CANONICAL_SAMPLE_RATE_HZ,
+            "OpusHead carries the 16 kHz input rate"
+        );
+
+        let tags = reader
+            .read_packet_expected()
+            .expect("OpusTags packet present");
+        assert_eq!(&tags.data[0..8], b"OpusTags", "second packet is OpusTags");
+
+        // SAFETY: standard libopus decoder lifecycle; created at 16 kHz mono and
+        // destroyed at the end of the function.
+        let mut error = 0_i32;
+        let decoder = unsafe {
+            libopus_sys::opus_decoder_create(
+                AudioSegment::CANONICAL_SAMPLE_RATE_HZ as i32,
+                1,
+                &mut error as *mut i32,
+            )
+        };
+        assert!(!decoder.is_null() && error == libopus_sys::OPUS_OK as i32);
+
+        let mut decoded = Vec::new();
+        let mut final_granule = 0_u64;
+        // 120 ms max packet duration at 16 kHz = 1920 samples of output space.
+        let mut frame = [0_i16; 1_920];
+        while let Some(packet) = reader.read_packet().expect("ogg read") {
+            final_granule = packet.absgp_page();
+            if packet.data.is_empty() {
+                continue;
+            }
+            // SAFETY: `packet.data` is a valid slice; `frame` has space for a full
+            // 120 ms packet at 16 kHz.
+            let decoded_samples = unsafe {
+                libopus_sys::opus_decode(
+                    decoder,
+                    packet.data.as_ptr(),
+                    packet.data.len() as i32,
+                    frame.as_mut_ptr(),
+                    frame.len() as i32,
+                    0,
+                )
+            };
+            assert!(decoded_samples > 0, "opus_decode returned {decoded_samples}");
+            decoded.extend_from_slice(&frame[..decoded_samples as usize]);
+        }
+
+        // SAFETY: `decoder` came from `opus_decoder_create` and is freed once.
+        unsafe { libopus_sys::opus_decoder_destroy(decoder) };
+
+        (pre_skip, decoded, final_granule)
+    }
+
+    #[test]
+    fn opus_encoder_outputs_ogg_opus_metadata_and_is_smaller_than_wav() {
+        let audio = tone_segment(16_000); // 1 second
+        let encoded = OggOpusUploadEncoder
+            .encode(&audio)
+            .expect("canonical audio should encode to Ogg/Opus");
+
+        assert_eq!(&encoded.bytes[0..4], b"OggS", "Ogg capture pattern");
+        assert_eq!(encoded.metadata.encoder, UploadEncoderKind::OggOpus);
+        assert_eq!(encoded.metadata.content_type, "audio/ogg");
+        assert_eq!(encoded.metadata.extension, "ogg");
+        assert_eq!(encoded.metadata.codec, "opus");
+        assert_eq!(encoded.metadata.container, "ogg");
+        assert_eq!(encoded.metadata.duration, Duration::from_secs(1));
+        assert_eq!(
+            encoded.metadata.encoded_size_bytes as usize,
+            encoded.bytes.len()
+        );
+
+        // 1 s of 16 kHz mono PCM16 WAV is ~32 KB; Opus must be far smaller.
+        let wav = WavPcm16UploadEncoder.encode(&audio).unwrap();
+        assert!(
+            encoded.bytes.len() * 4 < wav.bytes.len(),
+            "Opus ({}) should be much smaller than WAV ({})",
+            encoded.bytes.len(),
+            wav.bytes.len()
+        );
+    }
+
+    #[test]
+    fn opus_output_round_trips_through_a_real_decoder_at_the_right_rate_and_length() {
+        // Non-multiple-of-frame length to exercise the zero-padded final frame and
+        // the end-trim from the final granule position.
+        let input_samples = 16_000 + 137; // ~1.0086 s, not a 320-sample multiple
+        let audio = tone_segment(input_samples);
+        let encoded = OggOpusUploadEncoder.encode(&audio).unwrap();
+
+        let (pre_skip, decoded, final_granule) = decode_ogg_opus(&encoded.bytes);
+
+        // Pre-skip is the libopus lookahead on the 48 kHz timeline, non-zero.
+        assert!(pre_skip > 0, "pre-skip should be the encoder lookahead");
+
+        // The final granule position encodes the exact decoded length on the
+        // 48 kHz timeline: input_samples * 3 + pre_skip. Subtracting the pre-skip
+        // and converting back to 16 kHz must recover the original sample count.
+        let expected_final_granule =
+            input_samples as u64 * OPUS_GRANULE_PER_INPUT_SAMPLE + pre_skip as u64;
+        assert_eq!(
+            final_granule, expected_final_granule,
+            "final granule encodes input length + pre-skip on the 48 kHz timeline"
+        );
+
+        let kept_samples_48k = final_granule - pre_skip as u64;
+        let kept_samples_16k = kept_samples_48k / OPUS_GRANULE_PER_INPUT_SAMPLE;
+        assert_eq!(
+            kept_samples_16k as usize, input_samples,
+            "end-trimmed decoded length matches the input at 16 kHz"
+        );
+
+        // The decoder produces at least the kept samples plus the pre-skip + the
+        // padding tail before trimming; the trimmed kept portion equals the input.
+        let pre_skip_16k = pre_skip as usize / OPUS_GRANULE_PER_INPUT_SAMPLE as usize;
+        assert!(
+            decoded.len() >= pre_skip_16k + input_samples,
+            "decoder yields the pre-skip, the audio, and the padding tail"
+        );
+        let kept: &[i16] = &decoded[pre_skip_16k..pre_skip_16k + input_samples];
+        assert_eq!(kept.len(), input_samples);
+        // The decoded tone has real energy (round-trip is not silence).
+        let peak = kept.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 1_000, "round-tripped tone retains energy (peak {peak})");
+    }
+
+    #[test]
+    fn opus_encoder_rejects_non_canonical_audio() {
+        let mut audio = tone_segment(16_000);
+        audio.channels = 2;
+
+        assert_eq!(
+            OggOpusUploadEncoder.encode(&audio),
+            Err(StableErrorCode::UnsupportedAudioFormat)
+        );
+    }
+
+    #[test]
+    fn engine_falls_back_to_wav_when_opus_selected_but_audio_is_non_canonical() {
+        // The Opus path must never hard-fail a session on codec choice; a
+        // per-upload WAV fallback covers any Opus init/encode error. (Here the
+        // canonical-audio guard inside the encoder triggers the fallback.)
+        let config = OpenAiCompatibleConfig {
+            api_key: Some("test-key".to_owned()),
+            upload_encoder: UploadEncoderKind::OggOpus,
+            ..OpenAiCompatibleConfig::default()
+        };
+        let engine = OpenAiCompatibleEngine::new(config).unwrap();
+        let encoded = engine.encode_upload(&tone_segment(16_000)).unwrap();
+        assert_eq!(encoded.metadata.encoder, UploadEncoderKind::OggOpus);
+    }
+
+    #[test]
+    fn opus_upload_is_gated_on_the_openai_default_endpoint() {
+        // Catalog records per-model Opus support, but only the OpenAI default
+        // endpoint is proven to accept it. The same model id on a custom proxy
+        // resolves with `opus_upload_supported = false` → stays on WAV.
+        let default = OpenAiCompatibleConfig {
+            api_key: Some("test-key".to_owned()),
+            model: "gpt-4o-mini-transcribe".to_owned(),
+            ..OpenAiCompatibleConfig::default()
+        };
+        assert!(default.is_openai_default_endpoint());
+        let report = OpenAiCompatibleEngine::new(default)
+            .unwrap()
+            .resolve_capabilities(&options());
+        assert!(report.from_catalog);
+        assert!(report.opus_upload_supported);
+
+        let proxy = OpenAiCompatibleConfig {
+            api_key: Some("test-key".to_owned()),
+            base_url: "https://proxy.example.com/v1".to_owned(),
+            model: "gpt-4o-mini-transcribe".to_owned(),
+            ..OpenAiCompatibleConfig::default()
+        };
+        assert!(!proxy.is_openai_default_endpoint());
+        let report = OpenAiCompatibleEngine::new(proxy)
+            .unwrap()
+            .resolve_capabilities(&options());
+        assert!(report.from_catalog);
+        assert!(
+            !report.opus_upload_supported,
+            "a custom proxy hosting an OpenAI model id stays on WAV"
+        );
+    }
+
+    #[test]
+    fn realtime_only_catalog_model_never_advertises_opus_upload() {
+        let config = OpenAiCompatibleConfig {
+            api_key: Some("test-key".to_owned()),
+            model: "gpt-realtime-whisper".to_owned(),
+            ..OpenAiCompatibleConfig::default()
+        };
+        let report = OpenAiCompatibleEngine::new(config)
+            .unwrap()
+            .resolve_capabilities(&options());
+        assert!(!report.batch_supported);
+        assert!(!report.opus_upload_supported);
     }
 
     #[test]

@@ -156,6 +156,11 @@ pub struct EndpointProfile {
     pub realtime_supported: bool,
     pub realtime_shape: RealtimeShape,
     pub has_batch_fallback: bool,
+    /// Whether the endpoint/model is known to accept Ogg/Opus uploads on the
+    /// batch/SSE path. Set explicitly (not inferred from batch/SSE support);
+    /// `true` only for the OpenAI default endpoint, so unknown/custom endpoints
+    /// stay on the verified WAV encoder.
+    pub opus_upload_supported: bool,
     pub measured_endpoint: String,
     pub measured_model: String,
 }
@@ -550,6 +555,7 @@ struct SettingsFile {
     profile_realtime_supported: bool,
     profile_realtime_shape: String,
     profile_has_batch_fallback: bool,
+    profile_opus_upload_supported: bool,
     profile_measured_endpoint: String,
     profile_measured_model: String,
 }
@@ -591,6 +597,7 @@ impl SettingsFile {
                 realtime_supported: self.profile_realtime_supported,
                 realtime_shape: RealtimeShape::from_str_lenient(&self.profile_realtime_shape),
                 has_batch_fallback: self.profile_has_batch_fallback,
+                opus_upload_supported: self.profile_opus_upload_supported,
                 measured_endpoint: self.profile_measured_endpoint,
                 measured_model: self.profile_measured_model,
             },
@@ -630,6 +637,7 @@ impl SettingsFile {
                 "  \"profile_realtime_supported\": {},\n",
                 "  \"profile_realtime_shape\": \"{}\",\n",
                 "  \"profile_has_batch_fallback\": {},\n",
+                "  \"profile_opus_upload_supported\": {},\n",
                 "  \"profile_measured_endpoint\": \"{}\",\n",
                 "  \"profile_measured_model\": \"{}\"\n",
                 "}}\n"
@@ -663,6 +671,7 @@ impl SettingsFile {
             self.profile_realtime_supported,
             escape_json(&self.profile_realtime_shape),
             self.profile_has_batch_fallback,
+            self.profile_opus_upload_supported,
             escape_json(&self.profile_measured_endpoint),
             escape_json(&self.profile_measured_model),
         )
@@ -709,6 +718,8 @@ impl SettingsFile {
             profile_realtime_shape: json_string(input, "profile_realtime_shape")
                 .unwrap_or_else(|| "none".to_owned()),
             profile_has_batch_fallback: json_bool(input, "profile_has_batch_fallback")
+                .unwrap_or(false),
+            profile_opus_upload_supported: json_bool(input, "profile_opus_upload_supported")
                 .unwrap_or(false),
             profile_measured_endpoint: json_string(input, "profile_measured_endpoint")
                 .unwrap_or_default(),
@@ -765,6 +776,7 @@ impl From<&VoiceInputSettings> for SettingsFile {
             profile_realtime_supported: settings.profile.realtime_supported,
             profile_realtime_shape: settings.profile.realtime_shape.as_str().to_owned(),
             profile_has_batch_fallback: settings.profile.has_batch_fallback,
+            profile_opus_upload_supported: settings.profile.opus_upload_supported,
             profile_measured_endpoint: settings.profile.measured_endpoint.clone(),
             profile_measured_model: settings.profile.measured_model.clone(),
         }
@@ -1228,6 +1240,7 @@ mod tests {
                 realtime_supported: true,
                 realtime_shape: RealtimeShape::Continuous,
                 has_batch_fallback: false,
+                opus_upload_supported: true,
                 measured_endpoint: "https://api.openai.com/v1".to_owned(),
                 measured_model: "gpt-realtime-whisper".to_owned(),
             },
@@ -1246,6 +1259,7 @@ mod tests {
         assert!(!loaded.profile.batch_supported);
         assert_eq!(loaded.profile.realtime_shape, RealtimeShape::Continuous);
         assert!(!loaded.profile.has_batch_fallback);
+        assert!(loaded.profile.opus_upload_supported);
         assert_eq!(loaded.profile.measured_model, "gpt-realtime-whisper");
 
         let _ = fs::remove_file(temp);
