@@ -6,7 +6,7 @@
 
 **The fast, private, no-compromise voice-to-text layer for your entire desktop.**
 
-English · [繁體中文](./README.zh-TW.md) · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · [Español](./README.es.md)
+English · [繁體中文](./README.zh-TW.md) · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Español](./README.es.md)
 
 ![status](https://img.shields.io/badge/status-MVP-orange)
 ![platform](https://img.shields.io/badge/platform-macOS%20primary%20%7C%20Windows%20in%20progress-000000)
@@ -23,14 +23,29 @@ English · [繁體中文](./README.zh-TW.md) · [简体中文](./README.zh-CN.md
 
 Nyvox turns your voice into text **anywhere on your desktop**. Hold a hotkey, speak, and the recognized text is typed straight into whatever field your cursor is in — your editor, your browser, your chat app, your terminal. No window to switch to, no copy-paste dance.
 
+It's **built CJK-first**: where most dictation tools treat Chinese/Japanese/Korean as an afterthought, Nyvox makes mixed Chinese-English (中英混打) dictation a first-class, *faithful* experience — and never rewrites the words you actually said.
+
 Under the hood it's engineered like a serious tool, not a toy: a **Rust core** with a **Tauri + React** shell, where recognition, voice activity detection, text insertion, and settings are all swappable traits. Swap the recognition engine or add a new platform without touching the core.
 
 - ⚡ **Instant** — streaming partials show as you talk; text lands the moment you stop.
+- 🀄 **Faithful CJK / 中英混打** — automatic Traditional⇄Simplified normalization (character form only — 軟件 stays 軟件), clean spacing between Chinese and Latin/numbers (`82% 中文`), and optional full-width punctuation. It fixes spacing and script, never your wording.
 - 🛟 **Never loses your words** — recognized text is *never* silently dropped. If insertion fails, the text is preserved with one-tap copy / retry.
 - 🎯 **Inserts where you mean it** — direct keyboard-event insertion at the cursor; it never types into its own settings window.
 - 🔒 **Private by default** — your API key lives in the macOS Keychain, you choose the recognition endpoint, and raw audio is discarded after recognition.
-- 🌍 **Speaks your language** — the entire interface is localized in **English, 繁體中文, 简体中文, 日本語, and Español**, following your system language with a manual override.
+- 🌍 **Speaks your language** — the entire interface is localized in **English, 繁體中文, 简体中文, 日本語, 한국어, and Español**, following your system language with a manual override.
 - 🪶 **Stays out of the way** — a floating HUD appears only during a voice session; otherwise Nyvox lives quietly in the menu bar.
+
+## Built for CJK · 中英混打
+
+This is the wedge. English-prose dictation tools handle code-switching poorly: they drop the space between 中文 and English, leave half-width punctuation in Chinese sentences, or "helpfully" swap your vocabulary for a regional variant. Nyvox treats faithful CJK output as a first-class job:
+
+- **Faithful Traditional ⇄ Simplified** — character-form normalization with proper disambiguation (头发 → 頭髮 vs 发现 → 發現), powered by OpenCC. It changes the *script*, never the *word*: say 軟件 and you get 軟件, even in Traditional mode — Nyvox never substitutes 軟體/視頻→影片 behind your back.
+- **CJK ↔ Latin spacing** — the space you'd type by hand is inserted automatically: `用了 GPT 之後`, `82% 中文`, `C++ 很快`.
+- **Full-width punctuation (optional)** — convert `,。?` to their full-width forms in Chinese context only, leaving `3.14`, `12:30`, and `Backbone.js` alone.
+- **Output script as a setting** — Off / Traditional / Simplified, defaulted per UI locale; independent of the recognition language.
+- **CJK-first, not Chinese-only** — Chinese ships these built-in rules today; Japanese and Korean are first-class UI/recognition locales that **pass through** untouched (no guessed script/spacing/honorific rewrites) until native-reviewed rules are added.
+
+> Core principle: **voice input is faithful.** Nyvox fixes spacing, script form, and punctuation width — it never silently rewrites the words you spoke.
 
 ## How it works
 
@@ -56,7 +71,8 @@ flowchart LR
 | 🖥️ **Platform adapters** | macOS uses Accessibility / CGEvent direct insertion; Windows uses the SendInput Unicode path (in progress). |
 | 🛡️ **Fail-safe** | Secure Input detection and insertion failure preserve your text and route to a HUD recovery card (copy / ⌘V retry with clipboard save-restore isolation). |
 | 🪟 **Floating HUD** | A borderless, always-on-top window that appears only during a session, showing live audio level and recognized text. |
-| 🌍 **Five-language UI** | English, Traditional Chinese, Simplified Chinese, Japanese, and Spanish — including the menu-bar item — following the OS locale with a manual override. |
+| 🀄 **Faithful CJK output** | OpenCC Traditional⇄Simplified (form only, never wording), CJK↔Latin auto-spacing, and optional Chinese-context full-width punctuation — the 中英混打 wedge most dictation tools miss. |
+| 🌍 **Six-language UI** | English, Traditional Chinese, Simplified Chinese, Japanese, Korean, and Spanish — including the menu-bar item — following the OS locale with a manual override. |
 | 🧭 **Guided permissions** | Interactive onboarding triggers the system prompt, adds Nyvox to the list, and deep-links to the right privacy pane. |
 
 ## Architecture

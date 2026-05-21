@@ -38,24 +38,28 @@ The active application context snapshot SHALL be limited to L1/L2 metadata: plat
 - **WHEN** the foreground window title includes a URL, file path, issue name, or document title
 - **THEN** the system treats that value as a window title, not as separately queried page/document content, and applies the active-title sharing setting before sending it to a provider
 
-### Requirement: Title-only context prompt
-The system SHALL build at most one provider-bound context prompt fragment from the active application context, using only the raw current window title and only when active-title sharing is enabled. The fragment SHALL be neutral and SHALL NOT classify the app/site, infer the user's task, or instruct the model how to write.
+### Requirement: App-and-title context prompt
+The system SHALL build at most one provider-bound context prompt fragment from the active application context, stating the foreground application name and the current window title verbatim, and only when active-title sharing is enabled. The fragment SHALL be neutral and SHALL NOT classify the app/site, infer the user's task, or instruct the model how to write. Invisible control/bidi-format characters SHALL be stripped from the app name and title before sending; the captured snapshot retains the raw values for diagnostics. The fragment SHALL be gated on a non-empty title; the application name line SHALL be included only when an app name was captured.
 
-#### Scenario: Title prompt built
+#### Scenario: Context prompt built
 - **WHEN** active-title sharing is enabled and a session snapshot has a non-empty current title and the target is not Nyvox
-- **THEN** the context prompt fragment is exactly a neutral title statement such as `Current title: <title>`
+- **THEN** the context prompt fragment is a neutral statement of the foreground app and title, for example a lead line followed by `App: <app>` and `Title: <title>` lines
 
 #### Scenario: App classification omitted
 - **WHEN** the current title appears to refer to a website, application, code editor, chat, or document
-- **THEN** the system still sends only the title fragment and does not add inferred instructions such as app category, tone, task type, or reply style
+- **THEN** the system states the app name and title verbatim but does not add inferred instructions such as app category, tone, task type, or reply style
 
-#### Scenario: No title prompt
+#### Scenario: Context combined with saved prompt
+- **WHEN** both a saved recognition prompt and an app-and-title context fragment are sent on a prompt-capable path
+- **THEN** the context fragment leads and the saved recognition prompt follows, remaining distinguishable, with no added task/app/tone instructions
+
+#### Scenario: No context prompt
 - **WHEN** the current title is empty, unavailable, or omitted because the target is Nyvox
 - **THEN** the system does not build a provider-bound context prompt fragment
 
 #### Scenario: Title sharing disabled
 - **WHEN** active-title sharing is disabled
-- **THEN** the system may capture the title for local developer diagnostics but SHALL NOT build or send a provider-bound context prompt fragment
+- **THEN** the system may capture the app/title for local developer diagnostics but SHALL NOT build or send a provider-bound context prompt fragment
 
 ### Requirement: Context prompt delivery diagnostics
 The system SHALL record, for each session, whether a context prompt fragment was supported, built, sent, or omitted. Diagnostics SHALL include the recognition model, recognition path, realtime session shape when applicable, exact context prompt text when sent, and a stable omission reason when not sent.

@@ -103,6 +103,11 @@ export function savePunctuationWidth(
   return invoke<UiSettings>("save_punctuation_width", { value });
 }
 
+// Persist the opt-in active-window-title sharing setting.
+export function saveShareActiveWindowTitle(enabled: boolean): Promise<UiSettings> {
+  return invoke<UiSettings>("save_share_active_window_title", { enabled });
+}
+
 export function setDeveloperMode(enabled: boolean): Promise<UiSettings> {
   return invoke<UiSettings>("set_developer_mode", { enabled });
 }

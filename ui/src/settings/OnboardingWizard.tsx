@@ -176,6 +176,7 @@ function DisclosureStep(props: {
           store: props.credentialStoreLabel,
         })}
       </p>
+      <p className="muted">{t("onboarding.disclosure.titleNote")}</p>
       <label className="check">
         <input
           type="checkbox"

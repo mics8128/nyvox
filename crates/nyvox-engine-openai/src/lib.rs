@@ -226,12 +226,20 @@ impl OpenAiCompatibleConfig {
     }
 
     fn prompt(&self, options: &RecognitionOptions) -> Option<String> {
-        options
+        // The saved recognition prompt (request-level overrides the config-level
+        // default), combined with the optional active-title context fragment. The
+        // two are kept distinguishable upstream; here they merge into the single
+        // provider `prompt` field. Empty/Nyvox/disabled cases arrive as `None`.
+        let saved = options
             .prompt
             .as_ref()
             .or(self.prompt.as_ref())
             .map(|prompt| prompt.trim().to_owned())
-            .filter(|prompt| !prompt.is_empty())
+            .filter(|prompt| !prompt.is_empty());
+        nyvox_core::context::combine_recognition_prompt(
+            saved.as_deref(),
+            options.context_title_prompt.as_deref(),
+        )
     }
 
     fn language(&self, options: &RecognitionOptions) -> Option<&'static str> {
@@ -1673,10 +1681,17 @@ fn realtime_session_update_json(
     });
     match shape {
         RealtimeSessionShape::ServerVad => {
-            if let Some(prompt) = &options.prompt {
+            // server-vad can carry a transcription prompt: send the saved prompt
+            // combined with the optional active-title context fragment.
+            if let Some(prompt) = nyvox_core::context::combine_recognition_prompt(
+                options.prompt.as_deref(),
+                options.context_title_prompt.as_deref(),
+            ) {
                 transcription["prompt"] = json!(prompt);
             }
         }
+        // continuous / manual-low-delay reject prompt fields → never include the
+        // saved prompt or the active-title context here.
         RealtimeSessionShape::ManualCommit => {}
         RealtimeSessionShape::ManualCommitLowDelay => {
             transcription["delay"] = json!("low");
@@ -2689,6 +2704,7 @@ mod tests {
             language_preference: LanguagePreference::MixedTraditionalChineseEnglish,
             model: None,
             prompt: None,
+            context_title_prompt: None,
             partial_transcripts: false,
         }
     }
@@ -2883,6 +2899,86 @@ mod tests {
             transcribe["session"]["audio"]["input"]["transcription"]["prompt"].is_null(),
             "manual low-delay shape should avoid prompt fields that some realtime models reject"
         );
+    }
+
+    #[test]
+    fn config_prompt_combines_saved_prompt_and_title_context() {
+        // Batch and SSE both send `config.prompt(options)` in the multipart
+        // `prompt` field. It combines the saved prompt with the active-title
+        // context fragment, keeping them on separate lines.
+        let config = OpenAiCompatibleConfig {
+            prompt: Some("請以繁體中文輸出。".to_owned()),
+            ..OpenAiCompatibleConfig::default()
+        };
+        let mut with_title = options();
+        with_title.context_title_prompt =
+            Some("App: GitHub\nTitle: PR #42".to_owned());
+        assert_eq!(
+            config.prompt(&with_title).as_deref(),
+            // Context block leads, blank line, then the saved prompt.
+            Some("App: GitHub\nTitle: PR #42\n\n請以繁體中文輸出。")
+        );
+        // No title fragment → only the saved prompt is sent.
+        assert_eq!(
+            config.prompt(&options()).as_deref(),
+            Some("請以繁體中文輸出。")
+        );
+        // Context fragment with no saved prompt → only the context fragment.
+        let config_no_prompt = OpenAiCompatibleConfig::default();
+        let mut only_title = options();
+        only_title.context_title_prompt = Some("App: Notes\nTitle: Docs".to_owned());
+        assert_eq!(
+            config_no_prompt.prompt(&only_title).as_deref(),
+            Some("App: Notes\nTitle: Docs")
+        );
+    }
+
+    #[test]
+    fn realtime_server_vad_includes_title_context_prompt() {
+        let mut recognition_options = streaming_options();
+        recognition_options.prompt = Some("請以繁體中文輸出。".to_owned());
+        recognition_options.context_title_prompt = Some("App: Notes\nTitle: Docs".to_owned());
+        let transcribe_options = RealtimeRecognitionOptions::from_recognition_options(
+            &recognition_options,
+            "gpt-4o-mini-transcribe",
+            "provider-specific-model",
+        );
+        let transcribe: serde_json::Value = serde_json::from_str(&realtime_session_update_json(
+            &transcribe_options,
+            RealtimeSessionShape::ServerVad,
+        ))
+        .unwrap();
+        assert_eq!(
+            transcribe["session"]["audio"]["input"]["transcription"]["prompt"],
+            "App: Notes\nTitle: Docs\n\n請以繁體中文輸出。"
+        );
+    }
+
+    #[test]
+    fn realtime_manual_shapes_never_carry_title_context_prompt() {
+        // continuous / manual-low-delay reject prompt fields → the active-title
+        // context must never leak there even when a title was captured.
+        let mut recognition_options = streaming_options();
+        recognition_options.prompt = Some("saved".to_owned());
+        recognition_options.context_title_prompt =
+            Some("Current title: Sensitive Document".to_owned());
+        let transcribe_options = RealtimeRecognitionOptions::from_recognition_options(
+            &recognition_options,
+            "gpt-4o-mini-transcribe",
+            "provider-specific-model",
+        );
+        for shape in [
+            RealtimeSessionShape::ManualCommit,
+            RealtimeSessionShape::ManualCommitLowDelay,
+        ] {
+            let transcribe: serde_json::Value =
+                serde_json::from_str(&realtime_session_update_json(&transcribe_options, shape))
+                    .unwrap();
+            assert!(
+                transcribe["session"]["audio"]["input"]["transcription"]["prompt"].is_null(),
+                "shape {shape:?} must not carry the active-title context prompt"
+            );
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 **La capa de voz a texto rápida, privada y sin concesiones para todo tu escritorio.**
 
-[English](./README.md) · [繁體中文](./README.zh-TW.md) · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · Español
+[English](./README.md) · [繁體中文](./README.zh-TW.md) · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · [한국어](./README.ko.md) · Español
 
 ![status](https://img.shields.io/badge/status-MVP-orange)
 ![platform](https://img.shields.io/badge/platform-macOS%20primary%20%7C%20Windows%20in%20progress-000000)
@@ -23,14 +23,29 @@
 
 Nyvox convierte tu voz en texto **en cualquier lugar del escritorio**. Mantén pulsado un atajo, habla, y el texto reconocido se escribe directamente en el campo donde está tu cursor: tu editor, tu navegador, tu chat, tu terminal. Sin cambiar de ventana ni copiar y pegar.
 
+Está **diseñado pensando primero en CJK**: donde la mayoría de las herramientas de dictado tratan el chino/japonés/coreano como algo secundario, Nyvox hace del dictado mixto chino-inglés (中英混打) una experiencia de primera clase y *fiel*, y nunca reescribe las palabras que realmente dijiste.
+
 Por dentro está diseñado como una herramienta seria: un **núcleo en Rust** con una carcasa **Tauri + React**, donde el reconocimiento, la detección de actividad de voz (VAD), la inserción de texto y el almacenamiento de ajustes son todos *traits* intercambiables. Cambia el motor de reconocimiento o añade una plataforma sin tocar el núcleo.
 
 - ⚡ **Instantáneo** — los parciales en streaming aparecen mientras hablas; el texto llega en cuanto te detienes.
+- 🀄 **CJK fiel / 中英混打** — normalización automática Tradicional⇄Simplificado (solo la forma del carácter — 軟件 sigue siendo 軟件), espaciado limpio entre chino y caracteres latinos/números (`82% 中文`) y puntuación de ancho completo opcional. Corrige el espaciado y la escritura, nunca tu redacción.
 - 🛟 **Nunca pierde tus palabras** — el texto reconocido *nunca* se descarta en silencio. Si la inserción falla, se conserva con copiar / reintentar en un toque.
 - 🎯 **Inserta donde quieres** — inserción directa por eventos de teclado en el cursor; nunca escribe en su propia ventana de ajustes.
 - 🔒 **Privado por defecto** — tu clave API vive en el Llavero de macOS, tú eliges el endpoint de reconocimiento y el audio original se descarta tras el reconocimiento.
-- 🌍 **Habla tu idioma** — toda la interfaz está localizada en **English, 繁體中文, 简体中文, 日本語 y Español**, siguiendo el idioma del sistema con anulación manual.
+- 🌍 **Habla tu idioma** — toda la interfaz está localizada en **English, 繁體中文, 简体中文, 日本語, 한국어 y Español**, siguiendo el idioma del sistema con anulación manual.
 - 🪶 **No estorba** — un HUD flotante aparece solo durante una sesión de voz; el resto del tiempo Nyvox vive discreto en la barra de menús.
+
+## Diseñado para CJK · 中英混打
+
+Esta es la ventaja diferencial. Las herramientas de dictado pensadas para prosa en inglés gestionan mal el code-switching: eliminan el espacio entre 中文 y el inglés, dejan puntuación de ancho medio en frases en chino o «amablemente» cambian tu vocabulario por una variante regional. Nyvox trata la salida CJK fiel como una tarea de primera clase:
+
+- **Tradicional ⇄ Simplificado fiel** — normalización de la forma del carácter con la desambiguación adecuada (头发 → 頭髮 frente a 发现 → 發現), impulsada por OpenCC. Cambia la *escritura*, nunca la *palabra*: di 軟件 y obtienes 軟件, incluso en modo Tradicional; Nyvox nunca sustituye 軟件/視頻→影片 a tus espaldas.
+- **Espaciado CJK ↔ latino** — el espacio que escribirías a mano se inserta automáticamente: `用了 GPT 之後`, `82% 中文`, `C++ 很快`.
+- **Puntuación de ancho completo (opcional)** — convierte `,。?` a sus formas de ancho completo solo en contexto chino, dejando intactos `3.14`, `12:30` y `Backbone.js`.
+- **Escritura de salida como ajuste** — Desactivada / Tradicional / Simplificado, con valor predeterminado según la configuración regional de la interfaz; independiente del idioma de reconocimiento.
+- **CJK primero, no solo chino** — el chino incorpora hoy estas reglas; el japonés y el coreano son configuraciones regionales de UI/reconocimiento de primera clase que **pasan sin modificarse** (sin reescrituras adivinadas de escritura/espaciado/honoríficos) hasta que se añadan reglas revisadas por hablantes nativos.
+
+> Principio fundamental: **la entrada de voz es fiel.** Nyvox corrige el espaciado, la forma de la escritura y el ancho de la puntuación; nunca reescribe en silencio las palabras que dijiste.
 
 ## Cómo funciona
 
@@ -56,7 +71,8 @@ flowchart LR
 | 🖥️ **Adaptadores de plataforma** | macOS usa inserción directa por Accessibility / CGEvent; Windows usa la ruta SendInput Unicode (en progreso). |
 | 🛡️ **A prueba de fallos** | La detección de entrada segura y los fallos de inserción conservan tu texto y lo encaminan a una tarjeta de recuperación del HUD (copiar / reintentar ⌘V con aislamiento de guardado-restauración del portapapeles). |
 | 🪟 **HUD flotante** | Una ventana sin bordes y siempre encima que aparece solo durante una sesión, mostrando el nivel de audio en vivo y el texto reconocido. |
-| 🌍 **Interfaz en cinco idiomas** | English, 繁體中文, 简体中文, 日本語 y Español — incluido el elemento de la barra de menús — siguiendo el idioma del sistema con anulación manual. |
+| 🀄 **Salida CJK fiel** | OpenCC Tradicional⇄Simplificado (solo la forma, nunca la redacción), espaciado automático CJK↔latino y puntuación de ancho completo opcional en contexto chino — la ventaja del 中英混打 que la mayoría de las herramientas de dictado pasan por alto. |
+| 🌍 **Interfaz en seis idiomas** | English, 繁體中文, 简体中文, 日本語, 한국어 y Español — incluido el elemento de la barra de menús — siguiendo el idioma del sistema con anulación manual. |
 | 🧭 **Permisos guiados** | La incorporación interactiva lanza el aviso del sistema, añade Nyvox a la lista y abre directamente el panel de privacidad correspondiente. |
 
 ## Arquitectura

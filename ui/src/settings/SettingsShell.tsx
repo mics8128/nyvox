@@ -94,7 +94,11 @@ export function SettingsShell(props: {
           <OutputSection settings={settings} onSettingsChanged={onSettingsChanged} />
         )}
         {active === "privacy" && (
-          <PrivacySection settings={settings} diagnostics={diagnostics} />
+          <PrivacySection
+            settings={settings}
+            diagnostics={diagnostics}
+            onSettingsChanged={onSettingsChanged}
+          />
         )}
         {active === "diagnostics" && settings.developer_mode && (
           <DiagnosticsSection diagnostics={diagnostics} onReload={onReloadDiagnostics} />

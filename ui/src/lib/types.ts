@@ -56,6 +56,8 @@ export type UiSettings = {
   auto_spacing: boolean;
   // Punctuation width normalization: "off" | "full-width".
   punctuation_width: string;
+  // Opt-in: send the active foreground window title to the provider as context.
+  share_active_window_title: boolean;
   launch_at_login: boolean;
   listening_paused: boolean;
   desktop_integration_available: boolean;
@@ -115,6 +117,29 @@ export type UiDiagnostics = {
   local_session_events: UiLocalSessionDiagnosticEvent[];
 };
 
+// Bounded active application context + title-context prompt delivery for a
+// session. Developer-mode only; L1/L2 metadata + delivery decision, never page
+// contents, selected text, document body, clipboard, audio, or transcript body.
+export type UiActiveContextDiagnostics = {
+  platform: string;
+  app_name: string | null;
+  app_identity: string | null;
+  pid: number | null;
+  window_title: string | null;
+  focused_role: string | null;
+  focused_subrole: string | null;
+  capture_status: string;
+  fallback_reason: string | null;
+  target_is_nyvox: boolean;
+  recognition_path: string;
+  realtime_shape: string | null;
+  model: string;
+  context_prompt_supported: boolean;
+  context_prompt_sent: boolean;
+  context_prompt_text: string | null;
+  context_omission_reason: string | null;
+};
+
 export type UiLocalSessionDiagnosticEvent = {
   sequence: number;
   kind: string;
@@ -126,6 +151,8 @@ export type UiLocalSessionDiagnosticEvent = {
   message: string | null;
   endpoint_host: string | null;
   dropped_audio_level_events: number;
+  // Dev-only bounded active context + prompt delivery for the session.
+  active_context: UiActiveContextDiagnostics | null;
 };
 
 // A model offered for selection: a discovered id annotated with catalog metadata

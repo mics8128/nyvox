@@ -141,6 +141,16 @@ export const es: Catalog = {
   "privacy.diagnostics.label": "Política de diagnóstico",
   "privacy.diagnostics.hint": "El diagnóstico no contiene audio ni contenido sensible.",
   "privacy.diagnostics.value": "preserva la privacidad",
+  "privacy.titleSharing.title": "Compartir el título de la ventana activa",
+  "privacy.titleSharing.label": "Enviar el nombre de la app y el título de la ventana como contexto",
+  "privacy.titleSharing.hint":
+    "Cuando está activado, el nombre de la app activa y el título de su ventana se envían al proveedor de reconocimiento como contexto neutral (líneas App / Title) para mejorar la precisión. Los títulos pueden contener texto sensible (URL, nombres de archivo), por lo que está desactivado de forma predeterminada.",
+  "privacy.titleSharing.on": "Activado",
+  "privacy.titleSharing.off": "Desactivado",
+  "privacy.titleSharing.stateOn":
+    "Los títulos de ventana pueden enviarse al proveedor como contexto de reconocimiento.",
+  "privacy.titleSharing.stateOff":
+    "Los títulos de ventana no se envían al proveedor. El diagnóstico local de desarrollador aún puede mostrarlos.",
 
   "about.section.title": "Acerca de",
   "about.section.desc": "Versión de Nyvox y opciones avanzadas.",
@@ -179,6 +189,8 @@ export const es: Catalog = {
   "onboarding.disclosure.notSet": "(sin definir)",
   "onboarding.disclosure.body":
     "Nyvox envía audio a {host} para el reconocimiento. La clave API se guarda de forma segura en {store}, el audio se descarta al completarse el reconocimiento y el diagnóstico nunca contiene contenido sensible.",
+  "onboarding.disclosure.titleNote":
+    "Los títulos de ventana no se envían de forma predeterminada. Puedes activar el envío del título como contexto de reconocimiento más adelante en los ajustes de Privacidad.",
   "onboarding.disclosure.consent": "Acepto enviar mi voz al servidor anterior para el reconocimiento.",
   "onboarding.recognition.title": "Configuración del reconocimiento de voz",
   "onboarding.permissions.title": "Conceder permisos necesarios",

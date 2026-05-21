@@ -6,11 +6,20 @@
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait};
+use nyvox_core::context::ActiveApplicationContext;
 use nyvox_core::insertion::{
     InsertionRequest, InsertionResult, InsertionStatus, OutputMode, TextInsertionAdapter,
 };
 use nyvox_core::session::{ReadinessReport, SessionReadinessProbe};
 use nyvox_core::types::StableErrorCode;
+
+/// Best-effort snapshot of the foreground application/window for recognition
+/// context. Bounded to L1/L2 metadata (app identity, pid, window title). Returns
+/// an unavailable snapshot — never panics or blocks — when no foreground target
+/// exists or process metadata cannot be read.
+pub fn active_application_context() -> ActiveApplicationContext {
+    platform::active_application_context()
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClipboardIsolationDiagnostics {
@@ -128,9 +137,13 @@ mod platform {
     use std::sync::{Mutex, OnceLock};
     use std::thread;
 
+    use nyvox_core::context::{
+        ActiveApplicationContext, ContextCaptureStatus, ContextFallbackReason, FocusedElementContext,
+    };
     use nyvox_core::session::ReadinessReport;
     use nyvox_core::types::StableErrorCode;
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
         OpenClipboard, SetClipboardData,
@@ -138,11 +151,17 @@ mod platform {
     use windows::Win32::System::Memory::{
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
         VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_RETURN, VK_TAB, VK_V,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    };
 
     use super::{check_input_device, ClipboardIsolationDiagnostics};
 
@@ -251,6 +270,105 @@ mod platform {
         } else {
             Ok(())
         }
+    }
+
+    /// Best-effort foreground app/window snapshot via Win32. Captures L1 (pid,
+    /// executable identity, derived app name) and the window title. Focused-role
+    /// L2 is left unset in the first pass (would require UI Automation). Degrades
+    /// to an unavailable snapshot — never panics/blocks.
+    pub(super) fn active_application_context() -> ActiveApplicationContext {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd == HWND::default() {
+            return ActiveApplicationContext::unavailable(
+                "windows",
+                ContextFallbackReason::NoForegroundTarget,
+            );
+        }
+
+        // Foreground pid + self-detection (snapshot is taken before the HUD shows,
+        // but guard anyway so Nyvox never treats itself as the target).
+        let mut pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != 0 && pid == unsafe { GetCurrentProcessId() } {
+            return ActiveApplicationContext::nyvox_target("windows");
+        }
+
+        let current_title = window_title(hwnd).filter(|t| !t.trim().is_empty());
+
+        let (app_identity, app_name) = match (pid != 0).then(|| exe_path_for_pid(pid)).flatten() {
+            Some(path) => {
+                let name = app_name_from_path(&path);
+                (Some(path), name)
+            }
+            None => (None, None),
+        };
+
+        let captured_anything = pid != 0 || current_title.is_some() || app_identity.is_some();
+        ActiveApplicationContext {
+            platform: "windows".to_owned(),
+            app_name,
+            app_identity,
+            pid: (pid != 0).then_some(pid),
+            current_title,
+            // Focused role/subrole requires UI Automation; deferred per design.
+            focused: FocusedElementContext::default(),
+            status: if captured_anything {
+                ContextCaptureStatus::Captured
+            } else {
+                ContextCaptureStatus::Unavailable
+            },
+            fallback_reason: if captured_anything {
+                None
+            } else {
+                Some(ContextFallbackReason::NoForegroundTarget)
+            },
+            target_is_nyvox: false,
+        }
+    }
+
+    fn window_title(hwnd: HWND) -> Option<String> {
+        let len = unsafe { GetWindowTextLengthW(hwnd) };
+        if len <= 0 {
+            return None;
+        }
+        // +1 for the NUL terminator GetWindowTextW writes.
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if copied <= 0 {
+            return None;
+        }
+        buf.truncate(copied as usize);
+        Some(String::from_utf16_lossy(&buf))
+    }
+
+    fn exe_path_for_pid(pid: u32) -> Option<String> {
+        let handle =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false.into(), pid) }.ok()?;
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        let result = unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut size,
+            )
+        };
+        unsafe { CloseHandle(handle).ok() };
+        result.ok()?;
+        buf.truncate(size as usize);
+        Some(String::from_utf16_lossy(&buf)).filter(|s| !s.is_empty())
+    }
+
+    /// Derive a readable app name from an executable path, dropping the directory
+    /// and a trailing `.exe` (e.g. `C:\\...\\Code.exe` → `Code`).
+    fn app_name_from_path(path: &str) -> Option<String> {
+        let file = path.rsplit(['\\', '/']).next()?;
+        let name = file
+            .strip_suffix(".exe")
+            .or_else(|| file.strip_suffix(".EXE"))
+            .unwrap_or(file);
+        (!name.is_empty()).then(|| name.to_owned())
     }
 
     fn read_clipboard_text() -> Result<String, StableErrorCode> {
@@ -463,6 +581,10 @@ mod platform {
 
     pub(super) fn text_input_insert(_text: &str) -> Result<(), StableErrorCode> {
         Err(StableErrorCode::PlatformNotSupportedYet)
+    }
+
+    pub(super) fn active_application_context() -> super::ActiveApplicationContext {
+        super::ActiveApplicationContext::unsupported()
     }
 
     pub(super) fn native_insertion_diagnostics() -> super::WindowsNativeInsertionDiagnostics {

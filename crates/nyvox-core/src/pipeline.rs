@@ -32,6 +32,7 @@ impl<'a> VoiceInputPipeline<'a> {
             language_preference: self.settings.language,
             model: Some(self.settings.model.clone()),
             prompt: None,
+            context_title_prompt: None,
             partial_transcripts: self.settings.partial_transcripts,
         };
         let text_profile = TextProfile {

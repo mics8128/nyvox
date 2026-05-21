@@ -57,6 +57,10 @@ mod imp {
         nyvox_platform_macos::accessibility_needs_relaunch()
     }
 
+    pub fn active_application_context() -> nyvox_core::context::ActiveApplicationContext {
+        nyvox_platform_macos::active_application_context()
+    }
+
     pub fn retry_insertion(text: String) -> InsertionResult {
         PlatformInsertionAdapter.pasteboard_fallback_user_initiated(text)
     }
@@ -209,6 +213,10 @@ mod imp {
         false
     }
 
+    pub fn active_application_context() -> nyvox_core::context::ActiveApplicationContext {
+        nyvox_platform_windows::active_application_context()
+    }
+
     pub fn retry_insertion(text: String) -> InsertionResult {
         PlatformInsertionAdapter.clipboard_fallback_user_initiated(text)
     }
@@ -355,6 +363,10 @@ mod imp {
         false
     }
 
+    pub fn active_application_context() -> nyvox_core::context::ActiveApplicationContext {
+        nyvox_core::context::ActiveApplicationContext::unsupported()
+    }
+
     pub fn retry_insertion(text: String) -> InsertionResult {
         InsertionResult {
             status: InsertionStatus::Failed(StableErrorCode::PlatformNotSupportedYet),
@@ -440,7 +452,8 @@ mod imp {
 
 #[allow(unused_imports)]
 pub use imp::{
-    accessibility_needs_relaunch, check_readiness, clipboard_diagnostics, credential_source_label,
+    accessibility_needs_relaunch, active_application_context, check_readiness, clipboard_diagnostics,
+    credential_source_label,
     credential_store_label, desktop_integration_available, diagnostics_labels,
     display_hotkey_label, enter_background_presence, enter_foreground_presence, hotkey_label_style,
     insertion_path_diagnostics_available, last_insertion_error_code, last_insertion_path,

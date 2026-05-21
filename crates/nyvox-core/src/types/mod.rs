@@ -68,7 +68,14 @@ pub struct RecognitionRequestId(pub u64);
 pub struct RecognitionOptions {
     pub language_preference: LanguagePreference,
     pub model: Option<String>,
+    /// The saved recognition prompt (user-editable, defaults to a TC hint).
     pub prompt: Option<String>,
+    /// Optional active-title context fragment (e.g. `Current title: <title>`),
+    /// kept separate from `prompt` so diagnostics can distinguish saved prompt
+    /// from title context. Combined into the provider prompt field only on
+    /// prompt-capable paths. `None` when title sharing is off, no title exists,
+    /// the target is Nyvox, or the path cannot carry a prompt.
+    pub context_title_prompt: Option<String>,
     pub partial_transcripts: bool,
 }
 

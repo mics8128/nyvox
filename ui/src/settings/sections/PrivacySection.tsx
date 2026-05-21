@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { saveShareActiveWindowTitle } from "../../lib/api";
 import type { Loadable, UiDiagnostics, UiSettings } from "../../lib/types";
 import { Card, Field, Section, StatusBadge } from "../components";
 import { useT } from "../../i18n";
@@ -5,12 +7,23 @@ import { useT } from "../../i18n";
 export function PrivacySection(props: {
   settings: UiSettings;
   diagnostics: Loadable<UiDiagnostics>;
+  onSettingsChanged: (updated: UiSettings) => void;
 }) {
-  const { settings, diagnostics } = props;
+  const { settings, diagnostics, onSettingsChanged } = props;
   const t = useT();
+  const [busy, setBusy] = useState(false);
   const host =
     settings.endpoint_host ||
     (diagnostics.status === "ready" ? diagnostics.value.endpoint_host : "");
+
+  async function toggleTitleSharing(enabled: boolean) {
+    setBusy(true);
+    try {
+      onSettingsChanged(await saveShareActiveWindowTitle(enabled));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <Section title={t("privacy.section.title")} description={t("privacy.section.desc")}>
@@ -25,6 +38,29 @@ export function PrivacySection(props: {
         <Field label={t("privacy.audioSentTo.label")} hint={t("privacy.audioSentTo.hint")}>
           <code>{host || "—"}</code>
         </Field>
+      </Card>
+
+      <Card title={t("privacy.titleSharing.title")}>
+        <Field label={t("privacy.titleSharing.label")} hint={t("privacy.titleSharing.hint")}>
+          <label className="toggle-row">
+            <input
+              type="checkbox"
+              checked={settings.share_active_window_title}
+              disabled={busy}
+              onChange={(e) => toggleTitleSharing(e.currentTarget.checked)}
+            />
+            <span>
+              {settings.share_active_window_title
+                ? t("privacy.titleSharing.on")
+                : t("privacy.titleSharing.off")}
+            </span>
+          </label>
+        </Field>
+        <p className="muted">
+          {settings.share_active_window_title
+            ? t("privacy.titleSharing.stateOn")
+            : t("privacy.titleSharing.stateOff")}
+        </p>
       </Card>
 
       <Card title={t("privacy.dataHandling.title")}>

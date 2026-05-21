@@ -5,6 +5,7 @@
 //! OpenSpec tasks.
 
 pub mod audio;
+pub mod context;
 pub mod diagnostics;
 pub mod engine;
 pub mod insertion;

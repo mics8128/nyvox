@@ -69,6 +69,12 @@ pub struct VoiceInputSettings {
     pub auto_spacing: bool,
     /// Punctuation width normalization (Off / FullWidth).
     pub punctuation_width: PunctuationWidth,
+    /// Whether the active foreground window title may be sent to the remote
+    /// recognition provider as a `Current title: <title>` context fragment.
+    /// Privacy-bounded and **opt-in** (default false): titles can contain
+    /// sensitive strings, so they are never sent unless the user enables this.
+    /// Local developer diagnostics may still show the title regardless.
+    pub share_active_window_title: bool,
     /// Resolved endpoint profile (supported paths + realtime session shape +
     /// batch-fallback availability) and the endpoint/model it was measured
     /// against. Used to pick the recognition path without re-resolving every
@@ -316,6 +322,8 @@ impl Default for VoiceInputSettings {
             output_script: OutputScript::Traditional,
             auto_spacing: true,
             punctuation_width: PunctuationWidth::Off,
+            // Opt-in: titles can be sensitive, so default to not sending them.
+            share_active_window_title: false,
             profile: EndpointProfile::unknown(),
         }
     }
@@ -613,6 +621,7 @@ struct SettingsFile {
     output_script: String,
     auto_spacing: bool,
     punctuation_width: String,
+    share_active_window_title: bool,
     profile_resolved: bool,
     profile_batch_supported: bool,
     profile_sse_supported: bool,
@@ -658,6 +667,7 @@ impl SettingsFile {
             auto_spacing: self.auto_spacing,
             punctuation_width: parse_punctuation_width(&self.punctuation_width)
                 .unwrap_or(PunctuationWidth::Off),
+            share_active_window_title: self.share_active_window_title,
             profile: EndpointProfile {
                 resolved: self.profile_resolved,
                 batch_supported: self.profile_batch_supported,
@@ -691,6 +701,7 @@ impl SettingsFile {
                 "  \"output_script\": \"{}\",\n",
                 "  \"auto_spacing\": {},\n",
                 "  \"punctuation_width\": \"{}\",\n",
+                "  \"share_active_window_title\": {},\n",
                 "  \"onboarding_complete\": {},\n",
                 "  \"onboarding_dismissed\": {},\n",
                 "  \"remote_disclosure_acknowledged\": {},\n",
@@ -728,6 +739,7 @@ impl SettingsFile {
             escape_json(&self.output_script),
             self.auto_spacing,
             escape_json(&self.punctuation_width),
+            self.share_active_window_title,
             self.onboarding_complete,
             self.onboarding_dismissed,
             self.remote_disclosure_acknowledged,
@@ -770,6 +782,9 @@ impl SettingsFile {
             auto_spacing: json_bool(input, "auto_spacing").unwrap_or(default_spacing),
             punctuation_width: json_string(input, "punctuation_width")
                 .unwrap_or_else(|| "off".to_owned()),
+            // Older files predate this opt-in privacy setting → default off.
+            share_active_window_title: json_bool(input, "share_active_window_title")
+                .unwrap_or(false),
             onboarding_complete: json_bool(input, "onboarding_complete")?,
             onboarding_dismissed: json_bool(input, "onboarding_dismissed").unwrap_or(false),
             remote_disclosure_acknowledged: json_bool(input, "remote_disclosure_acknowledged")?,
@@ -854,6 +869,7 @@ impl From<&VoiceInputSettings> for SettingsFile {
             output_script: output_script_to_str(settings.output_script).to_owned(),
             auto_spacing: settings.auto_spacing,
             punctuation_width: punctuation_width_to_str(settings.punctuation_width).to_owned(),
+            share_active_window_title: settings.share_active_window_title,
             profile_resolved: settings.profile.resolved,
             profile_batch_supported: settings.profile.batch_supported,
             profile_sse_supported: settings.profile.sse_supported,
@@ -931,8 +947,9 @@ fn parse_language(value: &str) -> LanguagePreference {
     }
 }
 
-/// UI locales the catalog ships. `en` is the fallback/source of truth.
-pub const SUPPORTED_LOCALES: [&str; 5] = ["en", "zh-TW", "zh-CN", "ja", "es"];
+/// UI locales the catalog ships. `en` is the fallback/source of truth. CJK-first
+/// product positioning: Chinese, Japanese, and Korean are first-class locales.
+pub const SUPPORTED_LOCALES: [&str; 6] = ["en", "zh-TW", "zh-CN", "ja", "ko", "es"];
 
 /// Keep a stored locale to the sentinel "system" or a supported tag; anything
 /// else (corrupt/old value) resolves back to "system" so the UI follows the OS.
@@ -1401,11 +1418,135 @@ mod tests {
             (OutputScript::Simplified, true)
         );
         assert_eq!(formatting_defaults_for_locale("ja"), (OutputScript::Off, false));
+        // Korean is CJK in product positioning but not a Chinese formatting
+        // locale: defaults stay pass-through (no script conversion / spacing).
+        assert_eq!(formatting_defaults_for_locale("ko"), (OutputScript::Off, false));
+        assert_eq!(formatting_defaults_for_locale("ko-KR"), (OutputScript::Off, false));
         assert_eq!(formatting_defaults_for_locale("en"), (OutputScript::Off, false));
         assert_eq!(
             formatting_defaults_for_locale("system"),
             (OutputScript::Traditional, true)
         );
+    }
+
+    #[test]
+    fn korean_locale_persists_and_unsupported_normalizes() {
+        // `ko` is a supported locale and survives a save/normalize round trip.
+        assert!(SUPPORTED_LOCALES.contains(&"ko"));
+        assert_eq!(normalize_locale("ko"), "ko");
+        // The sentinel and other supported tags are preserved.
+        assert_eq!(normalize_locale("system"), DEFAULT_LOCALE);
+        assert_eq!(normalize_locale("ja"), "ja");
+        // Corrupt / unsupported values fall back to the OS-following sentinel
+        // rather than erroring (OS variants like `ko-KR` are resolved in the UI
+        // and native layers, not stored verbatim).
+        assert_eq!(normalize_locale("ko-KR"), DEFAULT_LOCALE);
+        assert_eq!(normalize_locale("xx-YY"), DEFAULT_LOCALE);
+        assert_eq!(normalize_locale(""), DEFAULT_LOCALE);
+    }
+
+    #[test]
+    fn older_settings_with_korean_locale_keep_formatting_off() {
+        // An older settings file with Korean as the active locale and no
+        // output-formatting fields must default to pass-through: no Chinese
+        // script conversion, auto-spacing, or punctuation-width changes.
+        let json = r#"{
+  "activation_mode": "push-to-talk",
+  "hotkey": "CmdOrCtrl+Shift+Space",
+  "language": "mixed-zh-en",
+  "locale": "ko",
+  "endpoint_base_url": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini-transcribe",
+  "partial_transcripts": true,
+  "output_mode": "auto-insert",
+  "onboarding_complete": true,
+  "remote_disclosure_acknowledged": true,
+  "min_recording_ms": 300,
+  "max_recording_ms": 60000,
+  "pre_roll_ms": 200,
+  "post_roll_ms": 300
+}"#;
+
+        let loaded = SettingsFile::from_json(json).unwrap().into_settings();
+
+        assert_eq!(loaded.locale, "ko");
+        assert_eq!(loaded.output_script, OutputScript::Off);
+        assert!(!loaded.auto_spacing);
+        assert_eq!(loaded.punctuation_width, PunctuationWidth::Off);
+        // No hidden Korean prompt is seeded: the prompt default is the clearable
+        // Traditional-Chinese hint regardless of locale, and carries no Hangul.
+        assert_eq!(loaded.prompt, DEFAULT_TRADITIONAL_CHINESE_PROMPT);
+        assert!(!loaded
+            .prompt
+            .chars()
+            .any(|c| ('\u{AC00}'..='\u{D7AF}').contains(&c)));
+    }
+
+    #[test]
+    fn korean_user_can_opt_into_chinese_formatting() {
+        // A Korean-locale user who explicitly enables Chinese formatting keeps
+        // that choice — the locale does not block the explicit setting.
+        let json = r#"{
+  "activation_mode": "push-to-talk",
+  "hotkey": "CmdOrCtrl+Shift+Space",
+  "language": "mixed-zh-en",
+  "locale": "ko",
+  "endpoint_base_url": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini-transcribe",
+  "partial_transcripts": true,
+  "output_mode": "auto-insert",
+  "output_script": "traditional",
+  "auto_spacing": true,
+  "punctuation_width": "full-width",
+  "onboarding_complete": true,
+  "remote_disclosure_acknowledged": true,
+  "min_recording_ms": 300,
+  "max_recording_ms": 60000,
+  "pre_roll_ms": 200,
+  "post_roll_ms": 300
+}"#;
+
+        let loaded = SettingsFile::from_json(json).unwrap().into_settings();
+
+        assert_eq!(loaded.locale, "ko");
+        assert_eq!(loaded.output_script, OutputScript::Traditional);
+        assert!(loaded.auto_spacing);
+        assert_eq!(loaded.punctuation_width, PunctuationWidth::FullWidth);
+    }
+
+    #[test]
+    fn share_active_window_title_defaults_off_and_round_trips() {
+        // Opt-in privacy default.
+        assert!(!VoiceInputSettings::default().share_active_window_title);
+
+        // Older settings file without the field → off (safe default).
+        let json = r#"{
+  "activation_mode": "push-to-talk",
+  "hotkey": "CmdOrCtrl+Shift+Space",
+  "language": "mixed-zh-en",
+  "endpoint_base_url": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini-transcribe",
+  "partial_transcripts": true,
+  "output_mode": "auto-insert",
+  "onboarding_complete": true,
+  "remote_disclosure_acknowledged": true,
+  "min_recording_ms": 300,
+  "max_recording_ms": 60000,
+  "pre_roll_ms": 200,
+  "post_roll_ms": 300
+}"#;
+        let loaded = SettingsFile::from_json(json).unwrap().into_settings();
+        assert!(!loaded.share_active_window_title);
+
+        // Explicit opt-in round-trips through to_json/from_json.
+        let enabled = VoiceInputSettings {
+            share_active_window_title: true,
+            ..VoiceInputSettings::default()
+        };
+        let reloaded = SettingsFile::from_json(&SettingsFile::from(&enabled).to_json())
+            .unwrap()
+            .into_settings();
+        assert!(reloaded.share_active_window_title);
     }
 
     #[test]

@@ -53,6 +53,7 @@ fn main() {
         language_preference: LanguagePreference::MixedTraditionalChineseEnglish,
         model: None,
         prompt: None,
+        context_title_prompt: None,
         partial_transcripts: true,
     });
 

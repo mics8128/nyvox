@@ -8,6 +8,7 @@ use std::time::Instant;
 
 #[cfg(target_os = "macos")]
 use nyvox_core::insertion::InsertionStatus;
+use nyvox_core::context::ActiveApplicationContext;
 use nyvox_core::insertion::{InsertionRequest, InsertionResult, TextInsertionAdapter};
 use nyvox_core::session::{ReadinessReport, SessionReadinessProbe};
 use nyvox_core::types::StableErrorCode;
@@ -86,9 +87,27 @@ pub fn accessibility_needs_relaunch() -> bool {
     }
 }
 
+/// Best-effort snapshot of the foreground application/window for recognition
+/// context. Bounded to L1/L2 metadata (app identity, pid, window title, focused
+/// role/subrole). Returns an unavailable snapshot — never panics or blocks — when
+/// Accessibility is missing or no foreground target exists.
+pub fn active_application_context() -> ActiveApplicationContext {
+    #[cfg(target_os = "macos")]
+    {
+        platform::active_application_context()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ActiveApplicationContext::unavailable(
+            "macos",
+            nyvox_core::context::ContextFallbackReason::UnsupportedPlatform,
+        )
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void, CStr, CString};
     use std::io::Write;
     use std::process::{Command, Stdio};
     use std::sync::{Mutex, OnceLock};
@@ -96,6 +115,9 @@ mod platform {
     use std::time::Duration;
 
     use cpal::traits::{DeviceTrait, HostTrait};
+    use nyvox_core::context::{
+        ActiveApplicationContext, ContextCaptureStatus, ContextFallbackReason, FocusedElementContext,
+    };
     use nyvox_core::session::ReadinessReport;
     use nyvox_core::types::StableErrorCode;
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
@@ -129,12 +151,42 @@ mod platform {
         );
         fn CGEventSetFlags(event: *mut c_void, flags: u64);
         fn CGEventPost(tap: u32, event: *mut c_void);
+        // Accessibility (HIServices, part of the ApplicationServices umbrella).
+        // Used for best-effort foreground window-title / focused-role capture.
+        fn AXUIElementCreateSystemWide() -> *const c_void;
+        fn AXUIElementCopyAttributeValue(
+            element: *const c_void,
+            attribute: *const c_void,
+            value: *mut *const c_void,
+        ) -> i32;
+        fn AXUIElementGetPid(element: *const c_void, pid: *mut i32) -> i32;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(cf: *const c_void);
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFStringGetCString(
+            the_string: *const c_void,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> bool;
+        fn CFStringGetLength(the_string: *const c_void) -> isize;
     }
+
+    // proc_pidpath lives in libproc (part of libSystem, linked by default). Used
+    // to resolve the foreground pid to an executable path for L1 app identity.
+    unsafe extern "C" {
+        fn proc_pidpath(pid: i32, buffer: *mut c_void, buffer_size: u32) -> i32;
+    }
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const AX_ERROR_SUCCESS: i32 = 0;
 
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" {
@@ -199,6 +251,193 @@ mod platform {
     /// case where only a relaunch makes `CGEventPost` work.
     pub(super) fn needs_relaunch() -> bool {
         unsafe { AXIsProcessTrusted() && !CGPreflightPostEventAccess() }
+    }
+
+    /// Best-effort foreground app/window snapshot via the Accessibility API.
+    /// Bounded to L1/L2 metadata; never reads element values or document content.
+    /// Degrades to an unavailable snapshot (never panics/blocks) when Accessibility
+    /// is missing or there is no usable foreground target.
+    pub(super) fn active_application_context() -> ActiveApplicationContext {
+        // Reading another app's window title / focused role requires Accessibility.
+        if !unsafe { AXIsProcessTrusted() } {
+            return ActiveApplicationContext::unavailable(
+                "macos",
+                ContextFallbackReason::PermissionMissing,
+            );
+        }
+
+        let system_wide = unsafe { AXUIElementCreateSystemWide() };
+        if system_wide.is_null() {
+            return ActiveApplicationContext::unavailable(
+                "macos",
+                ContextFallbackReason::CaptureFailed,
+            );
+        }
+
+        let Some(focused_app) = (unsafe { copy_attr(system_wide, "AXFocusedApplication") }) else {
+            unsafe { CFRelease(system_wide) };
+            return ActiveApplicationContext::unavailable(
+                "macos",
+                ContextFallbackReason::NoForegroundTarget,
+            );
+        };
+
+        // Foreground pid + self-detection (snapshot is taken before the HUD shows,
+        // but guard anyway so Nyvox never treats itself as the target).
+        let mut pid: i32 = 0;
+        let pid_ok =
+            unsafe { AXUIElementGetPid(focused_app, &mut pid) } == AX_ERROR_SUCCESS && pid > 0;
+        if pid_ok && pid as u32 == std::process::id() {
+            unsafe {
+                CFRelease(focused_app);
+                CFRelease(system_wide);
+            }
+            return ActiveApplicationContext::nyvox_target("macos");
+        }
+
+        // L1: executable identity + derived app name from the pid.
+        let (app_identity, app_name) = match pid_ok.then(|| exe_path_for_pid(pid)).flatten() {
+            Some(path) => {
+                let name = app_name_from_path(&path);
+                (Some(path), name)
+            }
+            None => (None, None),
+        };
+
+        // L2: foreground window title (bounded active context).
+        let current_title = unsafe {
+            copy_attr(focused_app, "AXFocusedWindow").and_then(|window| {
+                let title = copy_attr(window, "AXTitle").and_then(|t| {
+                    let s = cfstring_to_string(t);
+                    CFRelease(t);
+                    s
+                });
+                CFRelease(window);
+                title
+            })
+        }
+        .filter(|t| !t.trim().is_empty());
+
+        // L2: focused element role/subrole only (never the element value).
+        let focused = unsafe {
+            match copy_attr(system_wide, "AXFocusedUIElement") {
+                Some(elem) => {
+                    let role = copy_attr(elem, "AXRole").and_then(|r| {
+                        let s = cfstring_to_string(r);
+                        CFRelease(r);
+                        s
+                    });
+                    let subrole = copy_attr(elem, "AXSubrole").and_then(|r| {
+                        let s = cfstring_to_string(r);
+                        CFRelease(r);
+                        s
+                    });
+                    CFRelease(elem);
+                    FocusedElementContext { role, subrole }
+                }
+                None => FocusedElementContext::default(),
+            }
+        };
+
+        unsafe {
+            CFRelease(focused_app);
+            CFRelease(system_wide);
+        }
+
+        let captured_anything =
+            pid_ok || app_identity.is_some() || current_title.is_some() || !focused.is_empty();
+        ActiveApplicationContext {
+            platform: "macos".to_owned(),
+            app_name,
+            app_identity,
+            pid: pid_ok.then_some(pid as u32),
+            current_title,
+            focused,
+            status: if captured_anything {
+                ContextCaptureStatus::Captured
+            } else {
+                ContextCaptureStatus::Unavailable
+            },
+            fallback_reason: if captured_anything {
+                None
+            } else {
+                Some(ContextFallbackReason::NoForegroundTarget)
+            },
+            target_is_nyvox: false,
+        }
+    }
+
+    /// Copy an AX attribute by name, returning a retained CFTypeRef (caller must
+    /// `CFRelease`) or `None` when the attribute is absent/unreadable.
+    ///
+    /// # Safety
+    /// `element` must be a valid AXUIElementRef.
+    unsafe fn copy_attr(element: *const c_void, attr: &str) -> Option<*const c_void> {
+        let attr_cf = make_cfstring(attr)?;
+        let mut value: *const c_void = std::ptr::null();
+        let err = AXUIElementCopyAttributeValue(element, attr_cf, &mut value);
+        CFRelease(attr_cf);
+        (err == AX_ERROR_SUCCESS && !value.is_null()).then_some(value)
+    }
+
+    /// Create a CFString from a Rust str (caller must `CFRelease`).
+    ///
+    /// # Safety
+    /// Calls into CoreFoundation; the returned pointer must be released.
+    unsafe fn make_cfstring(s: &str) -> Option<*const c_void> {
+        let c = CString::new(s).ok()?;
+        let cf =
+            CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
+        (!cf.is_null()).then_some(cf)
+    }
+
+    /// Decode a CFString into an owned Rust String.
+    ///
+    /// # Safety
+    /// `cf` must be a valid CFStringRef.
+    unsafe fn cfstring_to_string(cf: *const c_void) -> Option<String> {
+        let len = CFStringGetLength(cf);
+        if len <= 0 {
+            return Some(String::new());
+        }
+        // UTF-8 needs up to 4 bytes per UTF-16 unit; +1 for the NUL terminator.
+        let capacity = (len as usize).saturating_mul(4).saturating_add(1);
+        let mut buf = vec![0 as c_char; capacity];
+        let ok = CFStringGetCString(cf, buf.as_mut_ptr(), capacity as isize, K_CF_STRING_ENCODING_UTF8);
+        if !ok {
+            return None;
+        }
+        let cstr = CStr::from_ptr(buf.as_ptr());
+        cstr.to_str().ok().map(str::to_owned)
+    }
+
+    /// Resolve a pid to its executable path via libproc.
+    fn exe_path_for_pid(pid: i32) -> Option<String> {
+        const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+        let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+        let n =
+            unsafe { proc_pidpath(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        String::from_utf8(buf).ok().filter(|s| !s.is_empty())
+    }
+
+    /// Derive a human-readable app name from an executable path, preferring the
+    /// `.app` bundle name (e.g. `/Applications/Safari.app/Contents/MacOS/Safari`
+    /// → `Safari`), falling back to the executable file name.
+    fn app_name_from_path(path: &str) -> Option<String> {
+        if let Some(idx) = path.find(".app/") {
+            let before = &path[..idx];
+            if let Some(slash) = before.rfind('/') {
+                let name = &before[slash + 1..];
+                if !name.is_empty() {
+                    return Some(name.to_owned());
+                }
+            }
+        }
+        path.rsplit('/').next().filter(|s| !s.is_empty()).map(str::to_owned)
     }
 
     fn check_input_device() -> Result<(), StableErrorCode> {
@@ -446,6 +685,36 @@ mod platform {
             LOCK.get_or_init(|| Mutex::new(()))
                 .lock()
                 .expect("clipboard diagnostics test lock")
+        }
+
+        #[test]
+        fn app_name_prefers_bundle_name_then_executable() {
+            assert_eq!(
+                app_name_from_path("/Applications/Safari.app/Contents/MacOS/Safari").as_deref(),
+                Some("Safari")
+            );
+            assert_eq!(
+                app_name_from_path("/Applications/Visual Studio Code.app/Contents/MacOS/Electron")
+                    .as_deref(),
+                Some("Visual Studio Code")
+            );
+            // No .app bundle → fall back to the executable file name.
+            assert_eq!(
+                app_name_from_path("/usr/local/bin/some-cli").as_deref(),
+                Some("some-cli")
+            );
+            assert_eq!(app_name_from_path("").as_deref(), None);
+        }
+
+        #[test]
+        fn active_context_never_panics_and_is_bounded() {
+            // In the headless test environment Accessibility is not trusted, so
+            // this should return an unavailable snapshot rather than panic.
+            let ctx = active_application_context();
+            assert_eq!(ctx.platform, "macos");
+            if ctx.status == ContextCaptureStatus::Unavailable {
+                assert!(ctx.fallback_reason.is_some());
+            }
         }
 
         #[test]

@@ -139,6 +139,14 @@ export const ja: Catalog = {
   "privacy.diagnostics.label": "診断ポリシー",
   "privacy.diagnostics.hint": "診断情報に音声や機微な内容は含まれません。",
   "privacy.diagnostics.value": "プライバシー保護",
+  "privacy.titleSharing.title": "アクティブウィンドウのタイトル共有",
+  "privacy.titleSharing.label": "アプリ名とウィンドウのタイトルをコンテキストとして送信",
+  "privacy.titleSharing.hint":
+    "オンにすると、現在のアプリの名前とウィンドウタイトルが中立的なコンテキスト(App／Title の2行)として認識プロバイダーに送信され、精度が向上します。タイトルには機微な内容(URL・ファイル名)が含まれる場合があるため、既定ではオフです。",
+  "privacy.titleSharing.on": "オン",
+  "privacy.titleSharing.off": "オフ",
+  "privacy.titleSharing.stateOn": "ウィンドウタイトルが認識コンテキストとしてプロバイダーに送信される場合があります。",
+  "privacy.titleSharing.stateOff": "ウィンドウタイトルはプロバイダーに送信されません。ローカルの開発者診断には表示される場合があります。",
 
   "about.section.title": "情報",
   "about.section.desc": "Nyvox のバージョンと詳細オプション。",
@@ -176,6 +184,8 @@ export const ja: Catalog = {
   "onboarding.disclosure.notSet": "（未設定）",
   "onboarding.disclosure.body":
     "Nyvox は音声を認識のため {host} に送信します。API キーは {store} に安全に保存され、音声は認識完了後に破棄され、診断情報に機微な内容は一切含まれません。",
+  "onboarding.disclosure.titleNote":
+    "ウィンドウのタイトルは既定では送信されません。後で「プライバシー」設定から、タイトルを認識コンテキストとして送信するよう有効化できます。",
   "onboarding.disclosure.consent": "上記サーバーへ音声を送信して認識することに同意します。",
   "onboarding.recognition.title": "音声認識の設定",
   "onboarding.permissions.title": "必要な権限を許可",

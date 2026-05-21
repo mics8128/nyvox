@@ -32,7 +32,7 @@ The speech recognition engine SHALL combine the saved recognition prompt and the
 
 #### Scenario: Saved prompt and title context combined
 - **WHEN** active-title sharing is enabled and both a saved recognition prompt and active-title context are available on a prompt-compatible path
-- **THEN** the provider prompt contains the saved prompt plus a neutral `Current title: <title>` fragment
+- **THEN** the provider prompt contains a neutral app-and-title context fragment (`App: <app>` / `Title: <title>`) followed by the saved recognition prompt, kept distinguishable
 
 #### Scenario: No inferred instructions added
 - **WHEN** the active title appears to identify a site, app, document, pull request, chat, issue, or code file

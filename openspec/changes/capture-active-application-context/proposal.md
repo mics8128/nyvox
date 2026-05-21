@@ -7,7 +7,7 @@ Nyvox cannot currently explain which app/window it thought the user was dictatin
 - Capture a best-effort active application context snapshot at recording start, before Nyvox HUD/settings focus can distort the target.
 - First version captures L1/L2 metadata only: app name, bundle id or executable identity, pid, foreground window title, focused element role/subrole when available, capture status, and fallback reason.
 - Do **not** capture page contents, selected text, cursor-near text, clipboard contents, full URLs, or document snippets.
-- Build a minimal prompt fragment from the raw title only, for example `Current title: Pull request #42 - fix realtime transcript - GitHub`. Do not classify the app/site, infer intent, or instruct the model how to write.
+- Build a minimal context fragment stating the foreground app name and window title verbatim, for example a lead line followed by `App: GitHub` / `Title: Pull request #42 - fix realtime transcript`. Do not classify the app/site, infer intent, or instruct the model how to write.
 - Send that prompt fragment only when active-title sharing is enabled and the recognition path supports prompts:
   - batch transcription
   - SSE transcription

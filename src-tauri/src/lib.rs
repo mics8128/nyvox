@@ -121,6 +121,9 @@ struct UiSettings {
     auto_spacing: bool,
     /// Punctuation width normalization: "off" / "full-width".
     punctuation_width: &'static str,
+    /// Opt-in: whether the active foreground window title may be sent to the
+    /// remote provider as recognition context.
+    share_active_window_title: bool,
     /// Resolved endpoint profile for the *current* endpoint/model from the
     /// persisted resolution (fields are defaults / `false` when stale).
     profile: UiEndpointProfile,
@@ -235,6 +238,8 @@ struct UiLocalSessionDiagnosticEvent {
     message: Option<String>,
     endpoint_host: Option<String>,
     dropped_audio_level_events: u64,
+    /// Dev-only bounded active application context + title-context prompt delivery.
+    active_context: Option<ActiveContextDiagnostics>,
 }
 
 /// Result of validating a captured candidate without registering or saving it,
@@ -373,6 +378,14 @@ fn tray_labels(locale: &str) -> TrayLabels {
             tooltip_listening: "Nyvox 待ち受け中",
             tooltip_paused: "Nyvox 一時停止中",
         },
+        "ko" => TrayLabels {
+            open_settings: "설정 열기",
+            start_at_login: "로그인 시 실행",
+            pause_listening: "대기 일시 정지",
+            quit: "Nyvox 종료",
+            tooltip_listening: "Nyvox 대기 중",
+            tooltip_paused: "Nyvox 일시 정지됨",
+        },
         "es" => TrayLabels {
             open_settings: "Abrir Ajustes",
             start_at_login: "Iniciar al arrancar sesión",
@@ -403,6 +416,9 @@ fn resolve_native_locale(pref: &str) -> &'static str {
     let lower = candidate.to_lowercase();
     if lower.starts_with("ja") {
         return "ja";
+    }
+    if lower.starts_with("ko") {
+        return "ko";
     }
     if lower.starts_with("es") {
         return "es";
@@ -582,6 +598,65 @@ pub(crate) fn connection_message(code: StableErrorCode) -> String {
     format!("{code:?}")
 }
 
+/// Bounded active application context + title-context prompt delivery for a
+/// session, surfaced only in developer-mode diagnostics. L1/L2 metadata only —
+/// never page contents, selected text, document body, clipboard, raw audio,
+/// transcript bodies, or API keys. The window title is bounded active context.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ActiveContextDiagnostics {
+    pub platform: String,
+    pub app_name: Option<String>,
+    pub app_identity: Option<String>,
+    pub pid: Option<u32>,
+    /// Bounded foreground window title (may contain sensitive strings; governed
+    /// by the active-title sharing setting before any provider send).
+    pub window_title: Option<String>,
+    pub focused_role: Option<String>,
+    pub focused_subrole: Option<String>,
+    pub capture_status: String,
+    pub fallback_reason: Option<String>,
+    pub target_is_nyvox: bool,
+    pub recognition_path: String,
+    pub realtime_shape: Option<String>,
+    pub model: String,
+    pub context_prompt_supported: bool,
+    pub context_prompt_sent: bool,
+    /// The exact title fragment sent to the provider, when one was sent.
+    pub context_prompt_text: Option<String>,
+    pub context_omission_reason: Option<String>,
+}
+
+impl ActiveContextDiagnostics {
+    /// Build the diagnostics bundle from the captured snapshot + delivery decision.
+    pub fn from_capture(
+        context: &nyvox_core::context::ActiveApplicationContext,
+        delivery: &nyvox_core::context::PromptContextDelivery,
+        recognition_path: &str,
+        realtime_shape: Option<&str>,
+        model: &str,
+    ) -> Self {
+        Self {
+            platform: context.platform.clone(),
+            app_name: context.app_name.clone(),
+            app_identity: context.app_identity.clone(),
+            pid: context.pid,
+            window_title: context.current_title.clone(),
+            focused_role: context.focused.role.clone(),
+            focused_subrole: context.focused.subrole.clone(),
+            capture_status: context.status.code().to_owned(),
+            fallback_reason: context.fallback_reason.map(|r| r.code().to_owned()),
+            target_is_nyvox: context.target_is_nyvox,
+            recognition_path: recognition_path.to_owned(),
+            realtime_shape: realtime_shape.map(str::to_owned),
+            model: model.to_owned(),
+            context_prompt_supported: delivery.supported,
+            context_prompt_sent: delivery.sent,
+            context_prompt_text: delivery.sent_fragment.clone(),
+            context_omission_reason: delivery.omission_reason.map(|r| r.code().to_owned()),
+        }
+    }
+}
+
 /// Payload broadcast to the HUD window as the `session-event` Tauri event.
 /// The capture runtime produces these via [`dispatch_session_event`]; DEV HUD
 /// fixtures and command seams also use the same payload shape.
@@ -601,6 +676,10 @@ pub struct SessionEventPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint_host: Option<String>,
     pub dropped_audio_level_events: u64,
+    /// Dev-only bounded active context + prompt-delivery metadata. Attached to
+    /// non-audio-level events; `None` on the HUD wire for normal use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_context: Option<ActiveContextDiagnostics>,
 }
 
 // ---------------------------------------------------------------------------
@@ -729,6 +808,7 @@ impl LocalDiagnosticsState {
             message: payload.message.clone(),
             endpoint_host: payload.endpoint_host.clone(),
             dropped_audio_level_events: payload.dropped_audio_level_events,
+            active_context: payload.active_context.clone(),
         };
         if let Ok(mut buffer) = self.0.lock() {
             if buffer.events.len() >= LOCAL_DIAGNOSTICS_EVENT_LIMIT {
@@ -1035,6 +1115,7 @@ fn to_ui_settings_with_app(app: Option<&AppHandle>, settings: VoiceInputSettings
             nyvox_core::post_processing::PunctuationWidth::Off => "off",
             nyvox_core::post_processing::PunctuationWidth::FullWidth => "full-width",
         },
+        share_active_window_title: settings.share_active_window_title,
         path_preference: path_preference_label(&settings),
         custom_endpoint: settings.custom_endpoint,
         fallback_model: settings.fallback_model.clone(),
@@ -1571,6 +1652,17 @@ fn save_auto_spacing(app: AppHandle, enabled: bool) -> Result<UiSettings, String
     Ok(to_ui_settings_with_app(Some(&app), settings))
 }
 
+/// Persist the opt-in active-window-title sharing setting. When off, window
+/// titles are never sent to the provider (local diagnostics may still show them).
+#[tauri::command]
+fn save_share_active_window_title(app: AppHandle, enabled: bool) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.share_active_window_title = enabled;
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings_with_app(Some(&app), settings))
+}
+
 #[tauri::command]
 fn save_punctuation_width(app: AppHandle, value: String) -> Result<UiSettings, String> {
     let parsed = match value.as_str() {
@@ -1762,6 +1854,7 @@ async fn resolve_recognition_connection(app: AppHandle) -> ConnectionTestResult 
             language_preference: settings_for_probe.language,
             model: None,
             prompt: prompt_option(&settings_for_probe),
+            context_title_prompt: None,
             partial_transcripts: true,
         };
         OpenAiCompatibleEngine::new(config).map(|engine| engine.resolve_capabilities(&options))
@@ -1854,6 +1947,7 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
             language_preference: settings_for_probe.language,
             model: None,
             prompt: None,
+            context_title_prompt: None,
             partial_transcripts: true,
         };
         let realtime_model = config.realtime_model(&recognition_options)?;
@@ -1979,6 +2073,7 @@ fn open_warm_realtime_session(
         language_preference: settings.language,
         model: None,
         prompt: None,
+        context_title_prompt: None,
         partial_transcripts: true,
     };
     let realtime_model = config.realtime_model(&recognition_options).ok()?;
@@ -2617,6 +2712,7 @@ pub fn run() {
             save_output_script,
             save_auto_spacing,
             save_punctuation_width,
+            save_share_active_window_title,
             save_recognition_prompt,
             set_developer_mode,
             save_api_key,
@@ -2744,6 +2840,42 @@ mod tests {
     fn idle_hides_now_and_unknown_keeps() {
         assert!(matches!(hud_visibility("idle"), HudVisibility::HideNow));
         assert!(matches!(hud_visibility("whatever"), HudVisibility::Keep));
+    }
+
+    #[test]
+    fn korean_native_locale_resolves() {
+        assert_eq!(resolve_native_locale("ko"), "ko");
+        assert_eq!(resolve_native_locale("ko-KR"), "ko");
+        assert_eq!(resolve_native_locale("KO_kr"), "ko");
+        // Other locales still resolve to their own branches / English fallback.
+        assert_eq!(resolve_native_locale("ja-JP"), "ja");
+        assert_eq!(resolve_native_locale("zh-HK"), "zh-TW");
+        assert_eq!(resolve_native_locale("fr"), "en");
+    }
+
+    #[test]
+    fn korean_tray_labels_are_localized_with_english_fallback() {
+        let ko = tray_labels("ko");
+        assert_eq!(ko.quit, "Nyvox 종료");
+        assert_eq!(ko.open_settings, "설정 열기");
+        // An unknown locale falls back to the English labels.
+        let en = tray_labels("en");
+        assert_eq!(tray_labels("xx").quit, en.quit);
+        assert_eq!(tray_labels("xx").open_settings, en.open_settings);
+    }
+
+    #[test]
+    fn save_locale_validation_accepts_korean_rejects_unknown() {
+        // Mirrors the validity predicate used by `save_locale`: the sentinel or
+        // a supported tag is accepted; OS variants (resolved elsewhere) and
+        // corrupt values are rejected.
+        let accepts =
+            |loc: &str| loc == "system" || nyvox_core::settings::SUPPORTED_LOCALES.contains(&loc);
+        assert!(accepts("ko"));
+        assert!(accepts("system"));
+        assert!(accepts("zh-TW"));
+        assert!(!accepts("ko-KR"));
+        assert!(!accepts("xx"));
     }
 
     #[test]
@@ -2959,6 +3091,7 @@ mod tests {
             message: Some("session-rerecognizing".to_owned()),
             endpoint_host: Some("api.openai.com".to_owned()),
             dropped_audio_level_events: 3,
+            active_context: None,
         }
     }
 

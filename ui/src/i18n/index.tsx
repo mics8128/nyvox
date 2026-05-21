@@ -3,24 +3,29 @@ import { en, type Catalog, type MessageKey } from "./en";
 import { zhTW } from "./zh-TW";
 import { zhCN } from "./zh-CN";
 import { ja } from "./ja";
+import { ko } from "./ko";
 import { es } from "./es";
 
-export const LOCALES = ["en", "zh-TW", "zh-CN", "ja", "es"] as const;
+// CJK-first ordering: Nyvox leads with Chinese/Japanese/Korean, with English as
+// the fallback/source-of-truth catalog. Selection-display order follows this list.
+export const LOCALES = ["zh-TW", "en", "zh-CN", "ja", "ko", "es"] as const;
 export type Locale = (typeof LOCALES)[number];
 
 export const LOCALE_NAMES: Record<Locale, string> = {
-  en: "English",
   "zh-TW": "繁體中文",
+  en: "English",
   "zh-CN": "简体中文",
   ja: "日本語",
+  ko: "한국어",
   es: "Español",
 };
 
 const CATALOGS: Record<Locale, Catalog> = {
-  en,
   "zh-TW": zhTW,
+  en,
   "zh-CN": zhCN,
   ja,
+  ko,
   es,
 };
 
@@ -48,6 +53,7 @@ export function resolveLocale(stored: string): Locale {
       : "zh-CN";
   }
   if (lower.startsWith("ja")) return "ja";
+  if (lower.startsWith("ko")) return "ko";
   if (lower.startsWith("es")) return "es";
   return "en";
 }

@@ -10,7 +10,7 @@ The product goal is deliberately narrow: capture enough foreground context for d
 
 - Snapshot the active application/window once at recording start.
 - Capture only L1/L2 metadata: app name, bundle id or executable identity, pid, window title, focused element role/subrole when available, status, and fallback reason.
-- Build a neutral context prompt from the title only when active-title sharing is enabled: `Current title: <title>`.
+- Build a neutral context prompt from the foreground app name + window title when active-title sharing is enabled: a lead line followed by `App: <app>` / `Title: <title>`.
 - Send the title context on batch, SSE, and realtime `server-vad`; omit it on realtime `continuous` / manual-low-delay and explain why in diagnostics.
 - Show developer diagnostics for both the captured context and the exact prompt fragment sent.
 - Degrade without blocking dictation when platform APIs, permissions, or titles are unavailable.
@@ -34,8 +34,8 @@ The product goal is deliberately narrow: capture enough foreground context for d
 3. **Represent context in core DTOs.**  
    Add core-owned structs such as `ActiveApplicationContext`, `FocusedElementContext`, `ContextCaptureStatus`, `PromptContextDelivery`, and omission/status enums. Tauri/UI DTOs should mirror these rather than using ad hoc JSON maps.
 
-4. **Title-only prompt fragment.**  
-   The only provider-bound fragment from this feature is `Current title: <window title>`. App name and focused role remain diagnostics by default. If the title is empty or the target is Nyvox, no context prompt is produced.
+4. **App-and-title prompt fragment.**  
+   The provider-bound fragment states the foreground app name and window title verbatim (lead line + `App: <app>` / `Title: <title>`); the context block leads and the saved recognition prompt follows. Focused role/subrole and pid remain diagnostics-only. The fragment is gated on a non-empty title (App line included only when an app name was captured); if the title is empty or the target is Nyvox, no context prompt is produced. (Updated from the original title-only design — see Open Questions — after live testing showed the app name adds useful, low-cost biasing.)
 
 5. **Path-aware prompt delivery.**  
    Existing prompt assembly should combine the saved recognition prompt and optional title fragment only when the current path supports prompt fields. Batch/SSE use the multipart `prompt` field. Realtime `server-vad` uses transcription `prompt`. Realtime `continuous` and `ManualCommitLowDelay` keep prompt omitted and record `realtime-continuous-does-not-support-prompt`.
@@ -75,5 +75,5 @@ Rollback: disable prompt delivery and keep diagnostics-only context capture, or 
 ## Open Questions
 
 - Should active-title sharing default on after explicit disclosure, or require the user to opt in manually?
-- Should app name ever be sent along with title, or remain diagnostics-only in the first release?
+- ~~Should app name ever be sent along with title, or remain diagnostics-only in the first release?~~ **Resolved: send the app name with the title** (verbatim `App: <app>` line), after live testing — it is cheap, factual context that helps recognition without inferring app category/tone. Focused role/subrole/pid remain diagnostics-only.
 - Is lightweight Windows class/title metadata sufficient for L2, or should full UI Automation be part of this same change?

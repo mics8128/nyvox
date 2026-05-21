@@ -290,6 +290,7 @@ mod tests {
             language_preference: LanguagePreference::MixedTraditionalChineseEnglish,
             model: None,
             prompt: None,
+            context_title_prompt: None,
             partial_transcripts: true,
         }
     }
@@ -332,6 +333,7 @@ mod tests {
                 transcription_model: "mock".to_owned(),
                 realtime_model: "mock-realtime".to_owned(),
                 prompt: None,
+                context_title_prompt: None,
                 partial_transcripts: true,
                 realtime_shape: crate::settings::RealtimeShape::None,
             })

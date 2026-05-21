@@ -138,6 +138,14 @@ export const zhCN: Catalog = {
   "privacy.diagnostics.label": "诊断政策",
   "privacy.diagnostics.hint": "诊断信息不含音频或敏感内容。",
   "privacy.diagnostics.value": "保护隐私",
+  "privacy.titleSharing.title": "活动窗口标题分享",
+  "privacy.titleSharing.label": "将 app 名称与窗口标题作为上下文发送",
+  "privacy.titleSharing.hint":
+    "开启时,当前 app 的名称与窗口标题会以中性上下文(App／Title 两行)发送给识别服务以提升准确度。标题可能含敏感内容(URL、文件名),因此默认关闭。",
+  "privacy.titleSharing.on": "开启",
+  "privacy.titleSharing.off": "关闭",
+  "privacy.titleSharing.stateOn": "窗口标题可能会作为识别上下文发送给服务提供商。",
+  "privacy.titleSharing.stateOff": "窗口标题不会发送给服务提供商;本地开发者诊断仍可能显示。",
 
   "about.section.title": "关于",
   "about.section.desc": "Nyvox 版本与高级选项。",
@@ -175,6 +183,8 @@ export const zhCN: Catalog = {
   "onboarding.disclosure.notSet": "（尚未设置）",
   "onboarding.disclosure.body":
     "Nyvox 会将音频发送至 {host} 进行识别。API key 安全保存于 {store}，音频在识别完成后即丢弃，且诊断信息不会包含任何敏感内容。",
+  "onboarding.disclosure.titleNote":
+    "默认不会发送窗口标题。你之后可在“隐私”设置中开启,将标题作为识别上下文发送。",
   "onboarding.disclosure.consent": "我同意将语音发送至上述服务器进行识别。",
   "onboarding.recognition.title": "语音识别设置",
   "onboarding.permissions.title": "授权必要权限",

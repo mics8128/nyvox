@@ -146,6 +146,16 @@ export const en = {
   "privacy.diagnostics.label": "Diagnostics policy",
   "privacy.diagnostics.hint": "Diagnostics contain no audio or sensitive content.",
   "privacy.diagnostics.value": "privacy-preserving",
+  "privacy.titleSharing.title": "Active window title sharing",
+  "privacy.titleSharing.label": "Send app & window title as context",
+  "privacy.titleSharing.hint":
+    "When on, the active app's name and window title are sent to the recognition provider as neutral context (App / Title lines) to improve accuracy. Titles can contain sensitive text (URLs, file names), so this is off by default.",
+  "privacy.titleSharing.on": "On",
+  "privacy.titleSharing.off": "Off",
+  "privacy.titleSharing.stateOn":
+    "Window titles may be sent to the provider as recognition context.",
+  "privacy.titleSharing.stateOff":
+    "Window titles are not sent to the provider. Local developer diagnostics may still show them.",
 
   // About section.
   "about.section.title": "About",
@@ -186,6 +196,8 @@ export const en = {
   "onboarding.disclosure.notSet": "(not set yet)",
   "onboarding.disclosure.body":
     "Nyvox sends audio to {host} for recognition. The API key is stored securely in {store}, audio is discarded once recognition completes, and diagnostics never contain any sensitive content.",
+  "onboarding.disclosure.titleNote":
+    "Active window titles are not sent by default. You can enable sending the title as recognition context later in Privacy settings.",
   "onboarding.disclosure.consent": "I agree to send my voice to the server above for recognition.",
   "onboarding.recognition.title": "Speech recognition setup",
   "onboarding.permissions.title": "Grant required permissions",

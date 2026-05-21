@@ -414,6 +414,36 @@ mod tests {
     }
 
     #[test]
+    fn korean_text_passes_through_unchanged_by_default() {
+        // Korean-locale defaults are pass-through: no Chinese script conversion,
+        // auto-spacing, or punctuation-width changes.
+        let profile = TextProfile {
+            output_script: OutputScript::Off,
+            auto_spacing: false,
+            punctuation_width: PunctuationWidth::Off,
+            ..TextProfile::default()
+        };
+        let result = processor().process_final("안녕하세요 테스트입니다", profile);
+
+        assert_eq!(result.text, "안녕하세요 테스트입니다");
+    }
+
+    #[test]
+    fn korean_hangul_is_not_chinese_script_converted_or_spaced() {
+        // Even with Chinese formatting fully ON, Hangul is not Han: it is never
+        // script-converted, Hanja-converted, or subjected to CJK↔Latin spacing.
+        let profile = TextProfile {
+            output_script: OutputScript::Traditional,
+            auto_spacing: true,
+            punctuation_width: PunctuationWidth::FullWidth,
+            ..TextProfile::default()
+        };
+        let result = processor().process_final("한국어test123", profile);
+
+        assert_eq!(result.text, "한국어test123");
+    }
+
+    #[test]
     fn simplified_direction_no_vocabulary_substitution() {
         let profile = TextProfile {
             output_script: OutputScript::Simplified,

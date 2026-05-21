@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { testRealtimeStreaming } from "../../lib/api";
-import type { Loadable, UiDiagnostics } from "../../lib/types";
+import type { Loadable, UiActiveContextDiagnostics, UiDiagnostics } from "../../lib/types";
 import { Card, Field, Section, boolBadge } from "../components";
 import { useT } from "../../i18n";
 import { errorMessageFrom, resultMessage } from "../../lib/errors";
@@ -28,6 +28,44 @@ export function DiagnosticsSection(props: {
         <DiagnosticsBody value={diagnostics.value} />
       )}
     </Section>
+  );
+}
+
+// Bounded active-context + title-prompt delivery for a session (developer-mode
+// only). Shows what foreground context was captured and exactly how the title
+// context prompt was delivered (sent text or omission reason).
+function ActiveContextView(props: { ctx: UiActiveContextDiagnostics }) {
+  const c = props.ctx;
+  const app = c.app_name || c.app_identity || "—";
+  const role = [c.focused_role, c.focused_subrole].filter(Boolean).join(" / ");
+  const shape = c.realtime_shape ? `/${c.realtime_shape}` : "";
+  return (
+    <div className="diagnostics-event-text">
+      <div className="muted">
+        ctx app {app}
+        {c.pid != null ? ` · pid ${c.pid}` : ""}
+        {` · capture ${c.capture_status}`}
+        {c.fallback_reason ? ` · fallback ${c.fallback_reason}` : ""}
+        {c.target_is_nyvox ? " · target nyvox" : ""}
+        {role ? ` · role ${role}` : ""}
+      </div>
+      {c.window_title ? (
+        <div>
+          title <code>{c.window_title}</code>
+        </div>
+      ) : null}
+      <div className="muted">
+        prompt {c.recognition_path}
+        {shape} · {c.model} · supported {c.context_prompt_supported ? "yes" : "no"} · sent{" "}
+        {c.context_prompt_sent ? "yes" : "no"}
+        {c.context_omission_reason ? ` · omitted ${c.context_omission_reason}` : ""}
+      </div>
+      {c.context_prompt_text ? (
+        <div>
+          sent <code>{c.context_prompt_text}</code>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -158,6 +196,9 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
                   <div className="diagnostics-event-text">
                     <code>{event.text}</code>
                   </div>
+                ) : null}
+                {event.active_context ? (
+                  <ActiveContextView ctx={event.active_context} />
                 ) : null}
               </div>
             ))}

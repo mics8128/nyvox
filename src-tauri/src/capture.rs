@@ -28,7 +28,7 @@ use nyvox_core::post_processing::{BasicTextPostProcessor, TextPostProcessor, Tex
 use nyvox_core::session::{
     CaptureLimits, CoreVoiceCaptureSession, VoiceCaptureSession, DEFAULT_FINAL_CAPTURE_TAIL,
 };
-use nyvox_core::settings::{ActivationMode, CaptureLimitSettings, EndpointProfile};
+use nyvox_core::settings::{ActivationMode, CaptureLimitSettings, EndpointProfile, RealtimeShape};
 use nyvox_core::types::{
     AudioSegment, RecognitionOptions, SegmentId, SessionId, StableErrorCode, TranscriptResult,
 };
@@ -38,7 +38,8 @@ use tauri::{AppHandle, Manager};
 
 use crate::{
     build_engine_config, connection_message, current_credential, dispatch_session_event,
-    load_settings, platform, take_warmed_realtime_session, SessionEventPayload,
+    load_settings, platform, take_warmed_realtime_session, ActiveContextDiagnostics,
+    SessionEventPayload,
 };
 
 /// HUD audio-level emit cadence (throttle).
@@ -333,6 +334,49 @@ fn to_capture_limits(s: &CaptureLimitSettings) -> CaptureLimits {
 /// Transcribe a completed capture off the worker thread. `display_gen` decides
 /// whether this recognition still owns HUD/live-preview updates; `cancel_gen`
 /// decides whether the recognition is still allowed to deliver final text.
+/// Decide how the title context prompt is delivered for a session, given the
+/// snapshot, the sharing setting, and the resolved path/shape. Batch and SSE
+/// always carry prompts; realtime carries one only on the `server-vad` shape.
+fn compute_context_delivery(
+    context: &nyvox_core::context::ActiveApplicationContext,
+    sharing_enabled: bool,
+    title_prompt: Option<&str>,
+    use_realtime: bool,
+    realtime_shape: RealtimeShape,
+) -> nyvox_core::context::PromptContextDelivery {
+    use nyvox_core::context::{PromptContextDelivery, PromptOmissionReason};
+
+    let path_supports_prompt = if use_realtime {
+        matches!(realtime_shape, RealtimeShape::ServerVad | RealtimeShape::None)
+    } else {
+        true
+    };
+
+    if !sharing_enabled {
+        return PromptContextDelivery::omitted(
+            path_supports_prompt,
+            PromptOmissionReason::SharingDisabled,
+        );
+    }
+    if context.target_is_nyvox {
+        return PromptContextDelivery::omitted(
+            path_supports_prompt,
+            PromptOmissionReason::TargetIsNyvox,
+        );
+    }
+    let Some(title) = title_prompt else {
+        return PromptContextDelivery::omitted(path_supports_prompt, PromptOmissionReason::NoTitle);
+    };
+    if !path_supports_prompt {
+        return PromptContextDelivery::omitted(
+            false,
+            PromptOmissionReason::RealtimeContinuousUnsupported,
+        );
+    }
+    PromptContextDelivery::sent(title)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_recognition(
     app: AppHandle,
     segment: AudioSegment,
@@ -341,6 +385,7 @@ fn spawn_recognition(
     cancel_generation: u64,
     cancel_gen: Arc<AtomicU64>,
     preserved_text: String,
+    context_title_prompt: Option<String>,
 ) {
     std::thread::spawn(move || {
         run_recognition(
@@ -351,10 +396,12 @@ fn spawn_recognition(
             cancel_generation,
             cancel_gen,
             preserved_text,
+            context_title_prompt,
         )
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_recognition(
     app: AppHandle,
     segment: AudioSegment,
@@ -363,6 +410,9 @@ fn run_recognition(
     cancel_generation: u64,
     cancel_gen: Arc<AtomicU64>,
     preserved_text: String,
+    // Title-only context fragment snapshotted at recording start (already gated by
+    // the active-title sharing setting). Batch/SSE always carry prompts.
+    context_title_prompt: Option<String>,
 ) {
     let owns_hud = |rg: &Arc<AtomicU64>| rg.load(Ordering::SeqCst) == display_gen;
     let not_cancelled = |cg: &Arc<AtomicU64>| cg.load(Ordering::SeqCst) == cancel_generation;
@@ -412,6 +462,7 @@ fn run_recognition(
         language_preference: settings.language,
         model: batch_model,
         prompt: prompt_option(&settings),
+        context_title_prompt,
         partial_transcripts: settings.partial_transcripts,
     };
 
@@ -473,6 +524,7 @@ fn run_recognition(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_realtime_recognition(
     app: AppHandle,
     control_tx: Sender<CaptureCommand>,
@@ -481,6 +533,7 @@ fn spawn_realtime_recognition(
     cancel_generation: u64,
     cancel_gen: Arc<AtomicU64>,
     warm_session: Option<Box<dyn RealtimeTranscriptionSession + Send>>,
+    context_title_prompt: Option<String>,
 ) -> SyncSender<RealtimeCaptureCommand> {
     let (tx, rx) = std::sync::mpsc::sync_channel(REALTIME_QUEUE_CAPACITY);
     std::thread::spawn(move || {
@@ -493,11 +546,13 @@ fn spawn_realtime_recognition(
             cancel_generation,
             cancel_gen,
             warm_session,
+            context_title_prompt,
         )
     });
     tx
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_realtime_recognition(
     app: AppHandle,
     control_tx: Sender<CaptureCommand>,
@@ -507,6 +562,9 @@ fn run_realtime_recognition(
     cancel_generation: u64,
     cancel_gen: Arc<AtomicU64>,
     warm_session: Option<Box<dyn RealtimeTranscriptionSession + Send>>,
+    // Title-only context fragment (already gated by the sharing setting). The
+    // engine sends it only on the server-vad shape; continuous/manual omit it.
+    context_title_prompt: Option<String>,
 ) {
     let not_cancelled = |cg: &Arc<AtomicU64>| cg.load(Ordering::SeqCst) == cancel_generation;
     let settings = load_settings(&app);
@@ -537,6 +595,7 @@ fn run_realtime_recognition(
         language_preference: settings.language,
         model: None,
         prompt: prompt_option(&settings),
+        context_title_prompt,
         partial_transcripts: settings.partial_transcripts,
     };
     let realtime_model = match config.realtime_model(&recognition_options) {
@@ -1194,6 +1253,7 @@ pub(crate) fn emit(
             message,
             endpoint_host: None,
             dropped_audio_level_events: 0,
+            active_context: None,
         },
     );
 }
@@ -1311,6 +1371,15 @@ struct Worker {
     callback_enqueue_samples: VecDeque<Duration>,
     callback_enqueue_p95: Option<Duration>,
     dropped_capture_frames: u64,
+    /// Foreground app/window snapshot taken at recording start (before the HUD
+    /// becomes the apparent target). Bounded L1/L2 metadata; used for diagnostics.
+    active_context: nyvox_core::context::ActiveApplicationContext,
+    /// Title-only context fragment derived from `active_context` and gated by the
+    /// active-title sharing setting at snapshot time. `None` when not sent.
+    context_title_prompt: Option<String>,
+    /// Dev-only bundle (snapshot + delivery decision) attached to recorded session
+    /// events for diagnostics. Recomputed each session in `begin_recording`.
+    context_diagnostics: Option<ActiveContextDiagnostics>,
 }
 
 impl Worker {
@@ -1348,6 +1417,9 @@ impl Worker {
             callback_enqueue_samples: VecDeque::with_capacity(128),
             callback_enqueue_p95: None,
             dropped_capture_frames: 0,
+            active_context: nyvox_core::context::ActiveApplicationContext::unsupported(),
+            context_title_prompt: None,
+            context_diagnostics: None,
         }
     }
 
@@ -1553,6 +1625,13 @@ impl Worker {
         };
 
         let settings = load_settings(&self.app);
+        // Snapshot the foreground app/window once, before the HUD becomes the
+        // apparent target. Best-effort: never blocks or fails the session. The
+        // title fragment is gated here by the active-title sharing setting.
+        let active_context = crate::platform::active_application_context();
+        self.context_title_prompt =
+            active_context.context_prompt_if_shared(settings.share_active_window_title);
+        self.active_context = active_context;
         self.mode = settings.activation_mode;
         self.endpoint_host = sanitize_endpoint_host(&settings.endpoint_base_url);
         self.session = CoreVoiceCaptureSession::new(SessionId(self.next_session_id));
@@ -1583,6 +1662,22 @@ impl Worker {
         // default robust batch+SSE path skips the realtime worker entirely.
         let profile = settings.fresh_profile();
         let use_realtime = profile.is_known() && profile.prefers_realtime(settings.path_preference);
+        // Record how the title context prompt will be delivered for this session
+        // (path/shape-aware) so developer diagnostics can show sent vs omitted.
+        let delivery = compute_context_delivery(
+            &self.active_context,
+            settings.share_active_window_title,
+            self.context_title_prompt.as_deref(),
+            use_realtime,
+            profile.realtime_shape,
+        );
+        self.context_diagnostics = Some(ActiveContextDiagnostics::from_capture(
+            &self.active_context,
+            &delivery,
+            if use_realtime { "realtime" } else { "robust" },
+            use_realtime.then(|| profile.realtime_shape.as_str()),
+            &settings.model,
+        ));
         self.realtime_tx = if use_realtime {
             let warm_session = current_credential(&self.app).and_then(|credential| {
                 take_warmed_realtime_session(&self.app, &settings, &credential)
@@ -1595,6 +1690,7 @@ impl Worker {
                 cancel_generation,
                 Arc::clone(&self.cancel_gen),
                 warm_session,
+                self.context_title_prompt.clone(),
             ))
         } else {
             None
@@ -1699,6 +1795,7 @@ impl Worker {
             cancel_generation,
             Arc::clone(&self.cancel_gen),
             self.realtime_preserved_text.clone(),
+            self.context_title_prompt.clone(),
         );
     }
 
@@ -1748,12 +1845,21 @@ impl Worker {
             message: None,
             endpoint_host: None,
             dropped_audio_level_events: self.session.dropped_audio_level_events(),
+            active_context: None,
         }
     }
 
     fn dispatch(&mut self, mut payload: SessionEventPayload) {
         self.seq += 1;
         payload.sequence = self.seq;
+        // Attach the session's bounded active-context bundle to recorded
+        // (non-audio-level) events so developer diagnostics can show what was
+        // captured and how the title context prompt was delivered. Audio-level
+        // events are high-frequency and filtered out of diagnostics, so they
+        // never carry the bundle.
+        if payload.kind != "audio-level" && payload.active_context.is_none() {
+            payload.active_context = self.context_diagnostics.clone();
+        }
         dispatch_session_event(&self.app, payload);
     }
 }
@@ -1889,6 +1995,86 @@ mod tests {
     fn terminal_state_maps_capture_vs_silence() {
         assert_eq!(terminal_hud_state(true), "success");
         assert_eq!(terminal_hud_state(false), "empty");
+    }
+
+    mod context_delivery {
+        use super::*;
+        use nyvox_core::context::{
+            ActiveApplicationContext, ContextCaptureStatus, FocusedElementContext,
+            PromptOmissionReason,
+        };
+
+        fn ctx_with_title(title: &str) -> ActiveApplicationContext {
+            ActiveApplicationContext {
+                platform: "macos".to_owned(),
+                app_name: Some("Safari".to_owned()),
+                app_identity: Some("com.apple.Safari".to_owned()),
+                pid: Some(321),
+                current_title: Some(title.to_owned()),
+                focused: FocusedElementContext::default(),
+                status: ContextCaptureStatus::Captured,
+                fallback_reason: None,
+                target_is_nyvox: false,
+            }
+        }
+
+        #[test]
+        fn batch_with_sharing_sends_title() {
+            let ctx = ctx_with_title("Docs");
+            let title = ctx.context_prompt_if_shared(true);
+            let d = compute_context_delivery(&ctx, true, title.as_deref(), false, RealtimeShape::None);
+            assert!(d.sent && d.supported);
+            assert_eq!(
+                d.sent_fragment.as_deref(),
+                Some("User is currently using voice input in:\nApp: Safari\nTitle: Docs")
+            );
+        }
+
+        #[test]
+        fn sharing_disabled_omits_with_reason() {
+            let ctx = ctx_with_title("Docs");
+            // Sharing off → the context fragment is None and delivery is omitted.
+            let title = ctx.context_prompt_if_shared(false);
+            let d = compute_context_delivery(&ctx, false, title.as_deref(), false, RealtimeShape::None);
+            assert!(!d.sent);
+            assert_eq!(d.omission_reason, Some(PromptOmissionReason::SharingDisabled));
+        }
+
+        #[test]
+        fn realtime_server_vad_sends_but_continuous_omits() {
+            let ctx = ctx_with_title("Secret");
+            let title = ctx.context_prompt_if_shared(true);
+            let vad =
+                compute_context_delivery(&ctx, true, title.as_deref(), true, RealtimeShape::ServerVad);
+            assert!(vad.sent && vad.supported);
+
+            let cont = compute_context_delivery(
+                &ctx,
+                true,
+                title.as_deref(),
+                true,
+                RealtimeShape::Continuous,
+            );
+            assert!(!cont.sent && !cont.supported);
+            assert_eq!(
+                cont.omission_reason,
+                Some(PromptOmissionReason::RealtimeContinuousUnsupported)
+            );
+        }
+
+        #[test]
+        fn nyvox_target_and_missing_title_omit() {
+            let nyvox = ActiveApplicationContext::nyvox_target("macos");
+            let d = compute_context_delivery(&nyvox, true, None, false, RealtimeShape::None);
+            assert_eq!(d.omission_reason, Some(PromptOmissionReason::TargetIsNyvox));
+
+            let empty = ActiveApplicationContext::unavailable(
+                "macos",
+                nyvox_core::context::ContextFallbackReason::NoForegroundTarget,
+            );
+            let d2 = compute_context_delivery(&empty, true, None, false, RealtimeShape::None);
+            assert_eq!(d2.omission_reason, Some(PromptOmissionReason::NoTitle));
+        }
     }
 
     #[test]

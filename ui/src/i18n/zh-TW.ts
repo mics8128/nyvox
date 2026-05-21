@@ -138,6 +138,14 @@ export const zhTW: Catalog = {
   "privacy.diagnostics.label": "診斷政策",
   "privacy.diagnostics.hint": "診斷資訊不含音訊或敏感內容。",
   "privacy.diagnostics.value": "保護隱私",
+  "privacy.titleSharing.title": "視窗標題分享",
+  "privacy.titleSharing.label": "將 app 名稱與視窗標題作為情境傳送",
+  "privacy.titleSharing.hint":
+    "開啟時,目前 app 的名稱與視窗標題會以中性情境(App／Title 兩行)傳給辨識服務以提升準確度。標題可能含敏感內容(URL、檔名),因此預設關閉。",
+  "privacy.titleSharing.on": "開啟",
+  "privacy.titleSharing.off": "關閉",
+  "privacy.titleSharing.stateOn": "視窗標題可能會作為辨識情境傳送給服務供應商。",
+  "privacy.titleSharing.stateOff": "視窗標題不會傳送給服務供應商;本機開發者診斷仍可能顯示。",
 
   "about.section.title": "關於",
   "about.section.desc": "Nyvox 版本與進階選項。",
@@ -175,6 +183,8 @@ export const zhTW: Catalog = {
   "onboarding.disclosure.notSet": "（尚未設定）",
   "onboarding.disclosure.body":
     "Nyvox 會將音訊傳送至 {host} 進行辨識。API key 安全儲存於 {store}，音訊在辨識完成後即丟棄，且診斷資訊不會包含任何敏感內容。",
+  "onboarding.disclosure.titleNote":
+    "預設不會傳送視窗標題。你之後可在「隱私」設定中開啟,將標題作為辨識情境傳送。",
   "onboarding.disclosure.consent": "我同意將語音傳送至上述伺服器進行辨識。",
   "onboarding.recognition.title": "語音辨識設定",
   "onboarding.permissions.title": "授權必要權限",

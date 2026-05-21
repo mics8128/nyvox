@@ -64,6 +64,9 @@ pub struct RealtimeRecognitionOptions {
     /// Primary realtime model used to open the streaming session.
     pub realtime_model: String,
     pub prompt: Option<String>,
+    /// Optional active-title context fragment, sent only on the `server-vad`
+    /// realtime shape (continuous / manual-low-delay cannot carry a prompt).
+    pub context_title_prompt: Option<String>,
     pub partial_transcripts: bool,
     /// The session shape recorded in the profile that actually streams deltas.
     /// `None` means the caller did not pin a shape (the engine may try-all).
@@ -81,6 +84,7 @@ impl RealtimeRecognitionOptions {
             transcription_model: transcription_model.into(),
             realtime_model: realtime_model.into(),
             prompt: options.prompt.clone(),
+            context_title_prompt: options.context_title_prompt.clone(),
             partial_transcripts: options.partial_transcripts,
             realtime_shape: RealtimeShape::None,
         }
