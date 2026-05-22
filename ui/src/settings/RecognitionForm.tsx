@@ -34,6 +34,19 @@ function FormRow(props: { label: string; htmlFor?: string; children: ReactNode }
 }
 
 const DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1";
+// Frontend safety net: even though each backend step is bounded, never let the
+// UI sit on "Connecting…" forever if the single call doesn't settle.
+const CONNECT_TIMEOUT_MS = 20_000;
+const CONNECT_TIMEOUT_CODE = "connection-timeout";
+
+function withTimeout<T>(promise: Promise<T>): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) =>
+      window.setTimeout(() => reject(new Error(CONNECT_TIMEOUT_CODE)), CONNECT_TIMEOUT_MS),
+    ),
+  ]);
+}
 
 type Pill = { kind: "idle" | "checking" | "ok" | "warn" | "error"; text: string };
 
@@ -84,12 +97,14 @@ export function RecognitionForm(props: {
       setWarnings([]);
       try {
         const key = apiKey.trim();
-        const res = await connectRecognition({
-          endpointBaseUrl: ep,
-          model: md,
-          customEndpoint: nextCustom,
-          apiKey: key === "" ? undefined : key,
-        });
+        const res = await withTimeout(
+          connectRecognition({
+            endpointBaseUrl: ep,
+            model: md,
+            customEndpoint: nextCustom,
+            apiKey: key === "" ? undefined : key,
+          }),
+        );
         if (!current()) return;
         if (key !== "") setApiKey("");
         onSaved(res.settings);
@@ -104,7 +119,13 @@ export function RecognitionForm(props: {
         });
       } catch (e) {
         if (!current()) return;
-        setPill({ kind: "error", text: errorMessageFrom(e, t) });
+        setPill({
+          kind: "error",
+          text:
+            e instanceof Error && e.message === CONNECT_TIMEOUT_CODE
+              ? t("recform.connection.timeout")
+              : errorMessageFrom(e, t),
+        });
       }
     },
     [apiKey, onSaved, t],
