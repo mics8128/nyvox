@@ -9,7 +9,8 @@
     "build": "pnpm --dir ui build",
     "package:windows": "tauri build --bundles nsis",
     "package:mac": "tauri build --bundles dmg --target aarch64-apple-darwin",
-    "install:mac": "scripts/install-mac-local.sh"
+    "install:mac": "scripts/install-mac-local.sh",
+    "install:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-win-local.ps1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"
