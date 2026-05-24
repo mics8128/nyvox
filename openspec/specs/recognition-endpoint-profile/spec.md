@@ -2,7 +2,6 @@
 
 ## Purpose
 Defines recognition model catalog and endpoint profile behavior used to select batch, SSE, and realtime recognition paths.
-
 ## Requirements
 ### Requirement: Built-in recognition model catalog
 The system SHALL ship a built-in catalog of known OpenAI transcription models, where each entry records its supported recognition paths (batch, SSE, realtime), the realtime session shape that actually streams (`continuous` or `server-vad`), whether a batch fallback path exists, and curated speed/quality hints. The catalog SHALL be the authoritative model capability source for known ids on the default OpenAI endpoint; custom OpenAI-compatible endpoints may require endpoint-specific transport verification before a path is advertised.
@@ -62,19 +61,19 @@ The system SHALL resolve an endpoint/model's capability by identity first and be
 - **THEN** the system runs the behavioral probe and persists the resulting profile
 
 ### Requirement: Persisted endpoint profile
-The system SHALL persist an endpoint profile recording the supported paths (batch, SSE, realtime), the working realtime session shape, whether a batch fallback path is available, and the endpoint/model it was measured against; and SHALL treat the profile as stale when that endpoint or model changes.
+The system SHALL persist endpoint profile data only from explicit runtime-path tests or actual runtime observations, and SHALL NOT infer untested paths from field edits or model discovery alone.
 
-#### Scenario: Profile persisted with shape and fallback flag
-- **WHEN** capability resolution completes for an endpoint/model
-- **THEN** the system persists supported paths, the realtime session shape, batch-fallback availability, and the endpoint and model the profile was measured against
+#### Scenario: Explicit test persists proven path
+- **WHEN** an explicit runtime-path test succeeds
+- **THEN** the system persists the path capability proven by that request for the current endpoint/model
 
-#### Scenario: Profile invalidated on configuration change
-- **WHEN** the endpoint base URL or model changes from what the profile was measured against
-- **THEN** the persisted profile is treated as stale and is re-resolved before it is used to drive a session
+#### Scenario: Untested paths are not inferred
+- **WHEN** an explicit runtime-path test proves only batch, SSE, or realtime
+- **THEN** the system does not mark other paths as supported unless they were already freshly proven for the same endpoint/model
 
-#### Scenario: Fresh profile reused without re-resolving
-- **WHEN** a session starts and a fresh profile exists for the current endpoint and model
-- **THEN** the system uses the profile to pick the path and realtime session shape without re-resolving
+#### Scenario: Discovery does not mark capability
+- **WHEN** model discovery succeeds
+- **THEN** the system may update the model dropdown but does not persist endpoint profile capability from discovery alone
 
 ### Requirement: Recognition path selection contract
 The system SHALL choose a session's recognition path from the persisted profile and a persisted user path preference. The preference SHALL be offered only when the profile proves more than one path streams well, SHALL list only proven paths, and SHALL default to the robust batch+SSE path; the realtime option SHALL be applied with the profile's recorded session shape.
@@ -101,3 +100,4 @@ When the selected model has no batch path, the system SHALL require a separate b
 #### Scenario: Fallback model used on realtime failure
 - **WHEN** a realtime session using a realtime-only model fails recoverably mid-session
 - **THEN** the system recognizes the buffered audio over the batch path using the configured fallback model rather than failing silently
+
