@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  connectRecognition,
+  discoverModels,
+  getSettings,
   saveApiKey,
   saveFallbackModel,
   savePathPreference,
@@ -36,26 +37,16 @@ function FormRow(props: { label: string; htmlFor?: string; children: ReactNode }
 const DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1";
 // Frontend safety net: even though each backend step is bounded, never let the
 // UI sit on "Connecting…" forever if the single call doesn't settle.
-const CONNECT_TIMEOUT_MS = 20_000;
-const CONNECT_TIMEOUT_CODE = "connection-timeout";
-
-function withTimeout<T>(promise: Promise<T>): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) =>
-      window.setTimeout(() => reject(new Error(CONNECT_TIMEOUT_CODE)), CONNECT_TIMEOUT_MS),
-    ),
-  ]);
-}
+const CONNECT_TIMEOUT_MS = 15_000;
+const CONNECT_FLOW_MARKER = "provider-sequence-v1";
 
 type Pill = { kind: "idle" | "checking" | "ok" | "warn" | "error"; text: string };
 
-// Catalog-backed, reactive OpenAI-compatible recognition setup. Used in both the
-// onboarding wizard and the Recognition settings section. Entering the API key
-// reactively validates it and discovers models via GET /v1/models; the model is
-// chosen from a dropdown; the connection result is shown in plain language. The
-// API key is written to the credential store by the backend and never prefilled
-// or read back into JS.
+// OpenAI-compatible recognition setup. Used in both the onboarding wizard and
+// the Recognition settings section. Field edits save settings only; the Test
+// button explicitly verifies that the frontend-to-Tauri command path returns.
+// The API key is written to the credential store by the backend and never
+// prefilled or read back into JS.
 export function RecognitionForm(props: {
   settings: UiSettings;
   credentialPresent: boolean;
@@ -74,14 +65,20 @@ export function RecognitionForm(props: {
   const [pill, setPill] = useState<Pill>({ kind: "idle", text: t("recform.connection.notConnected") });
   const [result, setResult] = useState<ConnectionTestResult | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [connectElapsed, setConnectElapsed] = useState(0);
 
   const latestRun = useRef(0);
+  const latestSave = useRef(0);
   const mounted = useRef(true);
+  const pillKind = useRef<Pill["kind"]>(pill.kind);
+  const skipNextBlurSave = useRef(false);
 
-  // Single-flight connect: ONE awaited backend call (`connect_recognition`)
-  // persists the key + endpoint/model, discovers models, and resolves capability.
-  // A run only no-ops when a newer run supersedes it — and that newer run sets
-  // the terminal pill — so the pill can never get stuck on "Connecting…".
+  useEffect(() => {
+    pillKind.current = pill.kind;
+  }, [pill.kind]);
+
+  // Explicit connection test sequence: save settings, optionally save key, read
+  // settings back, then run model discovery for the OpenAI provider path.
   const connect = useCallback(
     async (nextEndpoint: string, nextModel: string, nextCustom: boolean) => {
       const ep = nextEndpoint.trim();
@@ -91,45 +88,91 @@ export function RecognitionForm(props: {
         return;
       }
       const runId = ++latestRun.current;
-      const current = () => mounted.current && runId === latestRun.current;
-      setPill({ kind: "checking", text: t("recform.connection.connecting") });
+      void runId;
+      setConnectElapsed(0);
+      setPill({ kind: "idle", text: `${t("recform.connection.connecting")} · ${CONNECT_FLOW_MARKER}` });
       setResult(null);
       setWarnings([]);
       try {
-        const key = apiKey.trim();
-        const res = await withTimeout(
-          connectRecognition({
-            endpointBaseUrl: ep,
-            model: md,
-            customEndpoint: nextCustom,
-            apiKey: key === "" ? undefined : key,
-          }),
-        );
-        if (!current()) return;
-        if (key !== "") setApiKey("");
-        onSaved(res.settings);
-        setModel(res.settings.model);
-        setModels(res.models);
-        setDiscoveryUnavailable(res.discovery_unavailable);
-        setResult(res.connection);
-        setWarnings(res.connection.warnings);
+        setPill({ kind: "idle", text: `保存設定… · ${CONNECT_FLOW_MARKER}` });
+        await saveRecognitionSettings(ep, md, nextCustom);
+        if (apiKey.trim() !== "") {
+          setPill({ kind: "idle", text: `保存金鑰… · ${CONNECT_FLOW_MARKER}` });
+          await saveApiKey(apiKey.trim());
+          setApiKey("");
+        }
+        setPill({ kind: "idle", text: `讀回設定… · ${CONNECT_FLOW_MARKER}` });
+        const updated = await getSettings();
+        let discoveryNote = "discovery-skipped-custom";
+        if (!nextCustom) {
+          setPill({ kind: "idle", text: `讀取模型… · ${CONNECT_FLOW_MARKER}` });
+          const discovery = await discoverModels();
+          discoveryNote = discovery.ok
+            ? `discovery-ok:${discovery.models.length}`
+            : `discovery-failed:${discovery.error_code ?? "unknown"}`;
+          setModels(discovery.models);
+          setDiscoveryUnavailable(discovery.discovery_unavailable);
+          if (!discovery.ok && !discovery.discovery_unavailable) {
+            const res: ConnectionTestResult = {
+              ok: false,
+              classification: null,
+              error_code: discovery.error_code,
+              message: discovery.message,
+              warnings: [discoveryNote],
+              from_catalog: false,
+            };
+            setResult(res);
+            setWarnings(res.warnings);
+            setPill({ kind: "error", text: resultMessage(res.message, t) });
+            return;
+          }
+        }
+        onSaved(updated);
+        setModel(updated.model);
+        const res: ConnectionTestResult = {
+          ok: true,
+          classification: "provider-sequence",
+          error_code: null,
+          message: "connection-success",
+          warnings: [
+            "save-settings-ok",
+            apiKey.trim() !== "" ? "save-key-ok" : "save-key-skipped",
+            "get-settings-ok",
+            discoveryNote,
+          ],
+          from_catalog: false,
+        };
+        setResult(res);
+        setWarnings(res.warnings);
         setPill({
-          kind: res.connection.ok ? "ok" : "error",
-          text: resultMessage(res.connection.message, t),
+          kind: res.ok ? "ok" : "error",
+          text: resultMessage(res.message, t),
         });
       } catch (e) {
-        if (!current()) return;
-        setPill({
-          kind: "error",
-          text:
-            e instanceof Error && e.message === CONNECT_TIMEOUT_CODE
-              ? t("recform.connection.timeout")
-              : errorMessageFrom(e, t),
-        });
+        setPill({ kind: "error", text: errorMessageFrom(e, t) });
       }
     },
     [apiKey, onSaved, t],
   );
+
+  useEffect(() => {
+    if (pill.kind !== "checking") return;
+    const runAtArm = latestRun.current;
+    setConnectElapsed(0);
+    const intervalId = window.setInterval(() => {
+      if (!mounted.current || latestRun.current !== runAtArm) return;
+      setConnectElapsed((elapsed) => elapsed + 1);
+    }, 1_000);
+    const timeoutId = window.setTimeout(() => {
+      if (!mounted.current || latestRun.current !== runAtArm) return;
+      latestRun.current += 1;
+      setPill({ kind: "error", text: t("recform.connection.timeout") });
+    }, CONNECT_TIMEOUT_MS);
+    return () => {
+      window.clearInterval(intervalId);
+      window.clearTimeout(timeoutId);
+    };
+  }, [pill.kind, t]);
 
   // Custom endpoints use manual model entry, so a field blur just persists the
   // draft (key + endpoint/model) without probing; the user runs Test explicitly.
@@ -141,8 +184,8 @@ export function RecognitionForm(props: {
         setPill({ kind: "idle", text: t("recform.connection.fillEndpointModel") });
         return;
       }
-      const runId = ++latestRun.current;
-      const current = () => mounted.current && runId === latestRun.current;
+      const runId = ++latestSave.current;
+      const current = () => mounted.current && runId === latestSave.current;
       try {
         const key = apiKey.trim();
         if (key !== "") {
@@ -173,18 +216,15 @@ export function RecognitionForm(props: {
     [],
   );
 
-  // Defer so a click that moved focus (e.g. the Test button) wins first; skip
-  // when the window itself lost focus. Custom = save-only; OpenAI = connect.
+  // Disabled while isolating the stuck connection button: even a save-only blur
+  // can invoke Tauri before the Test click completes and freeze the JS timer.
   function onFieldBlur() {
-    window.setTimeout(() => {
-      if (!document.hasFocus()) return;
-      if (custom) void saveOnly(endpoint, model, custom);
-      else void connect(endpoint, model, custom);
-    }, 0);
+    skipNextBlurSave.current = false;
   }
 
   function onKeyBlur() {
-    if (apiKey.trim() === "" && !credentialPresent) return;
+    void apiKey;
+    void credentialPresent;
     onFieldBlur();
   }
 
@@ -192,13 +232,12 @@ export function RecognitionForm(props: {
     setCustom(next);
     const nextEndpoint = next ? endpoint : DEFAULT_OPENAI_ENDPOINT;
     if (!next) setEndpoint(DEFAULT_OPENAI_ENDPOINT);
-    if (next) void saveOnly(nextEndpoint, model, next);
-    else void connect(nextEndpoint, model, next);
+    void saveOnly(nextEndpoint, model, next);
   }
 
   function onSelectModel(id: string) {
     setModel(id);
-    void connect(endpoint, id, custom);
+    void saveOnly(endpoint, id, custom);
   }
 
   async function onPathPreference(preference: "robust" | "realtime") {
@@ -278,11 +317,19 @@ export function RecognitionForm(props: {
           >
             {pill.kind === "checking" ? "● " : ""}
             {pill.text}
+            {pill.kind === "checking" ? ` ${connectElapsed}s · ${CONNECT_FLOW_MARKER}` : ""}
+            {pill.kind === "ok" ? ` · ${CONNECT_FLOW_MARKER}` : ""}
           </span>
           <Button
             type="button"
             disabled={pill.kind === "checking"}
-            onClick={() => void connect(endpoint, model, custom)}
+            onPointerDownCapture={() => {
+              skipNextBlurSave.current = true;
+            }}
+            onMouseDown={() => {
+              skipNextBlurSave.current = true;
+            }}
+            onClick={() => connect(endpoint, model, custom)}
           >
             {t("recform.connection.test")}
           </Button>

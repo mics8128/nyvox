@@ -23,9 +23,9 @@ use nyvox_core::settings::{
     PersistentSettingsStore, VoiceInputSettings, DEFAULT_FALLBACK_MODEL,
 };
 use nyvox_core::types::{RecognitionOptions, StableErrorCode, UploadEncoderKind};
-use nyvox_engine_openai::{
-    catalog_lookup, EndpointCapabilityReport, OpenAiCompatibleConfig, OpenAiCompatibleEngine,
-};
+#[cfg(test)]
+use nyvox_engine_openai::EndpointCapabilityReport;
+use nyvox_engine_openai::{catalog_lookup, OpenAiCompatibleConfig, OpenAiCompatibleEngine};
 use serde::Serialize;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
@@ -291,6 +291,7 @@ struct DiscoverModelsResult {
     default_model: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize)]
 struct ConnectionTestResult {
     ok: bool,
@@ -302,18 +303,6 @@ struct ConnectionTestResult {
     warnings: Vec<String>,
     /// True when the result was resolved from the catalog with zero probe.
     from_catalog: bool,
-}
-
-/// One-shot result for the consolidated `connect_recognition` flow: the updated
-/// settings, the discovered model list (empty for custom endpoints / unavailable
-/// discovery), and the capability resolution. The frontend awaits this single
-/// call instead of orchestrating save → discover → resolve itself.
-#[derive(Clone, Debug, Serialize)]
-struct ConnectRecognitionResult {
-    settings: UiSettings,
-    models: Vec<ModelChoice>,
-    discovery_unavailable: bool,
-    connection: ConnectionTestResult,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -559,7 +548,9 @@ impl DesktopIntegrationState {
     }
 }
 
+#[cfg(test)]
 impl ConnectionTestResult {
+    #[cfg(test)]
     fn failure(code: StableErrorCode) -> Self {
         Self {
             ok: false,
@@ -571,6 +562,7 @@ impl ConnectionTestResult {
         }
     }
 
+    #[cfg(test)]
     fn from_report(report: EndpointCapabilityReport) -> Self {
         if !report.resolved {
             let code = report
@@ -595,6 +587,7 @@ impl ConnectionTestResult {
 
 /// Stable result code for a successful connection, framed as an experience (D7).
 /// The UI owns the wording: it maps these codes to localized catalog text.
+#[cfg(test)]
 fn connection_success_message(report: &EndpointCapabilityReport) -> &'static str {
     if report.realtime_supported && !report.batch_supported {
         "connection-success-realtime-only"
@@ -1781,9 +1774,8 @@ fn set_developer_mode(app: AppHandle, enabled: bool) -> Result<UiSettings, Strin
     Ok(to_ui_settings(settings))
 }
 
-/// Assemble the engine config from settings + credential. Shared by the
-/// connection test and the recognition runtime so both use identical request
-/// assembly (endpoint derivation, auth, language).
+/// Assemble the engine config from settings + credential for the recognition
+/// runtime (endpoint derivation, auth, language).
 pub(crate) fn build_engine_config(
     settings: &VoiceInputSettings,
     credential: &ApiKeyCredential,
@@ -1864,7 +1856,9 @@ async fn discover_models(app: AppHandle) -> DiscoverModelsResult {
         Err(mpsc::RecvTimeoutError::Timeout) => {
             return discover_failure(StableErrorCode::RecognitionTimeout)
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => return discover_failure(StableErrorCode::Internal),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return discover_failure(StableErrorCode::Internal)
+        }
     };
 
     let models = build_model_choices(&ids);
@@ -1919,166 +1913,6 @@ fn discover_failure(code: StableErrorCode) -> DiscoverModelsResult {
         models: Vec::new(),
         default_model: None,
     }
-}
-
-/// Resolve the configured endpoint/model's capability and persist the profile.
-/// Two-layer resolution: a catalog model id resolves from the catalog with zero
-/// probe; an unknown id is resolved by a behavioral probe. Returns a
-/// plain-language result. Runs on a blocking task so the UI stays responsive.
-#[tauri::command]
-async fn resolve_recognition_connection(app: AppHandle) -> ConnectionTestResult {
-    let settings = load_settings(&app);
-    if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
-        return ConnectionTestResult::failure(StableErrorCode::ConfigurationMissing);
-    }
-    // Catalog models resolve with zero probe and need no credential to classify;
-    // only the behavioral probe requires a key. Still require a credential so the
-    // result reflects a usable, authenticated setup.
-    let Some(credential) = current_credential(&app) else {
-        return ConnectionTestResult::failure(StableErrorCode::CredentialMissing);
-    };
-
-    let measured_endpoint = settings.endpoint_base_url.clone();
-    let measured_model = settings.model.clone();
-    let settings_for_probe = settings.clone();
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let config = build_connection_probe_config(&settings_for_probe, &credential);
-        let options = RecognitionOptions {
-            language_preference: settings_for_probe.language,
-            model: None,
-            prompt: prompt_option(&settings_for_probe),
-            context_title_prompt: None,
-            partial_transcripts: true,
-        };
-        let _ = tx.send(OpenAiCompatibleEngine::new(config).map(|engine| engine.resolve_capabilities(&options)));
-    });
-    let probe = rx.recv_timeout(CONNECTION_COMMAND_TIMEOUT);
-
-    let report = match probe {
-        Ok(Ok(report)) => report,
-        Ok(Err(code)) => return ConnectionTestResult::failure(code),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            return ConnectionTestResult::failure(StableErrorCode::RecognitionTimeout)
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            return ConnectionTestResult::failure(StableErrorCode::Internal)
-        }
-    };
-
-    // The resolution is authoritative: persist the profile against the
-    // endpoint/model it was measured against so the runtime reuses it.
-    if report.resolved {
-        persist_profile(&app, &report, measured_endpoint, measured_model);
-    }
-    ConnectionTestResult::from_report(report)
-}
-
-/// Consolidated connect flow: persist the API key (when provided) and the
-/// endpoint/model, discover models (OpenAI path), then resolve capability and
-/// persist the profile — all in one awaited call. The UI no longer orchestrates
-/// save → discover → resolve itself, so it cannot get stuck mid-cascade; each
-/// network step is bounded by the existing backend timeouts.
-#[tauri::command]
-async fn connect_recognition(
-    app: AppHandle,
-    endpoint_base_url: String,
-    model: String,
-    custom_endpoint: Option<bool>,
-    api_key: Option<String>,
-) -> Result<ConnectRecognitionResult, String> {
-    // 1. Persist the key first when the user typed one (cleared from JS after).
-    if let Some(key) = api_key {
-        if !key.trim().is_empty() {
-            save_api_key(app.clone(), key)?;
-        }
-    }
-    // 2. Persist endpoint/model (validates non-empty; clears a stale profile).
-    let custom = custom_endpoint.unwrap_or(false);
-    save_recognition_settings(app.clone(), endpoint_base_url.clone(), model, custom_endpoint)?;
-
-    // 3. Discover models on the OpenAI path; custom endpoints use manual entry.
-    let mut models = Vec::new();
-    let mut discovery_unavailable = false;
-    if !custom {
-        let discovery = discover_models(app.clone()).await;
-        discovery_unavailable = discovery.discovery_unavailable;
-        if discovery.ok {
-            models = discovery.models;
-            // Don't resolve a profile for a model the account can't use: if the
-            // saved model isn't offered, switch to the recommended one first.
-            if let Some(default_model) = discovery.default_model {
-                let saved = load_settings(&app).model;
-                if !models.iter().any(|m| m.id == saved) {
-                    save_recognition_settings(
-                        app.clone(),
-                        endpoint_base_url.clone(),
-                        default_model,
-                        custom_endpoint,
-                    )?;
-                }
-            }
-        } else if !discovery.discovery_unavailable {
-            // A hard discovery failure (auth / quota) is the connection result.
-            return Ok(ConnectRecognitionResult {
-                settings: to_ui_settings_with_app(Some(&app), load_settings(&app)),
-                models,
-                discovery_unavailable,
-                connection: ConnectionTestResult {
-                    ok: false,
-                    classification: None,
-                    error_code: discovery.error_code,
-                    message: discovery.message,
-                    warnings: Vec::new(),
-                    from_catalog: false,
-                },
-            });
-        }
-    }
-
-    // 4. Resolve capability + persist the profile, then return the fresh state.
-    let connection = resolve_recognition_connection(app.clone()).await;
-    Ok(ConnectRecognitionResult {
-        settings: to_ui_settings_with_app(Some(&app), load_settings(&app)),
-        models,
-        discovery_unavailable,
-        connection,
-    })
-}
-
-/// Non-empty trimmed prompt, or None so the provider receives no prompt.
-fn prompt_option(settings: &VoiceInputSettings) -> Option<String> {
-    let trimmed = settings.prompt.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-/// Persist the resolved profile together with the endpoint/model it was measured
-/// against.
-fn persist_profile(
-    app: &AppHandle,
-    report: &EndpointCapabilityReport,
-    endpoint: String,
-    model: String,
-) {
-    let store = settings_store(app);
-    let Ok(mut settings) = store.load().map(|r| r.settings) else {
-        return;
-    };
-    settings.profile = EndpointProfile {
-        resolved: report.resolved,
-        batch_supported: report.batch_supported,
-        sse_supported: report.sse_supported,
-        realtime_supported: report.realtime_supported,
-        realtime_shape: report.realtime_shape,
-        has_batch_fallback: report.has_batch_fallback,
-        opus_upload_supported: report.opus_upload_supported,
-        measured_endpoint: endpoint,
-        measured_model: model,
-    };
-    let _ = store.save(&settings);
-    // A freshly-measured profile may make realtime the active path; (re)evaluate
-    // warming so the next utterance can be warm.
-    ensure_realtime_warm(app);
 }
 
 /// Invalidate the persisted profile (e.g. on credential change) so the next
@@ -2890,8 +2724,6 @@ pub fn run() {
             save_api_key,
             delete_api_key,
             discover_models,
-            resolve_recognition_connection,
-            connect_recognition,
             test_realtime_streaming,
             // HUD window
             show_hud,
