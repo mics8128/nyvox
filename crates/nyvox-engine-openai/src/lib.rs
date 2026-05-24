@@ -763,9 +763,9 @@ impl OpenAiCompatibleEngine {
                         Err(error) => {
                             report.realtime_supported = false;
                             report.realtime_shape = RealtimeShape::None;
-                            report.warnings.push(format!(
-                                "realtime endpoint probe failed: {error:?}"
-                            ));
+                            report
+                                .warnings
+                                .push(format!("realtime endpoint probe failed: {error:?}"));
                         }
                     }
                 }
@@ -2996,8 +2996,7 @@ mod tests {
             ..OpenAiCompatibleConfig::default()
         };
         let mut with_title = options();
-        with_title.context_title_prompt =
-            Some("App: GitHub\nTitle: PR #42".to_owned());
+        with_title.context_title_prompt = Some("App: GitHub\nTitle: PR #42".to_owned());
         assert_eq!(
             config.prompt(&with_title).as_deref(),
             // Context block leads, blank line, then the saved prompt.

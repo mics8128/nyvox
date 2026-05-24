@@ -331,7 +331,9 @@ mod tests {
     fn context_prompt_fragment_trims_and_omits_empty() {
         assert_eq!(ctx_with_title("   ").context_prompt_fragment(), None);
         assert_eq!(
-            ctx_with_title("  Notes  ").context_prompt_fragment().as_deref(),
+            ctx_with_title("  Notes  ")
+                .context_prompt_fragment()
+                .as_deref(),
             Some("User is currently using voice input in:\nApp: Safari\nTitle: Notes")
         );
     }
@@ -349,7 +351,10 @@ mod tests {
             Some("User is currently using voice input in:\nApp: Safari\nTitle: 育昌 劉")
         );
         // A title that is only invisible characters yields no fragment.
-        assert_eq!(ctx_with_title("\u{200E}\u{2069}").context_prompt_fragment(), None);
+        assert_eq!(
+            ctx_with_title("\u{200E}\u{2069}").context_prompt_fragment(),
+            None
+        );
     }
 
     #[test]
@@ -357,7 +362,10 @@ mod tests {
         let ctx = ActiveApplicationContext::nyvox_target("macos");
         assert_eq!(ctx.context_prompt_fragment(), None);
         assert!(ctx.target_is_nyvox);
-        assert_eq!(ctx.fallback_reason, Some(ContextFallbackReason::TargetIsNyvox));
+        assert_eq!(
+            ctx.fallback_reason,
+            Some(ContextFallbackReason::TargetIsNyvox)
+        );
     }
 
     #[test]

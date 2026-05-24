@@ -243,8 +243,12 @@ fn fix_s2t_overconversions(text: &str) -> String {
 static S2T: OnceLock<Option<OpenCC>> = OnceLock::new();
 static T2S: OnceLock<Option<OpenCC>> = OnceLock::new();
 
-fn opencc(config: BuiltinConfig, cell: &'static OnceLock<Option<OpenCC>>) -> Option<&'static OpenCC> {
-    cell.get_or_init(|| OpenCC::from_config(config).ok()).as_ref()
+fn opencc(
+    config: BuiltinConfig,
+    cell: &'static OnceLock<Option<OpenCC>>,
+) -> Option<&'static OpenCC> {
+    cell.get_or_init(|| OpenCC::from_config(config).ok())
+        .as_ref()
 }
 
 /// CJK↔half-width spacing. Spacing rules ported from AutoCorrect (MIT,
@@ -293,10 +297,10 @@ fn to_fullwidth_in_cjk_context(text: &str) -> String {
     while index < count {
         let character = chars[index];
         if let Some(full) = fullwidth_of(character) {
-            let left_cjk = nearest_non_space(&chars[..index].iter().rev().copied().collect::<Vec<_>>())
-                .is_some_and(is_cjk);
-            let right_cjk =
-                nearest_non_space(&chars[index + 1..]).is_some_and(is_cjk);
+            let left_cjk =
+                nearest_non_space(&chars[..index].iter().rev().copied().collect::<Vec<_>>())
+                    .is_some_and(is_cjk);
+            let right_cjk = nearest_non_space(&chars[index + 1..]).is_some_and(is_cjk);
             if left_cjk || right_cjk {
                 if left_cjk {
                     while out.ends_with(' ') {
@@ -512,8 +516,7 @@ mod tests {
             output_script: OutputScript::Off,
             ..TextProfile::default()
         };
-        let result =
-            processor().process_final("你好逗號世界句號換行可以嗎問號", profile);
+        let result = processor().process_final("你好逗號世界句號換行可以嗎問號", profile);
 
         assert_eq!(result.text, "你好，世界。\n可以嗎？");
     }
@@ -533,7 +536,9 @@ mod tests {
             "你好，世界。"
         );
         assert_eq!(
-            processor().process_final("版本 3.14 與 Backbone.js", profile).text,
+            processor()
+                .process_final("版本 3.14 與 Backbone.js", profile)
+                .text,
             "版本 3.14 與 Backbone.js"
         );
     }
@@ -546,7 +551,10 @@ mod tests {
             spoken_punctuation: false,
             ..TextProfile::default()
         };
-        assert_eq!(processor().process_final("你好,世界", profile).text, "你好,世界");
+        assert_eq!(
+            processor().process_final("你好,世界", profile).text,
+            "你好,世界"
+        );
     }
 
     #[test]
@@ -570,8 +578,14 @@ mod tests {
             output_script: OutputScript::Off,
             ..TextProfile::default()
         };
-        assert_eq!(processor().process_final("C++中文", profile).text, "C++ 中文");
-        assert_eq!(processor().process_final("300+中文", profile).text, "300+ 中文");
+        assert_eq!(
+            processor().process_final("C++中文", profile).text,
+            "C++ 中文"
+        );
+        assert_eq!(
+            processor().process_final("300+中文", profile).text,
+            "300+ 中文"
+        );
     }
 
     #[test]
@@ -580,7 +594,10 @@ mod tests {
             output_script: OutputScript::Off,
             ..TextProfile::default()
         };
-        assert_eq!(processor().process_final("你好(世界)", profile).text, "你好 (世界)");
+        assert_eq!(
+            processor().process_final("你好(世界)", profile).text,
+            "你好 (世界)"
+        );
     }
 
     #[test]
@@ -613,6 +630,9 @@ mod tests {
             auto_spacing: false,
             ..TextProfile::default()
         };
-        assert_eq!(processor().process_final("広島と東京", profile).text, "広島と東京");
+        assert_eq!(
+            processor().process_final("広島と東京", profile).text,
+            "広島と東京"
+        );
     }
 }

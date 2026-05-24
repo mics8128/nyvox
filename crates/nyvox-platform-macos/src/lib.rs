@@ -6,9 +6,9 @@
 #[cfg(target_os = "macos")]
 use std::time::Instant;
 
+use nyvox_core::context::ActiveApplicationContext;
 #[cfg(target_os = "macos")]
 use nyvox_core::insertion::InsertionStatus;
-use nyvox_core::context::ActiveApplicationContext;
 use nyvox_core::insertion::{InsertionRequest, InsertionResult, TextInsertionAdapter};
 use nyvox_core::session::{ReadinessReport, SessionReadinessProbe};
 use nyvox_core::types::StableErrorCode;
@@ -116,7 +116,8 @@ mod platform {
 
     use cpal::traits::{DeviceTrait, HostTrait};
     use nyvox_core::context::{
-        ActiveApplicationContext, ContextCaptureStatus, ContextFallbackReason, FocusedElementContext,
+        ActiveApplicationContext, ContextCaptureStatus, ContextFallbackReason,
+        FocusedElementContext,
     };
     use nyvox_core::session::ReadinessReport;
     use nyvox_core::types::StableErrorCode;
@@ -386,8 +387,7 @@ mod platform {
     /// Calls into CoreFoundation; the returned pointer must be released.
     unsafe fn make_cfstring(s: &str) -> Option<*const c_void> {
         let c = CString::new(s).ok()?;
-        let cf =
-            CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
+        let cf = CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
         (!cf.is_null()).then_some(cf)
     }
 
@@ -403,7 +403,12 @@ mod platform {
         // UTF-8 needs up to 4 bytes per UTF-16 unit; +1 for the NUL terminator.
         let capacity = (len as usize).saturating_mul(4).saturating_add(1);
         let mut buf = vec![0 as c_char; capacity];
-        let ok = CFStringGetCString(cf, buf.as_mut_ptr(), capacity as isize, K_CF_STRING_ENCODING_UTF8);
+        let ok = CFStringGetCString(
+            cf,
+            buf.as_mut_ptr(),
+            capacity as isize,
+            K_CF_STRING_ENCODING_UTF8,
+        );
         if !ok {
             return None;
         }
@@ -415,8 +420,7 @@ mod platform {
     fn exe_path_for_pid(pid: i32) -> Option<String> {
         const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
         let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
-        let n =
-            unsafe { proc_pidpath(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };
+        let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };
         if n <= 0 {
             return None;
         }
@@ -437,7 +441,10 @@ mod platform {
                 }
             }
         }
-        path.rsplit('/').next().filter(|s| !s.is_empty()).map(str::to_owned)
+        path.rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     }
 
     fn check_input_device() -> Result<(), StableErrorCode> {

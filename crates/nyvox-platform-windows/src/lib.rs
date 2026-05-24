@@ -138,7 +138,8 @@ mod platform {
     use std::thread;
 
     use nyvox_core::context::{
-        ActiveApplicationContext, ContextCaptureStatus, ContextFallbackReason, FocusedElementContext,
+        ActiveApplicationContext, ContextCaptureStatus, ContextFallbackReason,
+        FocusedElementContext,
     };
     use nyvox_core::session::ReadinessReport;
     use nyvox_core::types::StableErrorCode;

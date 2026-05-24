@@ -452,10 +452,10 @@ mod imp {
 
 #[allow(unused_imports)]
 pub use imp::{
-    accessibility_needs_relaunch, active_application_context, check_readiness, clipboard_diagnostics,
-    credential_source_label,
-    credential_store_label, desktop_integration_available, diagnostics_labels,
-    display_hotkey_label, enter_background_presence, enter_foreground_presence, hotkey_label_style,
+    accessibility_needs_relaunch, active_application_context, check_readiness,
+    clipboard_diagnostics, credential_source_label, credential_store_label,
+    desktop_integration_available, diagnostics_labels, display_hotkey_label,
+    enter_background_presence, enter_foreground_presence, hotkey_label_style,
     insertion_path_diagnostics_available, last_insertion_error_code, last_insertion_path,
     last_insertion_status, launch_at_login_enabled, native_insertion_diagnostics_available,
     platform_label, play_feedback, privacy_pane_url, request_permission, retry_insertion,
