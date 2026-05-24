@@ -1,6 +1,8 @@
 use std::time::Duration;
 
+use crate::settings::VadBackend;
 use crate::types::AudioSegment;
+use webrtc_vad::{SampleRate, Vad, VadMode};
 
 pub trait VoiceActivityDetector {
     fn detect(&mut self, audio: &AudioSegment) -> VoiceActivity;
@@ -141,6 +143,114 @@ impl VoicedDurationGate {
     /// True once enough voiced audio has been seen to count as real speech.
     pub fn is_speech(&self) -> bool {
         self.voiced_duration() >= self.config.min_speech_duration
+    }
+}
+
+pub enum SpeechActivityGate {
+    Energy(VoicedDurationGate),
+    WebRtc(WebRtcVoicedDurationGate),
+}
+
+impl SpeechActivityGate {
+    pub fn new(sample_rate_hz: u32, backend: VadBackend) -> Self {
+        match backend {
+            VadBackend::Energy => Self::Energy(VoicedDurationGate::new(sample_rate_hz)),
+            VadBackend::WebRtcRelaxed | VadBackend::WebRtcNormal | VadBackend::WebRtcAggressive => {
+                Self::WebRtc(WebRtcVoicedDurationGate::new(sample_rate_hz, backend))
+            }
+        }
+    }
+
+    pub fn push_frame(&mut self, samples: &[i16]) {
+        match self {
+            Self::Energy(gate) => gate.push_frame(samples),
+            Self::WebRtc(gate) => gate.push_frame(samples),
+        }
+    }
+
+    pub fn is_speech(&self) -> bool {
+        match self {
+            Self::Energy(gate) => gate.is_speech(),
+            Self::WebRtc(gate) => gate.is_speech(),
+        }
+    }
+
+    pub fn backend(&self) -> VadBackend {
+        match self {
+            Self::Energy(_) => VadBackend::Energy,
+            Self::WebRtc(gate) => gate.backend(),
+        }
+    }
+}
+
+pub struct WebRtcVoicedDurationGate {
+    backend: VadBackend,
+    vad: Vad,
+    sample_rate_hz: u32,
+    carry: Vec<i16>,
+    voiced_frames: u64,
+    min_speech_duration: Duration,
+    frame_samples: usize,
+}
+
+impl WebRtcVoicedDurationGate {
+    pub fn new(sample_rate_hz: u32, backend: VadBackend) -> Self {
+        let sample_rate_hz = match sample_rate_hz {
+            8_000 | 16_000 | 32_000 | 48_000 => sample_rate_hz,
+            _ => 16_000,
+        };
+        let mode = match backend {
+            VadBackend::WebRtcRelaxed => VadMode::Quality,
+            VadBackend::WebRtcNormal => VadMode::LowBitrate,
+            VadBackend::WebRtcAggressive => VadMode::Aggressive,
+            VadBackend::Energy => VadMode::Quality,
+        };
+        let rate = match sample_rate_hz {
+            8_000 => SampleRate::Rate8kHz,
+            16_000 => SampleRate::Rate16kHz,
+            32_000 => SampleRate::Rate32kHz,
+            48_000 => SampleRate::Rate48kHz,
+            _ => SampleRate::Rate16kHz,
+        };
+        Self {
+            backend,
+            vad: Vad::new_with_rate_and_mode(rate, mode),
+            sample_rate_hz,
+            carry: Vec::with_capacity(VAD_WINDOW_SAMPLES * 2),
+            voiced_frames: 0,
+            min_speech_duration: EnergyVadConfig::default().min_speech_duration,
+            frame_samples: ((sample_rate_hz as f64) * 0.03).round() as usize,
+        }
+    }
+
+    pub fn backend(&self) -> VadBackend {
+        self.backend
+    }
+
+    pub fn push_frame(&mut self, samples: &[i16]) {
+        if samples.is_empty() {
+            return;
+        }
+        self.carry.extend_from_slice(samples);
+        let mut consumed = 0;
+        while consumed + self.frame_samples <= self.carry.len() {
+            let frame = &self.carry[consumed..consumed + self.frame_samples];
+            if self.vad.is_voice_segment(frame).unwrap_or(false) {
+                self.voiced_frames += 1;
+            }
+            consumed += self.frame_samples;
+        }
+        self.carry.drain(0..consumed);
+    }
+
+    pub fn voiced_duration(&self) -> Duration {
+        Duration::from_secs_f64(
+            (self.voiced_frames * self.frame_samples as u64) as f64 / self.sample_rate_hz as f64,
+        )
+    }
+
+    pub fn is_speech(&self) -> bool {
+        self.voiced_duration() >= self.min_speech_duration
     }
 }
 
@@ -290,6 +400,24 @@ mod tests {
         gate.push_frame(&vec![5_000; 4_800]);
         assert!(gate.is_speech());
         gate.reset();
+        assert!(!gate.is_speech());
+        assert_eq!(gate.voiced_duration(), Duration::ZERO);
+    }
+
+    #[test]
+    fn speech_gate_uses_selected_backend() {
+        let energy = SpeechActivityGate::new(16_000, VadBackend::Energy);
+        let webrtc = SpeechActivityGate::new(16_000, VadBackend::WebRtcNormal);
+
+        assert_eq!(energy.backend(), VadBackend::Energy);
+        assert_eq!(webrtc.backend(), VadBackend::WebRtcNormal);
+    }
+
+    #[test]
+    fn webrtc_gate_rejects_silence() {
+        let mut gate = WebRtcVoicedDurationGate::new(16_000, VadBackend::WebRtcNormal);
+        gate.push_frame(&vec![0; 16_000]);
+
         assert!(!gate.is_speech());
         assert_eq!(gate.voiced_duration(), Duration::ZERO);
     }

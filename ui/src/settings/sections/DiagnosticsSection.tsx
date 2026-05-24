@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { testRealtimeStreaming } from "../../lib/api";
 import type { Loadable, UiActiveContextDiagnostics, UiDiagnostics } from "../../lib/types";
 import { Button, Card, Field, Section, boolBadge } from "../components";
@@ -73,6 +73,20 @@ function ActiveContextView(props: { ctx: UiActiveContextDiagnostics }) {
   );
 }
 
+function valueOrDash(value: string | null | undefined): string {
+  return value && value.length > 0 ? value : "—";
+}
+
+function StatusLine(props: { label: string; value: ReactNode; hint?: string }) {
+  return (
+    <div className="diagnostics-status-line">
+      <span className="text-xs text-text-faint">{props.label}</span>
+      <span className="diagnostics-status-value">{props.value}</span>
+      {props.hint ? <span className="text-xs text-text-faint">{props.hint}</span> : null}
+    </div>
+  );
+}
+
 function DiagnosticsBody(props: { value: UiDiagnostics }) {
   const d = props.value;
   const t = useT();
@@ -111,19 +125,37 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
 
   return (
     <>
-      <Card title="Permissions">
-        <Field label="Microphone">{boolBadge(d.microphone_ready)}</Field>
-        <Field label={d.accessibility_label}>{boolBadge(d.accessibility_ready)}</Field>
-        <Field label={d.input_monitoring_label}>{boolBadge(d.input_monitoring_ready)}</Field>
+      <Card title="Status overview">
+        <div className="diagnostics-status-grid">
+          <StatusLine label="Microphone" value={boolBadge(d.microphone_ready)} />
+          <StatusLine label={d.accessibility_label} value={boolBadge(d.accessibility_ready)} />
+          <StatusLine label={d.input_monitoring_label} value={boolBadge(d.input_monitoring_ready)} />
+          <StatusLine label="Credential" value={boolBadge(d.credential_present)} hint={d.credential_source} />
+          <StatusLine label="Hotkey" value={boolBadge(d.hotkey_registered)} hint={d.hotkey_backend} />
+          <StatusLine label="Privacy-safe" value={boolBadge(d.privacy_safe)} />
+        </div>
+      </Card>
+
+      <Card title="Capture">
+        <Field label="VAD backend">
+          <code>{d.vad_backend}</code>
+        </Field>
+        <Field label="Input device">
+          <code>system default</code>
+        </Field>
+        <Field label="Raw audio retention">
+          <code>off</code>
+        </Field>
+        <Field label="Audio path">
+          <span className="text-sm text-text-muted">
+            cleanup active · batch 16 kHz PCM · realtime 24 kHz PCM
+          </span>
+        </Field>
       </Card>
 
       <Card title="Provider">
         <Field label="Endpoint host">
-          <code>{d.endpoint_host}</code>
-        </Field>
-        <Field label="Credential present">{boolBadge(d.credential_present)}</Field>
-        <Field label="Credential source">
-          <code>{d.credential_source}</code>
+          <code>{valueOrDash(d.endpoint_host)}</code>
         </Field>
         <Field label="Capability" hint={d.profile_stale ? t("diagnostics.capability.staleHint") : undefined}>
           <code>{d.provider_capability}</code>
@@ -138,7 +170,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
           <code>{d.optimized_streaming_status}</code>
         </Field>
         <Field label="Realtime endpoint">
-          <code>{d.realtime_endpoint_host}</code>
+          <code>{valueOrDash(d.realtime_endpoint_host)}</code>
         </Field>
         <Field label="Model">
           <code>{d.model}</code>
@@ -146,7 +178,6 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Upload encoder">
           <code>{d.selected_upload_encoder}</code>
         </Field>
-        <Field label="Privacy-safe">{boolBadge(d.privacy_safe)}</Field>
         <div className="flex flex-wrap gap-2">
           <Button variant="ghost" onClick={runRealtimeSmoke} disabled={smoke.status === "running"}>
             {smoke.status === "running"
@@ -164,7 +195,7 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         )}
       </Card>
 
-      <Card title="Local Session Events">
+      <Card title="Recent sessions">
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="ghost"
@@ -210,6 +241,19 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         )}
       </Card>
 
+      <Card title="Hotkey">
+        <Field label="Configured">
+          <code>{valueOrDash(d.hotkey_configured_binding)}</code>
+        </Field>
+        <Field label="Active binding">
+          <code>{valueOrDash(d.hotkey_binding)}</code>
+        </Field>
+        <Field label="Fallback active">{boolBadge(d.hotkey_fallback_active)}</Field>
+        <Field label="Remediation">
+          <code>{valueOrDash(d.hotkey_remediation)}</code>
+        </Field>
+      </Card>
+
       {d.native_insertion_diagnostics_available && (
         <Card title="Windows AutoInsert">
           <Field label="Available">{boolBadge(d.windows_native_insertion_available)}</Field>
@@ -224,23 +268,6 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
           </Field>
         </Card>
       )}
-
-      <Card title="Hotkey">
-        <Field label="Registered">{boolBadge(d.hotkey_registered)}</Field>
-        <Field label="Backend">
-          <code>{d.hotkey_backend}</code>
-        </Field>
-        <Field label="Configured">
-          <code>{d.hotkey_configured_binding}</code>
-        </Field>
-        <Field label="Binding">
-          <code>{d.hotkey_binding}</code>
-        </Field>
-        <Field label="Fallback active">{boolBadge(d.hotkey_fallback_active)}</Field>
-        <Field label="Remediation">
-          <code>{d.hotkey_remediation}</code>
-        </Field>
-      </Card>
 
       {d.desktop_integration_available && (
         <>

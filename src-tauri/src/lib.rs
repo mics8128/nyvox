@@ -117,6 +117,8 @@ struct UiSettings {
     onboarding_complete: bool,
     remote_disclosure_acknowledged: bool,
     raw_audio_retention: &'static str,
+    /// Capture speech/no-speech backend ("energy" or WebRTC experimental modes).
+    vad_backend: &'static str,
     /// Free-text recognition prompt (language guidance lives here).
     prompt: String,
     /// Reveals advanced diagnostics / implementation-detail UI when true.
@@ -199,6 +201,7 @@ struct UiDiagnostics {
     realtime_endpoint_host: String,
     model: String,
     selected_upload_encoder: &'static str,
+    vad_backend: &'static str,
     privacy_safe: bool,
     platform: &'static str,
     credential_store_label: &'static str,
@@ -1115,6 +1118,7 @@ fn to_ui_settings_with_app(app: Option<&AppHandle>, settings: VoiceInputSettings
         onboarding_complete: settings.onboarding_complete,
         remote_disclosure_acknowledged: settings.remote_disclosure_acknowledged,
         raw_audio_retention: "off",
+        vad_backend: settings.vad_backend.as_str(),
         developer_mode: settings.developer_mode,
         output_script: match settings.output_script {
             nyvox_core::post_processing::OutputScript::Off => "off",
@@ -1285,6 +1289,7 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         .unwrap_or_default(),
         model: settings.model.clone(),
         selected_upload_encoder: selected_upload_encoder_label(&profile),
+        vad_backend: settings.vad_backend.as_str(),
         privacy_safe: snapshot.assert_privacy_safe().is_ok(),
         platform: platform::platform_label(),
         credential_store_label: platform::credential_store_label(),
@@ -1605,6 +1610,16 @@ fn save_activation_mode(app: AppHandle, mode: String) -> Result<UiSettings, Stri
         "push-to-talk" => ActivationMode::PushToTalk,
         _ => return Err("unknown-activation-mode".to_owned()),
     };
+    store.save(&settings).map_err(|e| format!("{e:?}"))?;
+    Ok(to_ui_settings(settings))
+}
+
+/// Persist the experimental capture VAD backend. Applies to newly started sessions.
+#[tauri::command]
+fn save_vad_backend(app: AppHandle, backend: String) -> Result<UiSettings, String> {
+    let store = settings_store(&app);
+    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
+    settings.vad_backend = nyvox_core::settings::VadBackend::from_str_lenient(&backend);
     store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
 }
@@ -1970,7 +1985,10 @@ async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
     if profile.is_known() && !profile.supports_path(settings.path_preference) {
         return connection_test_failure(
             StableErrorCode::ProviderIncompatible,
-            vec![format!("unsupported-channel:{}", settings.path_preference.as_str())],
+            vec![format!(
+                "unsupported-channel:{}",
+                settings.path_preference.as_str()
+            )],
         );
     }
 
@@ -1990,7 +2008,10 @@ async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
         match path {
             PathPreference::Batch => {
                 engine.transcribe_batch(&synthetic_connection_segment(), &options)?;
-                Ok(connection_test_success("batch", vec!["api:batch".to_owned()]))
+                Ok(connection_test_success(
+                    "batch",
+                    vec!["api:batch".to_owned()],
+                ))
             }
             PathPreference::Sse => {
                 let mut saw_partial = false;
@@ -2861,6 +2882,7 @@ pub fn run() {
             save_recognition_settings,
             save_path_preference,
             save_activation_mode,
+            save_vad_backend,
             save_locale,
             save_theme,
             save_output_script,

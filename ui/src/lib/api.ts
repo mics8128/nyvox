@@ -69,6 +69,10 @@ export function saveActivationMode(mode: "push-to-talk" | "toggle"): Promise<UiS
   return invoke<UiSettings>("save_activation_mode", { mode });
 }
 
+export function saveVadBackend(backend: string): Promise<UiSettings> {
+  return invoke<UiSettings>("save_vad_backend", { backend });
+}
+
 // Persist the UI display locale ("system" or a supported tag like "en"/"ja").
 export function saveLocale(locale: string): Promise<UiSettings> {
   return invoke<UiSettings>("save_locale", { locale });

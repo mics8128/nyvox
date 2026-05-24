@@ -21,7 +21,7 @@ export const en = {
   "search.aria": "Search settings",
   "search.noResults": "No matching settings",
 
-  "general.section.title": "General",
+  "general.section.title": "General & System",
   "general.section.desc": "Your dictation status at a glance, plus language and appearance.",
   "general.status.title": "Status",
   "general.display.title": "Display",
@@ -57,18 +57,18 @@ export const en = {
   "badge.unknown": "unknown",
 
   // Settings shell navigation.
-  "nav.general": "General",
-  "nav.recognition": "Provider",
-  "nav.input": "Input",
-  "nav.output": "Output",
-  "nav.privacy": "Privacy",
+  "nav.general": "General & System",
+  "nav.recognition": "Speech Engine",
+  "nav.input": "Shortcuts & Recording",
+  "nav.output": "Text Formatting",
+  "nav.privacy": "Privacy & Security",
   "nav.diagnostics": "Diagnostics",
   "nav.about": "About",
   "nav.aria": "Settings sections",
   "nav.advanced": "Advanced",
 
   // Recognition (Provider) section.
-  "recognition.section.title": "Provider",
+  "recognition.section.title": "Speech Engine",
   "recognition.section.desc": "Configure the speech recognition provider (OpenAI-compatible).",
   "recognition.setup.title": "Setup",
   "recognition.dev.title": "Credential & profile (developer)",
@@ -102,9 +102,9 @@ export const en = {
     "This endpoint does not provide a /v1/models list. Enter the model manually (capability will be detected from behavior).",
   "recform.experience": "Channel",
   "recform.experience.robust": "Stable first",
-  "recform.experience.batch": "Batch",
-  "recform.experience.sse": "SSE",
-  "recform.experience.realtime": "Realtime first",
+  "recform.experience.batch": "Batch (Send when done)",
+  "recform.experience.sse": "Streaming (Show as you speak - Recommended)",
+  "recform.experience.realtime": "Realtime (Ultra-low latency)",
   "recform.fallbackHint":
     "This model is realtime-only (no batch path). If realtime streaming drops, the fallback model re-runs recognition via batch.",
   "recform.prompts": "Prompts",
@@ -117,7 +117,7 @@ export const en = {
   "recform.model.unknownTag": "{model} (unknown)",
 
   // Output section.
-  "output.section.title": "Output",
+  "output.section.title": "Text Formatting",
   "output.section.desc": "Configure how recognized text is output and inserted.",
   "output.format.title": "Chinese text formatting",
   "output.script.label": "Output script",
@@ -155,7 +155,7 @@ export const en = {
   "output.dev.secureField.value": "abort auto-insert when detected, keep the text",
 
   // Privacy section.
-  "privacy.section.title": "Privacy",
+  "privacy.section.title": "Privacy & Security",
   "privacy.section.desc": "Review how voice data and the API key are protected.",
   "privacy.disclosure.title": "Remote recognition disclosure",
   "privacy.acknowledged.label": "Acknowledged",
@@ -245,11 +245,13 @@ export const en = {
     "Place the cursor in any text field, press {hotkey}, and start speaking. The text is inserted automatically once recognition completes.",
 
   // Input section.
-  "input.section.title": "Input",
+  "input.section.title": "Shortcuts & Recording",
   "input.section.desc": "Hotkey and capture settings for starting dictation.",
   "input.hotkey.title": "Hotkey",
   "input.activationMode.label": "Activation mode",
   "input.activationMode.hint": "Hold to talk, or press once to start/stop.",
+  "input.activationMode.ptt": "Hold to Speak (Push-to-Talk)",
+  "input.activationMode.toggle": "Tap to Toggle (Start/Stop)",
   "input.binding.label": "Activation binding",
   "input.binding.hint": "Click the field, then press the hotkey. Esc to cancel.",
   "input.recorder.pressKeys": "Press the hotkey to use…",
@@ -268,17 +270,21 @@ export const en = {
   "input.message.saved": "Saved",
   "input.message.resetDone": "Reset to the default hotkey",
   "input.message.noCapture": "No key was recorded",
-  "input.rules.summary": "Allowed key rules",
+  "input.rules.summary": "Hotkey Guidelines",
   "input.rules.macos.allowed":
-    "Allowed: combinations with Cmd / Ctrl / Option / Shift (e.g. Cmd+Shift+Space), or a single Right Cmd / Right Option / Right Ctrl.",
-  "input.rules.macos.disallowed": "Not allowed: a single key, Shift+letter, CapsLock, Esc.",
+    "Allowed: Modifier combinations (e.g. Cmd+Shift+Space) or a single Right Cmd / Option / Ctrl.",
+  "input.rules.macos.disallowed": "Reserved: Plain characters, CapsLock, Esc, or system shortcuts.",
   "input.rules.windows.allowed":
-    "Allowed: combinations with Ctrl / Alt / Shift, or Right Ctrl / Right Alt, F13–F24, Menu, media keys.",
-  "input.rules.windows.disallowed": "Not allowed: a single key, Shift+letter, Esc, the Win key, Alt+F4 / Tab.",
+    "Allowed: Modifier combinations (e.g. Ctrl+Alt+Space), a single Right Ctrl / Alt, F13–F24, or media keys.",
+  "input.rules.windows.disallowed": "Reserved: Plain characters, Win key, Alt+F4 / Tab, or Esc.",
   "input.capture.title": "Capture",
   "input.capture.maxDuration.label": "Max duration",
   "input.capture.vad.label": "VAD silence",
-  "input.capture.vad.hint": "Silence duration that auto-ends and recognizes.",
+  "input.capture.vad.hint": "Speech/no-speech detector for skipping noise-only captures. WebRTC modes are experimental.",
+  "input.capture.vad.energy": "Energy baseline",
+  "input.capture.vad.webrtcRelaxed": "WebRTC relaxed",
+  "input.capture.vad.webrtcNormal": "WebRTC normal",
+  "input.capture.vad.webrtcAggressive": "WebRTC aggressive",
   "input.capture.mic.label": "Microphone device",
   "input.capture.mic.hint": "Currently uses the system default microphone.",
   "input.capture.mic.value": "system default",
@@ -413,6 +419,12 @@ export const en = {
   "error.reserved-hotkey-alt-f4": "Alt+F4 is the system close-window shortcut and cannot be a hotkey.",
   "error.reserved-hotkey-alt-tab": "Alt+Tab is the system switch-window shortcut and cannot be a hotkey.",
   "error.unrecognized-hotkey": "Unrecognized hotkey configuration.",
+  "onboarding.disclosure.local.title": "Local Processing",
+  "onboarding.disclosure.local.body": "Audio capture, hotkey detection, and API credentials are kept private and handled directly on your machine.",
+  "onboarding.disclosure.cloud.title": "Cloud Transcription",
+  "onboarding.disclosure.cloud.body": "Audio is transcribed remotely by the provider of your choice. Raw audio is immediately discarded after recognition.",
+  "recform.advanced.toggle": "Advanced Settings",
+  "onboarding.step.progress": "Step {current} of {total}",
 } as const;
 
 export type MessageKey = keyof typeof en;

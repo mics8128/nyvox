@@ -4,6 +4,7 @@ import {
   resetHotkeyBinding,
   saveActivationMode,
   saveHotkeyBinding,
+  saveVadBackend,
   startHotkeyCapture,
   validateHotkeyBinding,
 } from "../../lib/api";
@@ -53,6 +54,16 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
     setBusy(true);
     try {
       props.onSettingsChange?.(await saveActivationMode(mode));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeVadBackend(backend: string) {
+    if (backend === settings.vad_backend || busy) return;
+    setBusy(true);
+    try {
+      props.onSettingsChange?.(await saveVadBackend(backend));
     } finally {
       setBusy(false);
     }
@@ -289,7 +300,7 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
           hint={t("input.activationMode.hint")}
           htmlFor={FOCUS_IDS.activationMode}
           control={
-            <div className="w-44 max-[520px]:w-full">
+            <div className="w-96 max-[520px]:w-full">
               <Select
                 id={FOCUS_IDS.activationMode}
                 value={settings.activation_mode}
@@ -297,89 +308,111 @@ export function InputSection(props: { settings: UiSettings; onSettingsChange?: (
                 aria-label={t("input.activationMode.label")}
                 onValueChange={(v) => changeMode(v as "push-to-talk" | "toggle")}
               >
-                <SelectItem value="push-to-talk">push-to-talk</SelectItem>
-                <SelectItem value="toggle">toggle</SelectItem>
+                <SelectItem value="push-to-talk">{t("input.activationMode.ptt")}</SelectItem>
+                <SelectItem value="toggle">{t("input.activationMode.toggle")}</SelectItem>
               </Select>
             </div>
           }
         />
 
-        {/* Full-width capture control reads better stacked than in a row. */}
-        <div className="flex flex-col gap-1">
-          <label className="text-sm font-medium text-text" htmlFor={FOCUS_IDS.hotkeyBinding}>
-            {t("input.binding.label")}
-          </label>
-          <p className="m-0 mb-1 text-xs text-text-faint">{t("input.binding.hint")}</p>
-          <button
-            type="button"
-            id={FOCUS_IDS.hotkeyBinding}
-            className={`hotkey-recorder is-${recorderState}`}
-            onClick={onRecorderClick}
-            disabled={busy}
-            aria-pressed={capturing}
-          >
-            <code>{fieldText}</code>
-            <span className="hotkey-recorder-tag">{tagText}</span>
-          </button>
+        <SettingRow
+          label={t("input.binding.label")}
+          hint={t("input.binding.hint")}
+          htmlFor={FOCUS_IDS.hotkeyBinding}
+          control={
+            <div className="flex flex-col gap-2 w-96 max-[520px]:w-full">
+              <button
+                type="button"
+                id={FOCUS_IDS.hotkeyBinding}
+                className={`hotkey-recorder is-${recorderState}`}
+                onClick={onRecorderClick}
+                disabled={busy}
+                aria-pressed={capturing}
+              >
+                <code>{fieldText}</code>
+                <span className="hotkey-recorder-tag">{tagText}</span>
+              </button>
+
+              <div className="flex items-center gap-2 min-h-[38px]">
+                {pending ? (
+                  <>
+                    <Button onClick={save} disabled={!canSave || busy}>
+                      {t("input.save")}
+                    </Button>
+                    <Button variant="ghost" onClick={discard} disabled={busy}>
+                      {validation?.ok ? t("input.discard") : t("input.recordAgain")}
+                    </Button>
+                  </>
+                ) : capturing ? (
+                  <Button variant="ghost" onClick={stopCapture} disabled={busy}>
+                    {t("input.discard")}
+                  </Button>
+                ) : (
+                  <Button variant="ghost" onClick={reset} disabled={busy}>
+                    {t("input.resetDefault")}
+                  </Button>
+                )}
+              </div>
+
+              <p className={`m-0 text-xs min-h-[16px] ${messageInvalid ? "text-bad font-medium" : "text-text-faint"}`}>
+                {message || "\u00A0"}
+              </p>
+            </div>
+          }
+        />
+
+        <div className="mt-2 pt-3 border-t border-border/30">
+          <details className="hotkey-rules">
+            <summary>{t("input.rules.summary")}</summary>
+            <ul>
+              {style === "macos" ? (
+                <>
+                  <li>{t("input.rules.macos.allowed")}</li>
+                  <li>{t("input.rules.macos.disallowed")}</li>
+                </>
+              ) : (
+                <>
+                  <li>{t("input.rules.windows.allowed")}</li>
+                  <li>{t("input.rules.windows.disallowed")}</li>
+                </>
+              )}
+            </ul>
+          </details>
         </div>
-
-        <div className="flex flex-wrap gap-2">
-          {pending ? (
-            <>
-              <Button onClick={save} disabled={!canSave || busy}>
-                {t("input.save")}
-              </Button>
-              <Button variant="ghost" onClick={discard} disabled={busy}>
-                {validation?.ok ? t("input.discard") : t("input.recordAgain")}
-              </Button>
-            </>
-          ) : (
-            !capturing && (
-              <Button variant="ghost" onClick={reset} disabled={busy}>
-                {t("input.resetDefault")}
-              </Button>
-            )
-          )}
-        </div>
-
-        {message && (
-          <p className={messageInvalid ? "field-error" : "text-sm text-text-muted"}>{message}</p>
-        )}
-
-        <details className="hotkey-rules">
-          <summary>{t("input.rules.summary")}</summary>
-          <ul>
-            {style === "macos" ? (
-              <>
-                <li>{t("input.rules.macos.allowed")}</li>
-                <li>{t("input.rules.macos.disallowed")}</li>
-              </>
-            ) : (
-              <>
-                <li>{t("input.rules.windows.allowed")}</li>
-                <li>{t("input.rules.windows.disallowed")}</li>
-              </>
-            )}
-          </ul>
-        </details>
       </Card>
 
-      <Card title={t("input.capture.title")}>
-        <SettingRow
-          label={t("input.capture.maxDuration.label")}
-          control={<span className="text-sm text-text">60s</span>}
-        />
-        <SettingRow
-          label={t("input.capture.vad.label")}
-          hint={t("input.capture.vad.hint")}
-          control={<span className="text-sm text-text">700ms</span>}
-        />
-        <SettingRow
-          label={t("input.capture.mic.label")}
-          hint={t("input.capture.mic.hint")}
-          control={<span className="text-sm text-text-muted">{t("input.capture.mic.value")}</span>}
-        />
-      </Card>
+      {settings.developer_mode && (
+        <Card title={t("input.capture.title")}>
+          <SettingRow
+            label={t("input.capture.maxDuration.label")}
+            control={<span className="text-sm text-text">60s</span>}
+          />
+          <SettingRow
+            label={t("input.capture.vad.label")}
+            hint={t("input.capture.vad.hint")}
+            control={
+              <div className="w-96 max-[520px]:w-full">
+                <Select
+                  value={settings.vad_backend}
+                  disabled={busy}
+                  aria-label={t("input.capture.vad.label")}
+                  onValueChange={changeVadBackend}
+                >
+                  <SelectItem value="energy">{t("input.capture.vad.energy")}</SelectItem>
+                  <SelectItem value="webrtc-relaxed">{t("input.capture.vad.webrtcRelaxed")}</SelectItem>
+                  <SelectItem value="webrtc-normal">{t("input.capture.vad.webrtcNormal")}</SelectItem>
+                  <SelectItem value="webrtc-aggressive">{t("input.capture.vad.webrtcAggressive")}</SelectItem>
+                </Select>
+              </div>
+            }
+          />
+          <SettingRow
+            label={t("input.capture.mic.label")}
+            hint={t("input.capture.mic.hint")}
+            control={<span className="text-sm text-text-muted">{t("input.capture.mic.value")}</span>}
+          />
+        </Card>
+      )}
     </Section>
   );
 }

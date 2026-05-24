@@ -19,3 +19,4 @@ nyvox-core = { path = "crates/nyvox-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+webrtc-vad = "0.4.0"

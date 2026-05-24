@@ -64,6 +64,7 @@ export type UiSettings = {
   onboarding_complete: boolean;
   remote_disclosure_acknowledged: boolean;
   raw_audio_retention: string;
+  vad_backend: string;
   prompt: string;
   developer_mode: boolean;
   // Resolved endpoint profile for the current endpoint/model.
@@ -86,6 +87,7 @@ export type UiDiagnostics = {
   realtime_endpoint_host: string;
   model: string;
   selected_upload_encoder: string;
+  vad_backend: string;
   privacy_safe: boolean;
   platform: string;
   credential_store_label: string;

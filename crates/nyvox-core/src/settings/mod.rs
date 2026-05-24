@@ -56,6 +56,9 @@ pub struct VoiceInputSettings {
     /// running in the background.
     pub listening_paused: bool,
     pub capture_limits: CaptureLimitSettings,
+    /// Experimental speech/no-speech backend. Energy is the stable default; WebRTC
+    /// modes are exposed only in developer capture settings.
+    pub vad_backend: VadBackend,
     /// Free-text recognition prompt sent to the provider. Language guidance is
     /// expressed here (seeded with a Traditional-Chinese hint); empty sends no
     /// prompt.
@@ -80,6 +83,35 @@ pub struct VoiceInputSettings {
     /// against. Used to pick the recognition path without re-resolving every
     /// session.
     pub profile: EndpointProfile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum VadBackend {
+    #[default]
+    Energy,
+    WebRtcRelaxed,
+    WebRtcNormal,
+    WebRtcAggressive,
+}
+
+impl VadBackend {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            VadBackend::Energy => "energy",
+            VadBackend::WebRtcRelaxed => "webrtc-relaxed",
+            VadBackend::WebRtcNormal => "webrtc-normal",
+            VadBackend::WebRtcAggressive => "webrtc-aggressive",
+        }
+    }
+
+    pub fn from_str_lenient(value: &str) -> Self {
+        match value {
+            "webrtc-relaxed" => VadBackend::WebRtcRelaxed,
+            "webrtc-normal" => VadBackend::WebRtcNormal,
+            "webrtc-aggressive" => VadBackend::WebRtcAggressive,
+            _ => VadBackend::Energy,
+        }
+    }
 }
 
 impl VoiceInputSettings {
@@ -216,7 +248,7 @@ impl EndpointProfile {
     }
 
     pub fn prefers_realtime(&self, preference: PathPreference) -> bool {
-        matches!(preference, PathPreference::Realtime)
+        self.realtime_supported && matches!(preference, PathPreference::Realtime)
     }
 
     /// Plain capability label for diagnostics / dev display. Not user-facing copy.
@@ -312,6 +344,7 @@ impl Default for VoiceInputSettings {
             launch_at_login: false,
             listening_paused: false,
             capture_limits: CaptureLimitSettings::default(),
+            vad_backend: VadBackend::Energy,
             prompt: DEFAULT_TRADITIONAL_CHINESE_PROMPT.to_owned(),
             developer_mode: false,
             output_script: OutputScript::Traditional,
@@ -610,6 +643,7 @@ struct SettingsFile {
     max_recording_ms: u64,
     pre_roll_ms: u64,
     post_roll_ms: u64,
+    vad_backend: String,
     prompt: String,
     developer_mode: bool,
     output_script: String,
@@ -655,6 +689,7 @@ impl SettingsFile {
                 pre_roll: Duration::from_millis(self.pre_roll_ms),
                 post_roll: Duration::from_millis(self.post_roll_ms),
             },
+            vad_backend: VadBackend::from_str_lenient(&self.vad_backend),
             prompt: self.prompt,
             developer_mode: self.developer_mode,
             output_script: parse_output_script(&self.output_script).unwrap_or(OutputScript::Off),
@@ -705,6 +740,7 @@ impl SettingsFile {
                 "  \"max_recording_ms\": {},\n",
                 "  \"pre_roll_ms\": {},\n",
                 "  \"post_roll_ms\": {},\n",
+                "  \"vad_backend\": \"{}\",\n",
                 "  \"prompt\": \"{}\",\n",
                 "  \"developer_mode\": {},\n",
                 "  \"profile_resolved\": {},\n",
@@ -743,6 +779,7 @@ impl SettingsFile {
             self.max_recording_ms,
             self.pre_roll_ms,
             self.post_roll_ms,
+            escape_json(&self.vad_backend),
             escape_json(&self.prompt),
             self.developer_mode,
             self.profile_resolved,
@@ -790,6 +827,7 @@ impl SettingsFile {
             max_recording_ms: json_u64(input, "max_recording_ms")?,
             pre_roll_ms: json_u64(input, "pre_roll_ms")?,
             post_roll_ms: json_u64(input, "post_roll_ms")?,
+            vad_backend: json_string(input, "vad_backend").unwrap_or_else(|| "energy".to_owned()),
             // New fields default for backward compatibility with older settings.json.
             // An older file without a saved prompt is seeded with the TC hint.
             custom_endpoint: json_bool(input, "custom_endpoint").unwrap_or(false),
@@ -858,6 +896,7 @@ impl From<&VoiceInputSettings> for SettingsFile {
             max_recording_ms: settings.capture_limits.max_recording.as_millis() as u64,
             pre_roll_ms: settings.capture_limits.pre_roll.as_millis() as u64,
             post_roll_ms: settings.capture_limits.post_roll.as_millis() as u64,
+            vad_backend: settings.vad_backend.as_str().to_owned(),
             prompt: settings.prompt.clone(),
             developer_mode: settings.developer_mode,
             output_script: output_script_to_str(settings.output_script).to_owned(),
@@ -1435,12 +1474,24 @@ mod tests {
             formatting_defaults_for_locale("zh-CN"),
             (OutputScript::Simplified, true)
         );
-        assert_eq!(formatting_defaults_for_locale("ja"), (OutputScript::Off, false));
+        assert_eq!(
+            formatting_defaults_for_locale("ja"),
+            (OutputScript::Off, false)
+        );
         // Korean is CJK in product positioning but not a Chinese formatting
         // locale: defaults stay pass-through (no script conversion / spacing).
-        assert_eq!(formatting_defaults_for_locale("ko"), (OutputScript::Off, false));
-        assert_eq!(formatting_defaults_for_locale("ko-KR"), (OutputScript::Off, false));
-        assert_eq!(formatting_defaults_for_locale("en"), (OutputScript::Off, false));
+        assert_eq!(
+            formatting_defaults_for_locale("ko"),
+            (OutputScript::Off, false)
+        );
+        assert_eq!(
+            formatting_defaults_for_locale("ko-KR"),
+            (OutputScript::Off, false)
+        );
+        assert_eq!(
+            formatting_defaults_for_locale("en"),
+            (OutputScript::Off, false)
+        );
         assert_eq!(
             formatting_defaults_for_locale("system"),
             (OutputScript::Traditional, true)

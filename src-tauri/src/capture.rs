@@ -35,7 +35,7 @@ use nyvox_core::settings::{
 use nyvox_core::types::{
     AudioSegment, RecognitionOptions, SegmentId, SessionId, StableErrorCode, TranscriptResult,
 };
-use nyvox_core::vad::{rms_dbfs, VoicedDurationGate};
+use nyvox_core::vad::{rms_dbfs, SpeechActivityGate};
 use nyvox_engine_openai::OpenAiCompatibleEngine;
 use tauri::{AppHandle, Manager};
 
@@ -303,7 +303,10 @@ fn compute_context_delivery(
     use nyvox_core::context::{PromptContextDelivery, PromptOmissionReason};
 
     let path_supports_prompt = if use_realtime {
-        matches!(realtime_shape, RealtimeShape::ServerVad | RealtimeShape::None)
+        matches!(
+            realtime_shape,
+            RealtimeShape::ServerVad | RealtimeShape::None
+        )
     } else {
         true
     };
@@ -420,18 +423,14 @@ fn run_recognition(
         let rg_cb = recognition_gen.clone();
         let cg_cb = cancel_gen.clone();
         let last = &mut last_partial;
-        engine.transcribe_stream_required(
-            &segment,
-            &options,
-            &mut move |tr: TranscriptResult| {
-                if rg_cb.load(Ordering::SeqCst) == display_gen
-                    && cg_cb.load(Ordering::SeqCst) == cancel_generation
-                {
-                    *last = tr.text.clone();
-                    emit_partial(&app_cb, tr.text);
-                }
-            },
-        )
+        engine.transcribe_stream_required(&segment, &options, &mut move |tr: TranscriptResult| {
+            if rg_cb.load(Ordering::SeqCst) == display_gen
+                && cg_cb.load(Ordering::SeqCst) == cancel_generation
+            {
+                *last = tr.text.clone();
+                emit_partial(&app_cb, tr.text);
+            }
+        })
     } else {
         engine.transcribe_batch(&segment, &options)
     };
@@ -1276,7 +1275,7 @@ struct Worker {
     /// Decides "did the user actually speak" from the RAW captured frames (before
     /// the cleaner's gain), so AGC can never make non-speech look like speech and a
     /// near-silent take is never sent to the recognizer.
-    voiced_gate: VoicedDurationGate,
+    speech_gate: SpeechActivityGate,
     stream: Option<cpal::Stream>,
     /// Pre-resolved input device + negotiated stream config, primed at startup so
     /// press-time capture skips device enumeration/negotiation. Refreshed only
@@ -1333,7 +1332,10 @@ impl Worker {
             session: CoreVoiceCaptureSession::new(SessionId(0)),
             buffer: BoundedAudioBuffer::default(),
             cleaner: CaptureAudioCleaner::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ),
-            voiced_gate: VoicedDurationGate::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ),
+            speech_gate: SpeechActivityGate::new(
+                AudioSegment::CANONICAL_SAMPLE_RATE_HZ,
+                nyvox_core::settings::VadBackend::Energy,
+            ),
             stream: None,
             device_cache: None,
             mode: ActivationMode::PushToTalk,
@@ -1427,7 +1429,7 @@ impl Worker {
         // Feed the RAW frame (pre-cleaner) to the speech gate so the end-of-segment
         // "did the user speak" decision is made on real input energy, not on the
         // AGC-boosted signal.
-        self.voiced_gate.push_frame(&canonical.pcm_i16);
+        self.speech_gate.push_frame(&canonical.pcm_i16);
 
         // HUD waveform reflects the RAW input loudness — captured here, before the
         // cleaner applies any gain — so AGC boosting never inflates the bar. Computed
@@ -1544,8 +1546,10 @@ impl Worker {
         // A fresh cleaner per session so the noise floor, gate, and AGC gain do
         // not carry over from a prior recording. Canonical buffered rate is 16 kHz.
         self.cleaner = CaptureAudioCleaner::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ);
-        // Reset the raw-energy speech gate for the new session.
-        self.voiced_gate.reset();
+        // Fresh raw speech gate for the new session. The selected backend controls
+        // silence/noise-only short-circuiting; cleanup still runs separately below.
+        self.speech_gate =
+            SpeechActivityGate::new(AudioSegment::CANONICAL_SAMPLE_RATE_HZ, settings.vad_backend);
         self.realtime_degraded = None;
         self.realtime_preserved_text.clear();
         self.awaiting_realtime_final = false;
@@ -1578,7 +1582,11 @@ impl Worker {
         self.context_diagnostics = Some(ActiveContextDiagnostics::from_capture(
             &self.active_context,
             &delivery,
-            if use_realtime { "realtime" } else { settings.path_preference.as_str() },
+            if use_realtime {
+                "realtime"
+            } else {
+                settings.path_preference.as_str()
+            },
             use_realtime.then(|| profile.realtime_shape.as_str()),
             &settings.model,
         ));
@@ -1649,7 +1657,7 @@ impl Worker {
         // Decide on RAW captured energy (accumulated during the session), not the
         // cleaned/AGC'd buffer: a near-silent or transient-only take is not sent to
         // the recognizer, so it can never come back as an echoed prompt.
-        if self.voiced_gate.is_speech() {
+        if self.speech_gate.is_speech() {
             let _ = self.session.finish_final_tail();
             self.dispatch(self.payload("state-transition", "recognizing"));
             let had_realtime = self.realtime_tx.is_some();
@@ -1914,7 +1922,8 @@ mod tests {
         fn batch_with_sharing_sends_title() {
             let ctx = ctx_with_title("Docs");
             let title = ctx.context_prompt_if_shared(true);
-            let d = compute_context_delivery(&ctx, true, title.as_deref(), false, RealtimeShape::None);
+            let d =
+                compute_context_delivery(&ctx, true, title.as_deref(), false, RealtimeShape::None);
             assert!(d.sent && d.supported);
             assert_eq!(
                 d.sent_fragment.as_deref(),
@@ -1927,17 +1936,26 @@ mod tests {
             let ctx = ctx_with_title("Docs");
             // Sharing off → the context fragment is None and delivery is omitted.
             let title = ctx.context_prompt_if_shared(false);
-            let d = compute_context_delivery(&ctx, false, title.as_deref(), false, RealtimeShape::None);
+            let d =
+                compute_context_delivery(&ctx, false, title.as_deref(), false, RealtimeShape::None);
             assert!(!d.sent);
-            assert_eq!(d.omission_reason, Some(PromptOmissionReason::SharingDisabled));
+            assert_eq!(
+                d.omission_reason,
+                Some(PromptOmissionReason::SharingDisabled)
+            );
         }
 
         #[test]
         fn realtime_server_vad_sends_but_continuous_omits() {
             let ctx = ctx_with_title("Secret");
             let title = ctx.context_prompt_if_shared(true);
-            let vad =
-                compute_context_delivery(&ctx, true, title.as_deref(), true, RealtimeShape::ServerVad);
+            let vad = compute_context_delivery(
+                &ctx,
+                true,
+                title.as_deref(),
+                true,
+                RealtimeShape::ServerVad,
+            );
             assert!(vad.sent && vad.supported);
 
             let cont = compute_context_delivery(
