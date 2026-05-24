@@ -100,8 +100,10 @@ export const en = {
     "For a custom endpoint, enter the model name manually (known names apply capability directly; otherwise capability is detected from behavior).",
   "recform.hint.noDiscovery":
     "This endpoint does not provide a /v1/models list. Enter the model manually (capability will be detected from behavior).",
-  "recform.experience": "Experience",
+  "recform.experience": "Channel",
   "recform.experience.robust": "Stable first",
+  "recform.experience.batch": "Batch",
+  "recform.experience.sse": "SSE",
   "recform.experience.realtime": "Realtime first",
   "recform.fallbackHint":
     "This model is realtime-only (no batch path). If realtime streaming drops, the fallback model re-runs recognition via batch.",

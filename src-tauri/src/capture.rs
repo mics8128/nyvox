@@ -28,7 +28,10 @@ use nyvox_core::post_processing::{BasicTextPostProcessor, TextPostProcessor, Tex
 use nyvox_core::session::{
     CaptureLimits, CoreVoiceCaptureSession, VoiceCaptureSession, DEFAULT_FINAL_CAPTURE_TAIL,
 };
-use nyvox_core::settings::{ActivationMode, CaptureLimitSettings, EndpointProfile, RealtimeShape};
+use nyvox_core::settings::{
+    ActivationMode, CaptureLimitSettings, EndpointProfile, PathPreference, RealtimeShape,
+    VoiceInputSettings,
+};
 use nyvox_core::types::{
     AudioSegment, RecognitionOptions, SegmentId, SessionId, StableErrorCode, TranscriptResult,
 };
@@ -86,15 +89,6 @@ pub enum CaptureCommand {
     Cancel,
     TailElapsed {
         session_id: u64,
-    },
-    /// The realtime recognition worker hit a recoverable transport failure and
-    /// is deferring to the capture worker so the buffered audio can be recognized
-    /// over the batch path. Carries the stable code for diagnostics only — no
-    /// terminal HUD failure has been emitted.
-    RealtimeFailed {
-        display_gen: u64,
-        code: StableErrorCode,
-        preserved_text: String,
     },
 }
 
@@ -181,38 +175,12 @@ fn prompt_option(settings: &nyvox_core::settings::VoiceInputSettings) -> Option<
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// Whether the batch-path recognition should attempt SSE streaming. SSE live
-/// preview is used only when recognizing over the primary model (not a
-/// fallback-model recovery) and the profile either proves SSE or is unknown
-/// (attempt + rely on the runtime downgrade). A profile that proves the primary
-/// has no SSE (e.g. whisper-1) recognizes over plain batch.
-fn recognition_path_streams(profile: &EndpointProfile, primary_has_batch: bool) -> bool {
-    if !primary_has_batch {
-        // Fallback-model recovery: one clean batch final, no SSE stitching.
-        return false;
-    }
-    !profile.is_known() || profile.sse_supported
-}
-
-/// Whether a realtime recognition failure is worth retrying over the batch path.
-///
-/// Terminal failures share the batch path's preconditions (configuration,
-/// credential) or its provider verdict (auth/quota/rate/compatibility), so a
-/// batch retry would only delay the same error and rob the user of the accurate
-/// message. Everything else — disconnects, protocol errors, timeouts,
-/// backpressure, transport unavailability — is a transport-layer fault the batch
-/// path can recover from using the already-buffered audio.
-fn realtime_failure_is_recoverable(code: StableErrorCode) -> bool {
-    !matches!(
-        code,
-        StableErrorCode::ConfigurationMissing
-            | StableErrorCode::CredentialMissing
-            | StableErrorCode::CredentialStorageUnavailable
-            | StableErrorCode::ProviderAuthFailed
-            | StableErrorCode::ProviderQuotaExhausted
-            | StableErrorCode::ProviderRateLimited
-            | StableErrorCode::ProviderIncompatible
-    )
+/// Whether recognition should use the explicit SSE channel. Unknown profiles are
+/// allowed to try the selected channel; known unsupported profiles fail before
+/// sending a misleading alternate request.
+fn recognition_path_streams(settings: &VoiceInputSettings, profile: &EndpointProfile) -> bool {
+    matches!(settings.path_preference, PathPreference::Sse)
+        && (!profile.is_known() || profile.sse_supported)
 }
 
 /// What to do with a realtime worker failure. Kept pure (no side effects) so the
@@ -222,9 +190,6 @@ enum RealtimeFailureAction {
     /// Session cancelled (`cancel_gen` moved on): drop silently so a cancelled
     /// recognition never reaches the HUD and no second terminal outcome runs.
     Drop,
-    /// Recoverable: defer to the capture worker for batch recognition. No terminal
-    /// HUD state is written here.
-    Defer(StableErrorCode),
     /// Non-recoverable: surface the recovery card directly.
     Fail(StableErrorCode),
 }
@@ -236,8 +201,6 @@ fn decide_realtime_failure(
 ) -> RealtimeFailureAction {
     if current_gen != gen {
         RealtimeFailureAction::Drop
-    } else if realtime_failure_is_recoverable(code) {
-        RealtimeFailureAction::Defer(code)
     } else {
         RealtimeFailureAction::Fail(code)
     }
@@ -271,16 +234,16 @@ fn recognition_generation_state(
 /// so a cancelled failure never reaches the HUD.
 fn fail_or_defer(
     app: &AppHandle,
-    control_tx: &Sender<CaptureCommand>,
-    display_gen: u64,
+    _control_tx: &Sender<CaptureCommand>,
+    _display_gen: u64,
     code: StableErrorCode,
     cancel_gen: &Arc<AtomicU64>,
     cancel_generation: u64,
 ) {
     fail_or_defer_with_text(
         app,
-        control_tx,
-        display_gen,
+        _control_tx,
+        _display_gen,
         code,
         "",
         cancel_gen,
@@ -290,8 +253,8 @@ fn fail_or_defer(
 
 fn fail_or_defer_with_text(
     app: &AppHandle,
-    control_tx: &Sender<CaptureCommand>,
-    display_gen: u64,
+    _control_tx: &Sender<CaptureCommand>,
+    _display_gen: u64,
     code: StableErrorCode,
     preserved_text: &str,
     cancel_gen: &Arc<AtomicU64>,
@@ -299,13 +262,6 @@ fn fail_or_defer_with_text(
 ) {
     match decide_realtime_failure(code, cancel_generation, cancel_gen.load(Ordering::SeqCst)) {
         RealtimeFailureAction::Drop => {}
-        RealtimeFailureAction::Defer(code) => {
-            let _ = control_tx.send(CaptureCommand::RealtimeFailed {
-                display_gen,
-                code,
-                preserved_text: preserved_text.to_owned(),
-            });
-        }
         RealtimeFailureAction::Fail(code) => emit_failure(app, code, preserved_text),
     }
 }
@@ -441,42 +397,30 @@ fn run_recognition(
         }
     };
 
-    // Pick the batch-path model. When the primary model has no batch path
-    // (realtime-only profile) we recognize over the configured batch-fallback
-    // model; when neither is available there is nothing to fall back to and we
-    // report a text-preserving terminal failure rather than 404 silently.
     let profile = settings.fresh_profile();
-    let primary_has_batch = !profile.is_known() || profile.batch_supported;
-    let batch_model = if primary_has_batch {
-        None
-    } else if !settings.fallback_model.trim().is_empty() {
-        Some(settings.fallback_model.trim().to_owned())
-    } else {
+    if profile.is_known() && !profile.supports_path(settings.path_preference) {
         if owns_hud(&recognition_gen) && not_cancelled(&cancel_gen) {
-            emit_failure(&app, StableErrorCode::RealtimeUnavailable, &preserved_text);
+            emit_failure(&app, StableErrorCode::ProviderIncompatible, &preserved_text);
         }
         return;
-    };
+    }
 
     let options = RecognitionOptions {
         language_preference: settings.language,
-        model: batch_model,
+        model: None,
         prompt: prompt_option(&settings),
         context_title_prompt,
         partial_transcripts: settings.partial_transcripts,
     };
 
     let mut last_partial = preserved_text;
-    // SSE live preview is only used when the (batch-path) model proves SSE; an
-    // unknown/stale profile attempts streaming and relies on the runtime
-    // downgrade. whisper-1 / realtime-only fallbacks recognize over plain batch.
-    let should_stream = recognition_path_streams(&profile, primary_has_batch);
+    let should_stream = recognition_path_streams(&settings, &profile);
     let result = if should_stream {
         let app_cb = app.clone();
         let rg_cb = recognition_gen.clone();
         let cg_cb = cancel_gen.clone();
         let last = &mut last_partial;
-        let streamed = engine.transcribe_stream_required(
+        engine.transcribe_stream_required(
             &segment,
             &options,
             &mut move |tr: TranscriptResult| {
@@ -487,14 +431,7 @@ fn run_recognition(
                     emit_partial(&app_cb, tr.text);
                 }
             },
-        );
-        // If the SSE stream fails despite a reachable provider, recover over the
-        // plain batch path (a single clean result) instead of surfacing a hard
-        // StreamingFailed — the user keeps the transcription.
-        match streamed {
-            Err(StableErrorCode::StreamingFailed) => engine.transcribe_batch(&segment, &options),
-            other => other,
-        }
+        )
     } else {
         engine.transcribe_batch(&segment, &options)
     };
@@ -612,11 +549,11 @@ fn run_realtime_recognition(
             return;
         }
     };
-    // Open the session with the profile's recorded shape, and carry the separate
-    // batch-fallback model (not the primary) as the recovery model role.
+    // Open the session with the profile's recorded shape. Realtime failures stay
+    // on the realtime channel and no longer retry a batch fallback model.
     let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
         &recognition_options,
-        settings.fallback_model.clone(),
+        settings.model.clone(),
         realtime_model,
     )
     .with_realtime_shape(settings.fresh_profile().realtime_shape);
@@ -1429,11 +1366,6 @@ impl Worker {
             CaptureCommand::Released => self.on_released(),
             CaptureCommand::Cancel => self.on_cancel(),
             CaptureCommand::TailElapsed { session_id } => self.on_tail_elapsed(session_id),
-            CaptureCommand::RealtimeFailed {
-                display_gen,
-                code,
-                preserved_text,
-            } => self.on_realtime_failed(display_gen, code, preserved_text),
         }
     }
 
@@ -1468,35 +1400,6 @@ impl Worker {
         let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
         let _ = self.session.cancel();
         self.dispatch(self.payload("state-transition", "cancelled"));
-    }
-
-    /// The realtime worker hit a recoverable transport failure and deferred to
-    /// us. Mark the session degraded and recover via the batch path. Mid-recording
-    /// we just keep buffering and `finish_recording` takes the batch branch; if we
-    /// had already handed off finalization we run the batch fallback now against
-    /// the still-buffered audio. A superseded/cancelled session (not recording and
-    /// not awaiting a final) is ignored.
-    fn on_realtime_failed(
-        &mut self,
-        display_gen: u64,
-        code: StableErrorCode,
-        preserved_text: String,
-    ) {
-        if self.recognition_gen.load(Ordering::SeqCst) != display_gen {
-            return;
-        }
-        self.realtime_tx = None;
-        if !preserved_text.trim().is_empty() {
-            self.realtime_preserved_text = preserved_text;
-        }
-        if self.realtime_degraded.is_none() {
-            self.realtime_degraded = Some(code);
-        }
-        if self.awaiting_realtime_final {
-            self.awaiting_realtime_final = false;
-            let segment = self.current_segment();
-            self.run_batch_fallback(segment);
-        }
     }
 
     fn on_frame(
@@ -1654,14 +1557,15 @@ impl Worker {
             .store(0, Ordering::Relaxed);
         let gen = self.recognition_gen.load(Ordering::SeqCst);
         let cancel_generation = self.cancel_gen.load(Ordering::SeqCst);
-        // Pick the path from the persisted profile + the user's path preference
-        // (D6). Realtime is used only when a fresh profile proves it AND it is
-        // preferred (or is the only proven path). When the profile is stale/unknown
-        // we fall back to the robust batch path rather than forcing the fragile
-        // realtime worker — capability is re-resolved on the next connect. The
-        // default robust batch+SSE path skips the realtime worker entirely.
+        // Pick exactly the configured channel. Unknown profiles are allowed to
+        // try the selected channel; fresh profiles that disprove it fail instead
+        // of silently switching routes.
         let profile = settings.fresh_profile();
-        let use_realtime = profile.is_known() && profile.prefers_realtime(settings.path_preference);
+        if profile.is_known() && !profile.supports_path(settings.path_preference) {
+            self.dispatch_failure(StableErrorCode::ProviderIncompatible);
+            return;
+        }
+        let use_realtime = settings.path_preference == PathPreference::Realtime;
         // Record how the title context prompt will be delivered for this session
         // (path/shape-aware) so developer diagnostics can show sent vs omitted.
         let delivery = compute_context_delivery(
@@ -1674,7 +1578,7 @@ impl Worker {
         self.context_diagnostics = Some(ActiveContextDiagnostics::from_capture(
             &self.active_context,
             &delivery,
-            if use_realtime { "realtime" } else { "robust" },
+            if use_realtime { "realtime" } else { settings.path_preference.as_str() },
             use_realtime.then(|| profile.realtime_shape.as_str()),
             &settings.model,
         ));
@@ -1748,15 +1652,18 @@ impl Worker {
         if self.voiced_gate.is_speech() {
             let _ = self.session.finish_final_tail();
             self.dispatch(self.payload("state-transition", "recognizing"));
-            if self.realtime_tx.is_some()
-                && self.realtime_degraded.is_none()
-                && self.send_realtime_control(RealtimeCaptureCommand::Commit)
-            {
-                // The realtime worker owns final handling from here. Watch for a
-                // recoverable failure so we can fall back to the buffered audio.
+            let had_realtime = self.realtime_tx.is_some();
+            if had_realtime && self.send_realtime_control(RealtimeCaptureCommand::Commit) {
+                // The realtime worker owns final handling from here. If it fails,
+                // that realtime failure is surfaced directly; no batch fallback.
                 self.awaiting_realtime_final = true;
+            } else if had_realtime {
+                self.dispatch_failure(
+                    self.realtime_degraded
+                        .unwrap_or(StableErrorCode::RealtimeUnavailable),
+                );
             } else {
-                self.run_batch_fallback(segment);
+                self.run_batch_recognition(segment);
             }
         } else {
             let _ = self.send_realtime_control(RealtimeCaptureCommand::Cancel);
@@ -1777,14 +1684,8 @@ impl Worker {
         segment
     }
 
-    /// Recognize the buffered audio over the batch path. Used both when the
-    /// realtime path was already degraded at finalize and when a recoverable
-    /// realtime failure surfaces after finalization was handed off. The HUD stays
-    /// in `recognizing`; the recovery card is reserved for a batch failure.
-    fn run_batch_fallback(&mut self, segment: AudioSegment) {
-        if let Some(code) = self.realtime_degraded {
-            self.dispatch_downgraded(code);
-        }
+    /// Recognize the buffered audio over the configured batch/SSE channel.
+    fn run_batch_recognition(&mut self, segment: AudioSegment) {
         let gen = self.recognition_gen.load(Ordering::SeqCst);
         let cancel_generation = self.cancel_gen.load(Ordering::SeqCst);
         spawn_recognition(
@@ -1822,15 +1723,6 @@ impl Worker {
         let mut payload = self.payload("diagnostics", "failed-with-text");
         payload.error_code = Some(format!("{code:?}"));
         payload.message = Some(connection_message(code).to_owned());
-        self.dispatch(payload);
-    }
-
-    /// Recoverable degradation is presented quietly: stay in `recognizing` with
-    /// at most a faint hint. The stable code is retained for diagnostics only.
-    fn dispatch_downgraded(&mut self, code: StableErrorCode) {
-        let mut payload = self.payload("diagnostics", "recognizing");
-        payload.error_code = Some(format!("{code:?}"));
-        payload.message = Some("session-rerecognizing".to_owned());
         self.dispatch(payload);
     }
 
@@ -2078,45 +1970,52 @@ mod tests {
     }
 
     #[test]
-    fn recognition_path_streams_follows_profile_and_fallback_role() {
-        use nyvox_core::settings::RealtimeShape;
-        // Unknown/stale profile → attempt SSE (rely on runtime downgrade).
-        let unknown = EndpointProfile::unknown();
-        assert!(recognition_path_streams(&unknown, true));
+    fn recognition_path_streams_follows_explicit_channel() {
+        use nyvox_core::settings::{PathPreference, RealtimeShape, VoiceInputSettings};
 
-        // Primary proves SSE → stream.
+        let mut settings = VoiceInputSettings {
+            path_preference: PathPreference::Sse,
+            ..VoiceInputSettings::default()
+        };
+        // Unknown/stale profile → attempt the selected SSE channel.
+        let unknown = EndpointProfile::unknown();
+        assert!(recognition_path_streams(&settings, &unknown));
+
+        // Profile proves SSE → stream.
         let sse = EndpointProfile {
             resolved: true,
             batch_supported: true,
             sse_supported: true,
             ..EndpointProfile::default()
         };
-        assert!(recognition_path_streams(&sse, true));
+        assert!(recognition_path_streams(&settings, &sse));
 
-        // Primary proves batch but no SSE (whisper-1) → plain batch.
+        // Profile proves batch but no SSE (whisper-1) → do not stream.
         let no_sse = EndpointProfile {
             resolved: true,
             batch_supported: true,
             sse_supported: false,
             ..EndpointProfile::default()
         };
-        assert!(!recognition_path_streams(&no_sse, true));
+        assert!(!recognition_path_streams(&settings, &no_sse));
 
-        // Fallback-model recovery (primary has no batch path) → always plain
-        // batch, regardless of the primary profile.
+        settings.path_preference = PathPreference::Batch;
+        assert!(!recognition_path_streams(&settings, &sse));
+
         let realtime_only = EndpointProfile {
             resolved: true,
             realtime_supported: true,
             realtime_shape: RealtimeShape::Continuous,
             ..EndpointProfile::default()
         };
-        assert!(!recognition_path_streams(&realtime_only, false));
+        settings.path_preference = PathPreference::Realtime;
+        assert!(!recognition_path_streams(&settings, &realtime_only));
     }
 
     #[test]
-    fn recoverable_realtime_failures_defer_to_batch() {
-        // Transport-layer faults: the batch path can still recognize the buffered
-        // audio, so the realtime worker defers instead of failing the session.
+    fn realtime_failures_fail_on_configured_channel() {
+        // Realtime faults stay on the configured realtime channel. There is no
+        // batch fallback retry.
         for code in [
             StableErrorCode::RealtimeProtocolError,
             StableErrorCode::RealtimeUnavailable,
@@ -2124,14 +2023,10 @@ mod tests {
             StableErrorCode::RecognitionTimeout,
             StableErrorCode::NetworkUnreachable,
         ] {
-            assert!(
-                realtime_failure_is_recoverable(code),
-                "{code:?} should be recoverable"
-            );
             assert_eq!(
                 decide_realtime_failure(code, 7, 7),
-                RealtimeFailureAction::Defer(code),
-                "{code:?} should defer to batch"
+                RealtimeFailureAction::Fail(code),
+                "{code:?} should fail directly"
             );
         }
     }
@@ -2149,10 +2044,6 @@ mod tests {
             StableErrorCode::ProviderRateLimited,
             StableErrorCode::ProviderIncompatible,
         ] {
-            assert!(
-                !realtime_failure_is_recoverable(code),
-                "{code:?} should not be recoverable"
-            );
             assert_eq!(
                 decide_realtime_failure(code, 7, 7),
                 RealtimeFailureAction::Fail(code),

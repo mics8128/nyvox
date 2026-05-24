@@ -8,9 +8,6 @@ use crate::types::{LanguagePreference, StableErrorCode};
 
 const DEFAULT_ENDPOINT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
-/// Fast, cheap catalog transcription model used to recover realtime-only
-/// primaries (e.g. `gpt-realtime-whisper`) over the batch path.
-pub const DEFAULT_FALLBACK_MODEL: &str = "gpt-4o-mini-transcribe";
 const DEFAULT_HOTKEY: &str = "CmdOrCtrl+Shift+Space";
 /// Sentinel UI locale meaning "follow the OS locale". Resolved by the UI.
 const DEFAULT_LOCALE: &str = "system";
@@ -41,14 +38,10 @@ pub struct VoiceInputSettings {
     /// Primary recognition model (realtime when the profile proves it; otherwise
     /// the batch/SSE model). Chosen from the catalog/discovery dropdown.
     pub model: String,
-    /// Separate batch-fallback model used when the primary model has no batch
-    /// path so a dropped realtime session can still recover.
-    pub fallback_model: String,
     /// Whether the endpoint is the default OpenAI endpoint or a user-set custom
     /// one. v1 has no provider catalog; this is a lightweight escape hatch.
     pub custom_endpoint: bool,
-    /// Experience preference: robust batch+SSE (default) vs realtime. Only acted
-    /// on when the profile proves more than one path.
+    /// Explicit recognition channel: batch, SSE, or realtime.
     pub path_preference: PathPreference,
     pub partial_transcripts: bool,
     pub output_mode: OutputMode,
@@ -138,27 +131,31 @@ impl RealtimeShape {
     }
 }
 
-/// Experience-framed recognition path preference. `Robust` → batch+SSE (default,
-/// one clean final, fast, has a fallback). `Realtime` → realtime streaming.
+/// Explicit recognition channel. Older settings that stored `robust` map to
+/// `batch` so the app no longer silently chooses between batch/SSE/realtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum PathPreference {
     #[default]
-    Robust,
+    Batch,
+    Sse,
     Realtime,
 }
 
 impl PathPreference {
     pub fn as_str(&self) -> &'static str {
         match self {
-            PathPreference::Robust => "robust",
+            PathPreference::Batch => "batch",
+            PathPreference::Sse => "sse",
             PathPreference::Realtime => "realtime",
         }
     }
 
     pub fn from_str_lenient(value: &str) -> Self {
         match value {
+            "sse" => PathPreference::Sse,
             "realtime" => PathPreference::Realtime,
-            _ => PathPreference::Robust,
+            "robust" | "batch" => PathPreference::Batch,
+            _ => PathPreference::Batch,
         }
     }
 }
@@ -197,32 +194,28 @@ impl EndpointProfile {
         self.resolved
     }
 
-    /// How many usable recognition paths the profile proves. batch+SSE counts as
-    /// one robust path; realtime counts as the other. Used to decide whether to
-    /// offer the path-preference control.
+    /// How many concrete recognition channels the profile proves.
     pub fn proven_path_count(&self) -> usize {
-        let robust = self.batch_supported;
-        let realtime = self.realtime_supported;
-        usize::from(robust) + usize::from(realtime)
+        usize::from(self.batch_supported)
+            + usize::from(self.sse_supported)
+            + usize::from(self.realtime_supported)
     }
 
-    /// True only when both the robust (batch/SSE) and realtime paths are proven,
-    /// i.e. the user has a meaningful choice to make.
+    /// True when more than one concrete channel is proven.
     pub fn offers_path_choice(&self) -> bool {
-        self.batch_supported && self.realtime_supported
+        self.proven_path_count() > 1
     }
 
-    /// True when the realtime path should be driven for this profile under the
-    /// given preference. Realtime is used when proven and either preferred or the
-    /// only proven path; the robust batch path is the default otherwise.
+    /// True when the explicitly selected channel is proven for this profile.
+    pub fn supports_path(&self, preference: PathPreference) -> bool {
+        match preference {
+            PathPreference::Batch => self.batch_supported,
+            PathPreference::Sse => self.sse_supported,
+            PathPreference::Realtime => self.realtime_supported,
+        }
+    }
+
     pub fn prefers_realtime(&self, preference: PathPreference) -> bool {
-        if !self.realtime_supported {
-            return false;
-        }
-        if !self.batch_supported {
-            // Realtime-only model: realtime is the only path.
-            return true;
-        }
         matches!(preference, PathPreference::Realtime)
     }
 
@@ -282,11 +275,6 @@ impl VoiceInputSettings {
             settings.model = defaults.model;
         }
 
-        if settings.fallback_model.trim().is_empty() {
-            issues.push(SettingsValidationIssue::InvalidFallbackModel);
-            settings.fallback_model = defaults.fallback_model;
-        }
-
         if settings.capture_limits.min_recording > settings.capture_limits.max_recording
             || settings.capture_limits.max_recording.is_zero()
         {
@@ -314,9 +302,8 @@ impl Default for VoiceInputSettings {
             theme: DEFAULT_THEME.to_owned(),
             endpoint_base_url: DEFAULT_ENDPOINT_BASE_URL.to_owned(),
             model: DEFAULT_MODEL.to_owned(),
-            fallback_model: DEFAULT_FALLBACK_MODEL.to_owned(),
             custom_endpoint: false,
-            path_preference: PathPreference::Robust,
+            path_preference: PathPreference::Batch,
             partial_transcripts: true,
             output_mode: OutputMode::AutoInsert,
             onboarding_complete: false,
@@ -563,7 +550,6 @@ pub enum SettingsValidationIssue {
     InvalidHotkey,
     InvalidEndpointBaseUrl,
     InvalidModel,
-    InvalidFallbackModel,
     InvalidCaptureLimits,
     UnsupportedOutputMode,
 }
@@ -611,7 +597,6 @@ struct SettingsFile {
     theme: String,
     endpoint_base_url: String,
     model: String,
-    fallback_model: String,
     custom_endpoint: bool,
     path_preference: String,
     partial_transcripts: bool,
@@ -655,7 +640,6 @@ impl SettingsFile {
             theme: normalize_theme(&self.theme),
             endpoint_base_url: self.endpoint_base_url,
             model: self.model,
-            fallback_model: self.fallback_model,
             custom_endpoint: self.custom_endpoint,
             path_preference: PathPreference::from_str_lenient(&self.path_preference),
             partial_transcripts: self.partial_transcripts,
@@ -704,7 +688,6 @@ impl SettingsFile {
                 "  \"theme\": \"{}\",\n",
                 "  \"endpoint_base_url\": \"{}\",\n",
                 "  \"model\": \"{}\",\n",
-                "  \"fallback_model\": \"{}\",\n",
                 "  \"custom_endpoint\": {},\n",
                 "  \"path_preference\": \"{}\",\n",
                 "  \"partial_transcripts\": {},\n",
@@ -743,7 +726,6 @@ impl SettingsFile {
             escape_json(&self.theme),
             escape_json(&self.endpoint_base_url),
             escape_json(&self.model),
-            escape_json(&self.fallback_model),
             self.custom_endpoint,
             escape_json(&self.path_preference),
             self.partial_transcripts,
@@ -810,11 +792,9 @@ impl SettingsFile {
             post_roll_ms: json_u64(input, "post_roll_ms")?,
             // New fields default for backward compatibility with older settings.json.
             // An older file without a saved prompt is seeded with the TC hint.
-            fallback_model: json_string(input, "fallback_model")
-                .unwrap_or_else(|| DEFAULT_FALLBACK_MODEL.to_owned()),
             custom_endpoint: json_bool(input, "custom_endpoint").unwrap_or(false),
             path_preference: json_string(input, "path_preference")
-                .unwrap_or_else(|| "robust".to_owned()),
+                .unwrap_or_else(|| "batch".to_owned()),
             prompt: json_string(input, "prompt")
                 .unwrap_or_else(|| DEFAULT_TRADITIONAL_CHINESE_PROMPT.to_owned()),
             developer_mode: json_bool(input, "developer_mode").unwrap_or(false),
@@ -860,7 +840,6 @@ impl From<&VoiceInputSettings> for SettingsFile {
             theme: settings.theme.clone(),
             endpoint_base_url: settings.endpoint_base_url.clone(),
             model: settings.model.clone(),
-            fallback_model: settings.fallback_model.clone(),
             custom_endpoint: settings.custom_endpoint,
             path_preference: settings.path_preference.as_str().to_owned(),
             partial_transcripts: settings.partial_transcripts,
@@ -1195,9 +1174,8 @@ mod tests {
         assert_eq!(settings.hotkey_binding.normalized, DEFAULT_HOTKEY);
         assert_eq!(settings.endpoint_base_url, DEFAULT_ENDPOINT_BASE_URL);
         assert_eq!(settings.model, DEFAULT_MODEL);
-        assert_eq!(settings.fallback_model, DEFAULT_FALLBACK_MODEL);
         assert!(!settings.custom_endpoint);
-        assert_eq!(settings.path_preference, PathPreference::Robust);
+        assert_eq!(settings.path_preference, PathPreference::Batch);
         assert!(settings.partial_transcripts);
         assert_eq!(settings.output_mode, OutputMode::AutoInsert);
         // Recognition prompt is seeded with a Traditional-Chinese hint.
@@ -1280,18 +1258,26 @@ mod tests {
 
     #[test]
     fn path_preference_string_roundtrip() {
-        for pref in [PathPreference::Robust, PathPreference::Realtime] {
+        for pref in [
+            PathPreference::Batch,
+            PathPreference::Sse,
+            PathPreference::Realtime,
+        ] {
             assert_eq!(PathPreference::from_str_lenient(pref.as_str()), pref);
         }
         assert_eq!(
+            PathPreference::from_str_lenient("robust"),
+            PathPreference::Batch
+        );
+        assert_eq!(
             PathPreference::from_str_lenient("bogus"),
-            PathPreference::Robust
+            PathPreference::Batch
         );
     }
 
     #[test]
     fn profile_path_selection_and_choice_visibility() {
-        // Batch+SSE+realtime proven → both paths, choice offered, default robust.
+        // Batch+SSE+realtime proven → concrete channel choices are offered.
         let both = EndpointProfile {
             resolved: true,
             batch_supported: true,
@@ -1301,9 +1287,12 @@ mod tests {
             has_batch_fallback: true,
             ..EndpointProfile::default()
         };
-        assert_eq!(both.proven_path_count(), 2);
+        assert_eq!(both.proven_path_count(), 3);
         assert!(both.offers_path_choice());
-        assert!(!both.prefers_realtime(PathPreference::Robust));
+        assert!(both.supports_path(PathPreference::Batch));
+        assert!(both.supports_path(PathPreference::Sse));
+        assert!(both.supports_path(PathPreference::Realtime));
+        assert!(!both.prefers_realtime(PathPreference::Batch));
         assert!(both.prefers_realtime(PathPreference::Realtime));
 
         // Batch-only → one path, no choice, never realtime.
@@ -1314,9 +1303,11 @@ mod tests {
         };
         assert_eq!(batch_only.proven_path_count(), 1);
         assert!(!batch_only.offers_path_choice());
+        assert!(batch_only.supports_path(PathPreference::Batch));
+        assert!(!batch_only.supports_path(PathPreference::Sse));
         assert!(!batch_only.prefers_realtime(PathPreference::Realtime));
 
-        // Realtime-only → one path, no choice, always realtime, no batch fallback.
+        // Realtime-only → one path, no choice, only realtime.
         let realtime_only = EndpointProfile {
             resolved: true,
             realtime_supported: true,
@@ -1326,7 +1317,8 @@ mod tests {
         };
         assert_eq!(realtime_only.proven_path_count(), 1);
         assert!(!realtime_only.offers_path_choice());
-        assert!(realtime_only.prefers_realtime(PathPreference::Robust));
+        assert!(!realtime_only.supports_path(PathPreference::Batch));
+        assert!(realtime_only.supports_path(PathPreference::Realtime));
         assert_eq!(realtime_only.capability_label(), "realtime-only");
     }
 
@@ -1360,7 +1352,6 @@ mod tests {
         let settings = VoiceInputSettings {
             prompt: "繁體中文".to_owned(),
             developer_mode: true,
-            fallback_model: "gpt-4o-mini-transcribe".to_owned(),
             custom_endpoint: true,
             path_preference: PathPreference::Realtime,
             profile: EndpointProfile {
@@ -1397,9 +1388,9 @@ mod tests {
 
     #[test]
     fn older_settings_without_new_fields_parse_with_defaults_and_stale_profile() {
-        // A settings file predating this change: no fallback_model, path
-        // preference, profile fields, or prompt. It must parse with safe
-        // defaults and a stale (unresolved) profile.
+        // A settings file predating this change: no channel preference, profile
+        // fields, or prompt. It must parse with safe defaults and a stale
+        // (unresolved) profile.
         let json = r#"{
   "activation_mode": "push-to-talk",
   "hotkey": "CmdOrCtrl+Shift+Space",
@@ -1425,9 +1416,7 @@ mod tests {
         let loaded = SettingsFile::from_json(json).unwrap().into_settings();
 
         assert_eq!(loaded.model, "gpt-4o-mini-transcribe");
-        // Removed single-field roles default safely.
-        assert_eq!(loaded.fallback_model, DEFAULT_FALLBACK_MODEL);
-        assert_eq!(loaded.path_preference, PathPreference::Robust);
+        assert_eq!(loaded.path_preference, PathPreference::Batch);
         // No saved prompt → seeded TC hint.
         assert_eq!(loaded.prompt, DEFAULT_TRADITIONAL_CHINESE_PROMPT);
         // No profile fields → unresolved/stale, re-resolved on next connect.

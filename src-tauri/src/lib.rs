@@ -15,14 +15,16 @@ use nyvox_core::diagnostics::{
 };
 use nyvox_core::engine::{
     RealtimeAudioFrame, RealtimeRecognitionEngine, RealtimeRecognitionOptions,
-    RealtimeTranscriptEvent, RealtimeTranscriptionSession,
+    RealtimeTranscriptEvent, RealtimeTranscriptionSession, SpeechRecognitionEngine,
 };
 use nyvox_core::insertion::InsertionStatus;
 use nyvox_core::settings::{
     ApiKeyCredential, ApiKeyStore, CredentialSource, EndpointProfile, PathPreference,
-    PersistentSettingsStore, VoiceInputSettings, DEFAULT_FALLBACK_MODEL,
+    PersistentSettingsStore, VoiceInputSettings,
 };
-use nyvox_core::types::{RecognitionOptions, StableErrorCode, UploadEncoderKind};
+use nyvox_core::types::{
+    AudioSegment, RecognitionOptions, SegmentId, StableErrorCode, UploadEncoderKind,
+};
 #[cfg(test)]
 use nyvox_engine_openai::EndpointCapabilityReport;
 use nyvox_engine_openai::{catalog_lookup, OpenAiCompatibleConfig, OpenAiCompatibleEngine};
@@ -100,11 +102,9 @@ struct UiSettings {
     endpoint_host: String,
     /// Primary recognition model.
     model: String,
-    /// Batch-fallback model used when the primary model has no batch path.
-    fallback_model: String,
     /// OpenAI(default) vs custom-endpoint toggle.
     custom_endpoint: bool,
-    /// Experience path preference ("robust" / "realtime").
+    /// Explicit recognition channel ("batch" / "sse" / "realtime").
     path_preference: &'static str,
     platform: &'static str,
     credential_store_label: &'static str,
@@ -193,12 +193,11 @@ struct UiDiagnostics {
     /// True when the profile is stale (config changed since it was measured).
     profile_stale: bool,
     profile: UiEndpointProfile,
-    /// Path preference in effect ("robust" / "realtime").
+    /// Recognition channel in effect ("batch" / "sse" / "realtime").
     path_preference: &'static str,
     optimized_streaming_status: &'static str,
     realtime_endpoint_host: String,
     model: String,
-    fallback_model: String,
     selected_upload_encoder: &'static str,
     privacy_safe: bool,
     platform: &'static str,
@@ -291,7 +290,6 @@ struct DiscoverModelsResult {
     default_model: Option<String>,
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Serialize)]
 struct ConnectionTestResult {
     ok: bool,
@@ -920,7 +918,8 @@ fn realtime_warm_signature(settings: &VoiceInputSettings, credential: &ApiKeyCre
 /// in `capture::Worker::begin_recording`). Warming only makes sense in this case.
 fn realtime_is_active_path(settings: &VoiceInputSettings) -> bool {
     let profile = settings.fresh_profile();
-    profile.is_known() && profile.prefers_realtime(settings.path_preference)
+    settings.path_preference == PathPreference::Realtime
+        && (!profile.is_known() || profile.realtime_supported)
 }
 
 fn realtime_warming_enabled(settings: &VoiceInputSettings) -> bool {
@@ -1130,7 +1129,6 @@ fn to_ui_settings_with_app(app: Option<&AppHandle>, settings: VoiceInputSettings
         share_active_window_title: settings.share_active_window_title,
         path_preference: path_preference_label(&settings),
         custom_endpoint: settings.custom_endpoint,
-        fallback_model: settings.fallback_model.clone(),
         profile,
         prompt: settings.prompt.clone(),
         endpoint_base_url: settings.endpoint_base_url,
@@ -1169,10 +1167,16 @@ fn optimized_streaming_status(
     if !profile.is_known() {
         return "not_resolved";
     }
-    if profile.prefers_realtime(settings.path_preference) {
+    if settings.path_preference == PathPreference::Realtime {
         "verified_realtime"
-    } else if profile.sse_supported {
-        "batch+sse"
+    } else if settings.path_preference == PathPreference::Sse {
+        if profile.sse_supported {
+            "sse"
+        } else {
+            "not_resolved"
+        }
+    } else if settings.path_preference == PathPreference::Batch && profile.batch_supported {
+        "batch"
     } else if profile.batch_supported {
         "batch-only"
     } else {
@@ -1280,7 +1284,6 @@ fn get_voice_input_diagnostics(app: AppHandle) -> UiDiagnostics {
         .map(|url| nyvox_core::diagnostics::sanitize_endpoint_host(&url))
         .unwrap_or_default(),
         model: settings.model.clone(),
-        fallback_model: settings.fallback_model.clone(),
         selected_upload_encoder: selected_upload_encoder_label(&profile),
         privacy_safe: snapshot.assert_privacy_safe().is_ok(),
         platform: platform::platform_label(),
@@ -1456,14 +1459,14 @@ fn save_recognition_settings(
     Ok(to_ui_settings(settings))
 }
 
-/// Persist the experience path preference (robust / realtime). Only acted on by
-/// the runtime when the profile proves more than one path.
+/// Persist the explicit recognition channel.
 #[tauri::command]
 fn save_path_preference(app: AppHandle, preference: String) -> Result<UiSettings, String> {
     let store = settings_store(&app);
     let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
     settings.path_preference = match preference.as_str() {
-        "robust" => PathPreference::Robust,
+        "batch" | "robust" => PathPreference::Batch,
+        "sse" => PathPreference::Sse,
         "realtime" => PathPreference::Realtime,
         _ => return Err("unknown-path-preference".to_owned()),
     };
@@ -1472,21 +1475,6 @@ fn save_path_preference(app: AppHandle, preference: String) -> Result<UiSettings
     // (start warming when realtime is now active, stop it when it is not).
     clear_realtime_warm(&app);
     ensure_realtime_warm(&app);
-    Ok(to_ui_settings(settings))
-}
-
-/// Persist the batch-fallback model used when the primary model is realtime-only.
-#[tauri::command]
-fn save_fallback_model(app: AppHandle, model: String) -> Result<UiSettings, String> {
-    let trimmed = model.trim();
-    let store = settings_store(&app);
-    let mut settings = store.load().map(|r| r.settings).unwrap_or_default();
-    settings.fallback_model = if trimmed.is_empty() {
-        DEFAULT_FALLBACK_MODEL.to_owned()
-    } else {
-        trimmed.to_owned()
-    };
-    store.save(&settings).map_err(|e| format!("{e:?}"))?;
     Ok(to_ui_settings(settings))
 }
 
@@ -1915,6 +1903,167 @@ fn discover_failure(code: StableErrorCode) -> DiscoverModelsResult {
     }
 }
 
+fn connection_test_failure(code: StableErrorCode, warnings: Vec<String>) -> ConnectionTestResult {
+    ConnectionTestResult {
+        ok: false,
+        classification: None,
+        error_code: Some(format!("{code:?}")),
+        message: connection_message(code).to_owned(),
+        warnings,
+        from_catalog: false,
+    }
+}
+
+fn connection_test_success(path: &'static str, warnings: Vec<String>) -> ConnectionTestResult {
+    ConnectionTestResult {
+        ok: true,
+        classification: Some(path.to_owned()),
+        error_code: None,
+        message: "connection-success".to_owned(),
+        warnings,
+        from_catalog: false,
+    }
+}
+
+fn synthetic_connection_segment() -> AudioSegment {
+    AudioSegment::new(
+        SegmentId(0),
+        vec![0; (AudioSegment::CANONICAL_SAMPLE_RATE_HZ / 10) as usize],
+        Duration::from_millis(100),
+    )
+}
+
+fn prompt_option_settings(settings: &VoiceInputSettings) -> Option<String> {
+    let trimmed = settings.prompt.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn persist_tested_channel(app: &AppHandle, settings: &VoiceInputSettings, path: PathPreference) {
+    let store = settings_store(app);
+    let mut updated = settings.clone();
+    let mut profile = updated.fresh_profile();
+    if !profile.is_known() {
+        profile = EndpointProfile::unknown();
+    }
+    profile.resolved = true;
+    profile.measured_endpoint = updated.endpoint_base_url.clone();
+    profile.measured_model = updated.model.clone();
+    match path {
+        PathPreference::Batch => profile.batch_supported = true,
+        PathPreference::Sse => profile.sse_supported = true,
+        PathPreference::Realtime => profile.realtime_supported = true,
+    }
+    updated.profile = profile;
+    let _ = store.save(&updated);
+}
+
+#[tauri::command]
+async fn test_recognition_connection(app: AppHandle) -> ConnectionTestResult {
+    let settings = load_settings(&app);
+    if settings.endpoint_base_url.trim().is_empty() || settings.model.trim().is_empty() {
+        return connection_test_failure(StableErrorCode::ConfigurationMissing, Vec::new());
+    }
+    let Some(credential) = current_credential(&app) else {
+        return connection_test_failure(StableErrorCode::CredentialMissing, Vec::new());
+    };
+    let profile = settings.fresh_profile();
+    if profile.is_known() && !profile.supports_path(settings.path_preference) {
+        return connection_test_failure(
+            StableErrorCode::ProviderIncompatible,
+            vec![format!("unsupported-channel:{}", settings.path_preference.as_str())],
+        );
+    }
+
+    let settings_for_probe = settings.clone();
+    let path = settings_for_probe.path_preference;
+    let probe = tauri::async_runtime::spawn_blocking(move || {
+        let config = build_connection_probe_config(&settings_for_probe, &credential);
+        let engine = OpenAiCompatibleEngine::new(config.clone())?;
+        let options = RecognitionOptions {
+            language_preference: settings_for_probe.language,
+            model: None,
+            prompt: prompt_option_settings(&settings_for_probe),
+            context_title_prompt: None,
+            partial_transcripts: settings_for_probe.partial_transcripts,
+        };
+
+        match path {
+            PathPreference::Batch => {
+                engine.transcribe_batch(&synthetic_connection_segment(), &options)?;
+                Ok(connection_test_success("batch", vec!["api:batch".to_owned()]))
+            }
+            PathPreference::Sse => {
+                let mut saw_partial = false;
+                engine.transcribe_stream_required(
+                    &synthetic_connection_segment(),
+                    &options,
+                    &mut |_| {
+                        saw_partial = true;
+                    },
+                )?;
+                Ok(connection_test_success(
+                    "sse",
+                    vec![format!("api:sse;partial={saw_partial}")],
+                ))
+            }
+            PathPreference::Realtime => {
+                let realtime_url = config.realtime_url()?;
+                let realtime_host = nyvox_core::diagnostics::sanitize_endpoint_host(&realtime_url);
+                let realtime_model = config.realtime_model(&options)?;
+                let realtime_options = RealtimeRecognitionOptions::from_recognition_options(
+                    &options,
+                    settings_for_probe.model.clone(),
+                    realtime_model,
+                )
+                .with_realtime_shape(settings_for_probe.fresh_profile().realtime_shape);
+                let mut session = engine.open_realtime_session(&realtime_options)?;
+                for index in 0..3 {
+                    session.append_audio(RealtimeAudioFrame {
+                        pcm_i16: vec![0; 2_400],
+                        format: nyvox_core::audio::CapturedAudioFormat {
+                            sample_rate_hz: 24_000,
+                            channels: 1,
+                        },
+                        capture_time: Duration::from_millis((index + 1) * 100),
+                    })?;
+                }
+                session.commit()?;
+                let mut completed = false;
+                for _ in 0..16 {
+                    match session.next_event()? {
+                        Some(RealtimeTranscriptEvent::Completed { .. }) => {
+                            completed = true;
+                            break;
+                        }
+                        Some(RealtimeTranscriptEvent::Closed) | None => break,
+                        _ => {}
+                    }
+                }
+                let _ = session.close();
+                if !completed {
+                    return Err(StableErrorCode::RealtimeProtocolError);
+                }
+                Ok(connection_test_success(
+                    "realtime",
+                    vec![format!("api:realtime;host={realtime_host}")],
+                ))
+            }
+        }
+    })
+    .await;
+
+    match probe {
+        Ok(Ok(result)) => {
+            if result.ok {
+                persist_tested_channel(&app, &settings, path);
+            }
+            result
+        }
+        Ok(Err(code)) => connection_test_failure(code, Vec::new()),
+        Err(_) => connection_test_failure(StableErrorCode::Internal, Vec::new()),
+    }
+}
+
 /// Invalidate the persisted profile (e.g. on credential change) so the next
 /// session does not act on a verdict measured under a different credential.
 fn invalidate_profile(app: &AppHandle) {
@@ -1961,7 +2110,7 @@ async fn test_realtime_streaming(app: AppHandle) -> RealtimeStreamingTestResult 
         // let the engine try-all (unknown shape).
         let options = RealtimeRecognitionOptions::from_recognition_options(
             &recognition_options,
-            settings_for_probe.fallback_model.clone(),
+            settings_for_probe.model.clone(),
             realtime_model.clone(),
         )
         .with_realtime_shape(settings_for_probe.fresh_profile().realtime_shape);
@@ -2086,7 +2235,7 @@ fn open_warm_realtime_session(
     let realtime_shape = settings.fresh_profile().realtime_shape;
     let options = RealtimeRecognitionOptions::from_recognition_options(
         &recognition_options,
-        settings.fallback_model.clone(),
+        settings.model.clone(),
         realtime_model,
     )
     .with_realtime_shape(realtime_shape);
@@ -2711,7 +2860,6 @@ pub fn run() {
             reset_hotkey_binding,
             save_recognition_settings,
             save_path_preference,
-            save_fallback_model,
             save_activation_mode,
             save_locale,
             save_theme,
@@ -2724,6 +2872,7 @@ pub fn run() {
             save_api_key,
             delete_api_key,
             discover_models,
+            test_recognition_connection,
             test_realtime_streaming,
             // HUD window
             show_hud,
@@ -3049,11 +3198,13 @@ mod tests {
             measured_model: settings.model.clone(),
         };
         let profile = settings.fresh_profile();
-        // Default robust preference → batch+sse.
+        // Default explicit channel is batch.
         assert_eq!(
             optimized_streaming_status(&settings, true, &profile),
-            "batch+sse"
+            "batch"
         );
+        settings.path_preference = PathPreference::Sse;
+        assert_eq!(optimized_streaming_status(&settings, true, &profile), "sse");
         settings.path_preference = PathPreference::Realtime;
         assert_eq!(
             optimized_streaming_status(&settings, true, &profile),
@@ -3303,6 +3454,7 @@ mod tests {
 
         // Disclosure on + realtime is the active path → warm.
         settings.remote_disclosure_acknowledged = true;
+        settings.path_preference = PathPreference::Realtime;
         assert!(realtime_warming_enabled(&settings));
 
         // Disclosure on but realtime is no longer the active path → not warm.

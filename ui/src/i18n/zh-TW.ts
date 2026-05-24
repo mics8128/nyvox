@@ -94,9 +94,11 @@ export const zhTW: Catalog = {
     "自訂端點請手動輸入模型名稱（已知名稱直接套用能力，否則以行為偵測判斷）。",
   "recform.hint.noDiscovery":
     "此端點未提供 /v1/models 清單，請手動輸入模型（將以行為偵測判斷能力）。",
-  "recform.experience": "體驗",
+  "recform.experience": "通道",
   "recform.experience.robust": "穩定優先",
-  "recform.experience.realtime": "即時優先",
+  "recform.experience.batch": "Batch",
+  "recform.experience.sse": "SSE",
+  "recform.experience.realtime": "Realtime",
   "recform.fallbackHint":
     "此模型為即時專用（無 batch 路徑）。若即時串流中斷，將以備援模型透過 batch 重新辨識。",
   "recform.prompts": "提示詞",

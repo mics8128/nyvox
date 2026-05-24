@@ -143,9 +143,6 @@ function DiagnosticsBody(props: { value: UiDiagnostics }) {
         <Field label="Model">
           <code>{d.model}</code>
         </Field>
-        <Field label="Fallback model">
-          <code>{d.fallback_model}</code>
-        </Field>
         <Field label="Upload encoder">
           <code>{d.selected_upload_encoder}</code>
         </Field>

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ConnectionTestResult,
   DiscoverModelsResult,
   HotkeyValidation,
   RealtimeStreamingTestResult,
@@ -57,17 +58,11 @@ export function saveRecognitionSettings(
   });
 }
 
-// Persist the experience path preference ("robust" | "realtime"). Only acted on
-// by the runtime when the profile proves more than one path.
+// Persist the explicit recognition channel ("batch" | "sse" | "realtime").
 export function savePathPreference(
-  preference: "robust" | "realtime",
+  preference: "batch" | "sse" | "realtime",
 ): Promise<UiSettings> {
   return invoke<UiSettings>("save_path_preference", { preference });
-}
-
-// Persist the batch-fallback model used when the primary model is realtime-only.
-export function saveFallbackModel(model: string): Promise<UiSettings> {
-  return invoke<UiSettings>("save_fallback_model", { model });
 }
 
 export function saveActivationMode(mode: "push-to-talk" | "toggle"): Promise<UiSettings> {
@@ -167,6 +162,10 @@ export function deleteApiKey(): Promise<void> {
 // the key/endpoint first.
 export function discoverModels(): Promise<DiscoverModelsResult> {
   return invoke<DiscoverModelsResult>("discover_models");
+}
+
+export function testRecognitionConnection(): Promise<ConnectionTestResult> {
+  return invoke<ConnectionTestResult>("test_recognition_connection");
 }
 
 export function testRealtimeStreaming(): Promise<RealtimeStreamingTestResult> {

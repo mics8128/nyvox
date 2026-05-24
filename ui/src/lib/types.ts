@@ -1,7 +1,7 @@
 // Shapes mirror the Rust `UiSettings` / `UiDiagnostics` structs in src-tauri/src/lib.rs.
 
 // Mirror of the persisted endpoint profile: supported paths, the working
-// realtime session shape, batch-fallback availability, and freshness.
+// realtime session shape, supported channels, and freshness.
 export type UiEndpointProfile = {
   fresh: boolean;
   resolved: boolean;
@@ -12,7 +12,7 @@ export type UiEndpointProfile = {
   has_batch_fallback: boolean;
   // True only when >1 path is proven (path-preference control is shown).
   offers_path_choice: boolean;
-  // True when the primary model is realtime-only (fallback-model control shown).
+  // True when the primary model is realtime-only.
   realtime_only: boolean;
   capability_label: string;
 };
@@ -41,11 +41,9 @@ export type UiSettings = {
   endpoint_host: string;
   // Primary recognition model.
   model: string;
-  // Batch-fallback model used when the primary model has no batch path.
-  fallback_model: string;
   // OpenAI(default) vs custom-endpoint toggle.
   custom_endpoint: boolean;
-  // Experience path preference ("robust" | "realtime").
+  // Explicit recognition channel ("batch" | "sse" | "realtime").
   path_preference: string;
   platform: string;
   credential_store_label: string;
@@ -87,7 +85,6 @@ export type UiDiagnostics = {
   optimized_streaming_status: string;
   realtime_endpoint_host: string;
   model: string;
-  fallback_model: string;
   selected_upload_encoder: string;
   privacy_safe: boolean;
   platform: string;

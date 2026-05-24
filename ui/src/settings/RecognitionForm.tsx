@@ -3,10 +3,10 @@ import {
   discoverModels,
   getSettings,
   saveApiKey,
-  saveFallbackModel,
   savePathPreference,
   saveRecognitionPrompt,
   saveRecognitionSettings,
+  testRecognitionConnection,
 } from "../lib/api";
 import type { ConnectionTestResult, ModelChoice, UiSettings } from "../lib/types";
 import { useT, type Translate } from "../i18n";
@@ -38,7 +38,7 @@ const DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1";
 // Frontend safety net: even though each backend step is bounded, never let the
 // UI sit on "Connecting…" forever if the single call doesn't settle.
 const CONNECT_TIMEOUT_MS = 15_000;
-const CONNECT_FLOW_MARKER = "provider-sequence-v1";
+const CONNECT_FLOW_MARKER = "runtime-api-v1";
 
 type Pill = { kind: "idle" | "checking" | "ok" | "warn" | "error"; text: string };
 
@@ -90,22 +90,22 @@ export function RecognitionForm(props: {
       const runId = ++latestRun.current;
       void runId;
       setConnectElapsed(0);
-      setPill({ kind: "idle", text: `${t("recform.connection.connecting")} · ${CONNECT_FLOW_MARKER}` });
+      setPill({ kind: "checking", text: t("recform.connection.connecting") });
       setResult(null);
       setWarnings([]);
       try {
-        setPill({ kind: "idle", text: `保存設定… · ${CONNECT_FLOW_MARKER}` });
+        setPill({ kind: "checking", text: "保存設定…" });
         await saveRecognitionSettings(ep, md, nextCustom);
         if (apiKey.trim() !== "") {
-          setPill({ kind: "idle", text: `保存金鑰… · ${CONNECT_FLOW_MARKER}` });
+          setPill({ kind: "checking", text: "保存金鑰…" });
           await saveApiKey(apiKey.trim());
           setApiKey("");
         }
-        setPill({ kind: "idle", text: `讀回設定… · ${CONNECT_FLOW_MARKER}` });
+        setPill({ kind: "checking", text: "讀回設定…" });
         const updated = await getSettings();
         let discoveryNote = "discovery-skipped-custom";
         if (!nextCustom) {
-          setPill({ kind: "idle", text: `讀取模型… · ${CONNECT_FLOW_MARKER}` });
+          setPill({ kind: "checking", text: "讀取模型…" });
           const discovery = await discoverModels();
           discoveryNote = discovery.ok
             ? `discovery-ok:${discovery.models.length}`
@@ -129,19 +129,15 @@ export function RecognitionForm(props: {
         }
         onSaved(updated);
         setModel(updated.model);
-        const res: ConnectionTestResult = {
-          ok: true,
-          classification: "provider-sequence",
-          error_code: null,
-          message: "connection-success",
-          warnings: [
-            "save-settings-ok",
-            apiKey.trim() !== "" ? "save-key-ok" : "save-key-skipped",
-            "get-settings-ok",
-            discoveryNote,
-          ],
-          from_catalog: false,
-        };
+        setPill({ kind: "checking", text: "測試通道…" });
+        const res: ConnectionTestResult = await testRecognitionConnection();
+        res.warnings = [
+          "save-settings-ok",
+          apiKey.trim() !== "" ? "save-key-ok" : "save-key-skipped",
+          "get-settings-ok",
+          discoveryNote,
+          ...res.warnings,
+        ];
         setResult(res);
         setWarnings(res.warnings);
         setPill({
@@ -240,19 +236,14 @@ export function RecognitionForm(props: {
     void saveOnly(endpoint, id, custom);
   }
 
-  async function onPathPreference(preference: "robust" | "realtime") {
+  async function onPathPreference(preference: "batch" | "sse" | "realtime") {
     onSaved(await savePathPreference(preference));
-  }
-
-  async function onFallbackModel(value: string) {
-    onSaved(await saveFallbackModel(value));
   }
 
   async function onPromptBlur() {
     onSaved(await saveRecognitionPrompt(prompt));
   }
 
-  const profile = settings.profile;
   // OpenAI: catalog-filtered dropdown. Custom endpoint: manual model entry.
   const useDropdown = !custom && models.length > 0 && !discoveryUnavailable;
 
@@ -367,39 +358,25 @@ export function RecognitionForm(props: {
         <p className="m-0 text-xs text-text-faint">{t("recform.hint.noDiscovery")}</p>
       ) : null}
 
-      {/* Path preference: shown only when more than one path is proven. */}
-      {profile.offers_path_choice && (
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-sm text-text-muted">{t("recform.experience")}</span>
-          <SegmentedControl<"robust" | "realtime">
-            aria-label={t("recform.experience")}
-            value={settings.path_preference === "realtime" ? "realtime" : "robust"}
-            onChange={(next) => void onPathPreference(next)}
-            options={[
-              { value: "robust", label: t("recform.experience.robust") },
-              { value: "realtime", label: t("recform.experience.realtime") },
-            ]}
-          />
-        </div>
-      )}
-
-      {/* Fallback model: shown only for realtime-only primary models. */}
-      {profile.realtime_only && (
-        <>
-          <FormRow label={t("recform.fallback.label")} htmlFor="rec-fallback">
-            <TextInput
-              id="rec-fallback"
-              type="text"
-              value={settings.fallback_model}
-              placeholder="gpt-4o-mini-transcribe"
-              onChange={(e) => void onFallbackModel(e.currentTarget.value)}
-              spellCheck={false}
-              autoCapitalize="off"
-            />
-          </FormRow>
-          <p className="m-0 text-xs text-text-faint">{t("recform.fallbackHint")}</p>
-        </>
-      )}
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-sm text-text-muted">{t("recform.experience")}</span>
+        <SegmentedControl<"batch" | "sse" | "realtime">
+          aria-label={t("recform.experience")}
+          value={
+            settings.path_preference === "realtime"
+              ? "realtime"
+              : settings.path_preference === "sse"
+                ? "sse"
+                : "batch"
+          }
+          onChange={(next) => void onPathPreference(next)}
+          options={[
+            { value: "batch", label: t("recform.experience.batch") },
+            { value: "sse", label: t("recform.experience.sse") },
+            { value: "realtime", label: t("recform.experience.realtime") },
+          ]}
+        />
+      </div>
 
       <FormRow label={t("recform.prompts")} htmlFor="rec-prompt">
         <Textarea
