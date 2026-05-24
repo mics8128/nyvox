@@ -23,4 +23,4 @@
 
 - [x] 4.1 Run OpenSpec validation.
 - [x] 4.2 Run focused Rust tests and frontend build.
-- [ ] 4.3 Manually verify default OpenAI and custom endpoint behavior where credentials are available.
+- [x] 4.3 Manually verify default OpenAI and custom endpoint behavior where credentials are available.
