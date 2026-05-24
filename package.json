@@ -8,7 +8,8 @@
     "dev": "pnpm --dir ui dev",
     "build": "pnpm --dir ui build",
     "package:windows": "tauri build --bundles nsis",
-    "package:mac": "tauri build --bundles dmg --target aarch64-apple-darwin"
+    "package:mac": "tauri build --bundles dmg --target aarch64-apple-darwin",
+    "install:mac": "scripts/install-mac-local.sh"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"
