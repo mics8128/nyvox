@@ -23,9 +23,9 @@ export type SectionMeta = {
 // Everyday tabs first; Diagnostics (advanced, dev-only) sits before About.
 export const SECTIONS: SectionMeta[] = [
   { id: "general", labelKey: "nav.general" },
-  { id: "recognition", labelKey: "nav.recognition" },
   { id: "input", labelKey: "nav.input" },
   { id: "output", labelKey: "nav.output" },
+  { id: "recognition", labelKey: "nav.recognition" },
   { id: "privacy", labelKey: "nav.privacy" },
   { id: "diagnostics", labelKey: "nav.diagnostics", devOnly: true, advanced: true },
   { id: "about", labelKey: "nav.about" },

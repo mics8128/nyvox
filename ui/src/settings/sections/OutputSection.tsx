@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { saveAutoSpacing, saveOutputScript, savePunctuationWidth } from "../../lib/api";
 import type { UiSettings } from "../../lib/types";
-import { Card, Section, Select, SelectItem, SettingRow, StatusBadge, Toggle } from "../components";
+import { Card, Section, Select, SelectItem, SettingRow, Toggle } from "../components";
 import { FOCUS_IDS } from "../registry";
 import { useT } from "../../i18n";
 
@@ -102,20 +102,22 @@ export function OutputSection(props: {
 
       {/* AutoInsert-first behavior (recovery via clipboard) — informational. */}
       <Card title={t("output.mode.title")}>
-        <SettingRow
-          label={t("output.behavior.label")}
-          control={<span className="text-sm text-text">{t("output.behavior.value")}</span>}
-        />
-        <SettingRow
-          label={t("output.directInsert.label")}
-          hint={t("output.directInsert.hint")}
-          status={<StatusBadge state="ok">{t("output.badge.primary")}</StatusBadge>}
-        />
-        <SettingRow
-          label={t("output.clipboard.label")}
-          hint={t("output.clipboard.hint")}
-          status={<StatusBadge state="unknown">{t("output.badge.recovery")}</StatusBadge>}
-        />
+        <div className="flex flex-col gap-3.5 py-1">
+          <div className="flex items-center gap-2">
+            <span className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-full bg-ok-soft text-ok text-xs font-bold border border-ok/20">✓</span>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-text">{t("output.behavior.value")}</div>
+              <p className="text-xs text-text-muted mt-0.5 m-0 leading-relaxed">{t("output.directInsert.hint")}</p>
+            </div>
+          </div>
+          <div className="flex items-start gap-2 border-t border-border/30 pt-3">
+            <span className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent text-xs font-bold border border-accent/20">💡</span>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-text">{t("output.badge.recovery")}</div>
+              <p className="text-xs text-text-faint mt-0.5 m-0 leading-relaxed">{t("output.clipboard.hint")}</p>
+            </div>
+          </div>
+        </div>
       </Card>
 
       {settings.developer_mode && (

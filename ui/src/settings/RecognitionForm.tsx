@@ -11,7 +11,7 @@ import {
 import type { ConnectionTestResult, ModelChoice, UiSettings } from "../lib/types";
 import { useT, type Translate } from "../i18n";
 import { errorMessageFrom, resultMessage } from "../lib/errors";
-import { Button, cx, SegmentedControl, Select, SelectItem, TextInput, Textarea } from "./components";
+import { Button, cx, Select, SelectItem, TextInput, Textarea } from "./components";
 
 // Map the live connection pill kind to themed styling.
 const PILL_CLASS: Record<Pill["kind"], string> = {
@@ -248,19 +248,20 @@ export function RecognitionForm(props: {
   const useDropdown = !custom && models.length > 0 && !discoveryUnavailable;
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-sm text-text-muted">{t("recform.provider")}</span>
-        <SegmentedControl<"openai" | "custom">
-          aria-label={t("recform.provider")}
-          value={custom ? "custom" : "openai"}
-          onChange={(next) => onToggleCustom(next === "custom")}
-          options={[
-            { value: "openai", label: t("recform.provider.openai") },
-            { value: "custom", label: t("recform.provider.custom") },
-          ]}
-        />
-      </div>
+    <div className="flex flex-col gap-4">
+      <FormRow label={t("recform.provider")} htmlFor="rec-provider">
+        <div className="w-96 max-[520px]:w-full">
+          <Select
+            id="rec-provider"
+            value={custom ? "custom" : "openai"}
+            onValueChange={(next) => onToggleCustom(next === "custom")}
+            aria-label={t("recform.provider")}
+          >
+            <SelectItem value="openai">{t("recform.provider.openai")}</SelectItem>
+            <SelectItem value="custom">{t("recform.provider.custom")}</SelectItem>
+          </Select>
+        </div>
+      </FormRow>
 
       {custom && (
         <FormRow label={t("recform.endpoint.label")} htmlFor="rec-endpoint">
@@ -297,12 +298,12 @@ export function RecognitionForm(props: {
         />
       </FormRow>
 
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-sm text-text-muted">{t("recform.connection.label")}</span>
-        <div className="flex max-w-full flex-wrap items-start gap-2">
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <span className="text-sm font-medium text-text-muted">{t("recform.connection.label")}</span>
+        <div className="flex max-w-full flex-wrap items-center gap-2">
           <span
             className={cx(
-              "inline-flex max-w-full items-start break-words rounded-lg px-2.5 py-1.5 text-sm leading-snug",
+              "inline-flex max-w-full items-center break-words rounded-lg px-3 py-1.5 text-xs font-semibold leading-none shadow-xs border",
               PILL_CLASS[pill.kind],
             )}
           >
@@ -321,82 +322,95 @@ export function RecognitionForm(props: {
               skipNextBlurSave.current = true;
             }}
             onClick={() => connect(endpoint, model, custom)}
+            className="text-xs py-1.5"
           >
             {t("recform.connection.test")}
           </Button>
         </div>
       </div>
 
-      <FormRow label={t("recform.model.label")} htmlFor="rec-model">
-        {useDropdown ? (
-          <Select id="rec-model" aria-label="Model" value={model} onValueChange={onSelectModel}>
-            {model && !models.some((m) => m.id === model) ? (
-              <SelectItem value={model}>{t("recform.model.current", { model })}</SelectItem>
-            ) : null}
-            {models.map((m) => (
-              <SelectItem key={m.id} value={m.id}>
-                {modelLabel(m, t)}
-              </SelectItem>
-            ))}
-          </Select>
-        ) : (
-          <TextInput
-            id="rec-model"
-            type="text"
-            value={model}
-            placeholder="gpt-4o-mini-transcribe"
-            onChange={(e) => setModel(e.currentTarget.value)}
-            onBlur={onFieldBlur}
-            spellCheck={false}
-            autoCapitalize="off"
-          />
-        )}
-      </FormRow>
-      {custom ? (
-        <p className="m-0 text-xs text-text-faint">{t("recform.hint.customModel")}</p>
-      ) : discoveryUnavailable ? (
-        <p className="m-0 text-xs text-text-faint">{t("recform.hint.noDiscovery")}</p>
-      ) : null}
+      <details className="mt-2 border border-border/40 bg-surface-elevated/40 rounded-xl overflow-hidden group">
+        <summary className="flex items-center justify-between p-3 text-sm font-semibold text-text cursor-pointer select-none hover:bg-surface-input/30 transition-colors">
+          <span>{t("recform.advanced.toggle")}</span>
+          <span className="text-xs text-text-faint transition-transform group-open:rotate-180">▼</span>
+        </summary>
 
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-sm text-text-muted">{t("recform.experience")}</span>
-        <SegmentedControl<"batch" | "sse" | "realtime">
-          aria-label={t("recform.experience")}
-          value={
-            settings.path_preference === "realtime"
-              ? "realtime"
-              : settings.path_preference === "sse"
-                ? "sse"
-                : "batch"
-          }
-          onChange={(next) => void onPathPreference(next)}
-          options={[
-            { value: "batch", label: t("recform.experience.batch") },
-            { value: "sse", label: t("recform.experience.sse") },
-            { value: "realtime", label: t("recform.experience.realtime") },
-          ]}
-        />
-      </div>
+        <div className="p-4 border-t border-border/30 flex flex-col gap-4">
+          <FormRow label={t("recform.model.label")} htmlFor="rec-model">
+            {useDropdown ? (
+              <Select id="rec-model" aria-label="Model" value={model} onValueChange={onSelectModel}>
+                {model && !models.some((m) => m.id === model) ? (
+                  <SelectItem value={model}>{t("recform.model.current", { model })}</SelectItem>
+                ) : null}
+                {models.map((m) => (
+                  <SelectItem key={m.id} value={m.id}>
+                    {modelLabel(m, t)}
+                  </SelectItem>
+                ))}
+              </Select>
+            ) : (
+              <TextInput
+                id="rec-model"
+                type="text"
+                value={model}
+                placeholder="gpt-4o-mini-transcribe"
+                onChange={(e) => setModel(e.currentTarget.value)}
+                onBlur={onFieldBlur}
+                spellCheck={false}
+                autoCapitalize="off"
+              />
+            )}
+          </FormRow>
+          {custom ? (
+            <p className="m-0 text-xs text-text-faint">{t("recform.hint.customModel")}</p>
+          ) : discoveryUnavailable ? (
+            <p className="m-0 text-xs text-text-faint">{t("recform.hint.noDiscovery")}</p>
+          ) : null}
 
-      <FormRow label={t("recform.prompts")} htmlFor="rec-prompt">
-        <Textarea
-          id="rec-prompt"
-          value={prompt}
-          placeholder={t("recform.prompt.placeholder")}
-          rows={2}
-          onChange={(e) => setPrompt(e.currentTarget.value)}
-          onBlur={onPromptBlur}
-          spellCheck={false}
-        />
-      </FormRow>
-      <p className="m-0 text-xs text-text-faint">{t("recform.prompt.hint")}</p>
+          <FormRow label={t("recform.experience")} htmlFor="rec-experience">
+            <div className="w-96 max-[520px]:w-full">
+              <Select
+                id="rec-experience"
+                aria-label={t("recform.experience")}
+                value={
+                  settings.path_preference === "realtime"
+                    ? "realtime"
+                    : settings.path_preference === "sse"
+                      ? "sse"
+                      : "batch"
+                }
+                onValueChange={(next) => void onPathPreference(next as "batch" | "sse" | "realtime")}
+              >
+                <SelectItem value="batch">{t("recform.experience.batch")}</SelectItem>
+                <SelectItem value="sse">{t("recform.experience.sse")}</SelectItem>
+                <SelectItem value="realtime">{t("recform.experience.realtime")}</SelectItem>
+              </Select>
+            </div>
+          </FormRow>
 
-      <p className="m-0 text-xs text-text-faint">
+          <div className="flex flex-col gap-1">
+            <FormRow label={t("recform.prompts")} htmlFor="rec-prompt">
+              <Textarea
+                id="rec-prompt"
+                value={prompt}
+                placeholder={t("recform.prompt.placeholder")}
+                rows={2}
+                onChange={(e) => setPrompt(e.currentTarget.value)}
+                onBlur={onPromptBlur}
+                spellCheck={false}
+              />
+            </FormRow>
+            <p className="m-0 text-xs text-text-faint">{t("recform.prompt.hint")}</p>
+          </div>
+        </div>
+      </details>
+
+      <p className="m-0 text-[10px] text-text-faint mt-1">
         {t("recform.credential.hint", { store: settings.credential_store_label })}
       </p>
 
       {result && warnings.length > 0 && (
-        <ul className="m-0 list-disc pl-[18px] text-xs text-text-muted">
+        <ul className="m-0 list-disc pl-5 text-xs text-text-muted">
           {warnings.map((w, i) => (
             <li key={i}>{w}</li>
           ))}

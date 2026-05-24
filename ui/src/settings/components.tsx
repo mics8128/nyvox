@@ -33,9 +33,9 @@ export function Section(props: { title: string; description?: string; children: 
   );
 }
 
-export function Card(props: { title?: string; children: ReactNode }) {
+export function Card(props: { title?: string; children: ReactNode; className?: string }) {
   return (
-    <div className="rounded-card border border-border bg-surface-elevated p-5 shadow-card">
+    <div className={cx("rounded-card border border-border bg-surface-elevated/70 backdrop-blur-xs p-5 shadow-card transition-all duration-200 hover:border-border-strong", props.className)}>
       {props.title ? (
         <h2 className="m-0 mb-3 text-xs font-semibold uppercase tracking-[0.08em] text-text-faint">
           {props.title}
@@ -131,7 +131,7 @@ export function StatusBadge(props: { state: ReadyState; children?: ReactNode }) 
   return (
     <span
       className={cx(
-        "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold",
+        "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold shadow-xs",
         BADGE_STYLES[props.state],
       )}
     >
@@ -149,15 +149,15 @@ export function boolBadge(value: boolean) {
 // ---------------------------------------------------------------------------
 
 const FOCUS_RING =
-  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent/80 focus-visible:ring-2 focus-visible:ring-accent/20";
 
 export type ButtonVariant = "primary" | "ghost" | "danger";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: "bg-accent text-accent-contrast hover:brightness-110",
+  primary: "bg-accent text-accent-contrast hover:brightness-105 active:scale-[0.98]",
   ghost:
-    "bg-surface-input text-text border border-border-strong hover:bg-surface-elevated hover:text-text",
-  danger: "bg-transparent text-bad border border-bad/40 hover:bg-bad-soft",
+    "bg-surface-input/50 text-text border border-border-strong hover:bg-surface-elevated hover:text-text active:scale-[0.98]",
+  danger: "bg-transparent text-bad border border-bad/40 hover:bg-bad-soft active:scale-[0.98]",
 };
 
 export function Button({
@@ -168,7 +168,7 @@ export function Button({
   return (
     <button
       className={cx(
-        "inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-[background,filter,color] disabled:cursor-not-allowed disabled:opacity-50",
+        "inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50",
         BUTTON_VARIANTS[variant],
         FOCUS_RING,
         className,
@@ -179,7 +179,7 @@ export function Button({
 }
 
 const INPUT_BASE =
-  "w-full rounded-lg border border-border-strong bg-surface-input px-3 py-2 text-sm text-text placeholder:text-text-faint disabled:cursor-not-allowed disabled:opacity-50";
+  "w-full rounded-lg border border-border-strong bg-surface-input px-3 py-2 text-sm text-text placeholder:text-text-faint disabled:cursor-not-allowed disabled:opacity-50 transition-all duration-150 hover:border-text-faint focus:border-accent";
 
 export function TextInput({
   className,

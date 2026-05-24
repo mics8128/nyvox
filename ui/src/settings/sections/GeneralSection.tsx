@@ -167,27 +167,19 @@ export function GeneralSection(props: {
       {settings.desktop_integration_available && (
         <Card title={t("general.macos.title")}>
           <SettingRow
-            label={t("general.menubar.label")}
-            status={
-              <StatusBadge state={settings.listening_paused ? "warn" : "ok"}>
-                {settings.listening_paused
-                  ? t("general.state.paused")
-                  : t("general.state.listening")}
-              </StatusBadge>
-            }
-          />
-          <SettingRow
             label={t("general.listening.label")}
             control={
-              <Button
-                variant="ghost"
-                onClick={() => toggleListeningPaused(!settings.listening_paused)}
+              <Toggle
+                checked={!settings.listening_paused}
                 disabled={busy}
-              >
-                {settings.listening_paused
-                  ? t("general.listening.resume")
-                  : t("general.listening.pause")}
-              </Button>
+                aria-label={t("general.listening.label")}
+                onChange={(enabled) => toggleListeningPaused(!enabled)}
+                label={
+                  !settings.listening_paused
+                    ? t("general.state.listening")
+                    : t("general.state.paused")
+                }
+              />
             }
           />
           <SettingRow

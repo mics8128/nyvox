@@ -53,7 +53,7 @@ export function PrivacySection(props: {
           hint={t("privacy.retention.hint")}
           status={
             <StatusBadge state={settings.raw_audio_retention === "off" ? "ok" : "warn"}>
-              {settings.raw_audio_retention}
+              {settings.raw_audio_retention === "off" ? t("output.state.off") : t("output.state.on")}
             </StatusBadge>
           }
         />
@@ -91,11 +91,6 @@ export function PrivacySection(props: {
             />
           }
         />
-        <p className="text-sm text-text-muted">
-          {settings.share_active_window_title
-            ? t("privacy.titleSharing.stateOn")
-            : t("privacy.titleSharing.stateOff")}
-        </p>
       </Card>
     </Section>
   );

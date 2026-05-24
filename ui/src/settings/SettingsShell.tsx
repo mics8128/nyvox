@@ -83,102 +83,106 @@ export function SettingsShell(props: {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-surface text-text">
-      <header className="sticky top-0 z-10 border-b border-border bg-surface/90 backdrop-blur">
-        <div className="mx-auto w-full max-w-3xl px-6 pt-4">
-          <div className="mb-3 flex items-center justify-between gap-4">
-            <div className="text-lg font-bold tracking-[0.02em] text-text">Nyvox</div>
-            <div className="relative w-60 max-[520px]:w-40">
-              <SearchField
-                value={query}
-                placeholder={t("search.placeholder")}
-                aria-label={t("search.aria")}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setSearchOpen(true);
-                }}
-                onFocus={() => setSearchOpen(true)}
-                onBlur={() => setTimeout(() => setSearchOpen(false), 120)}
-              />
-              {searchOpen && query.trim() ? (
-                <div className="absolute right-0 top-full z-20 mt-1 w-72 max-w-[80vw] overflow-hidden rounded-card border border-border bg-surface-elevated shadow-pop">
-                  {results.length === 0 ? (
-                    <div className="px-3 py-2 text-sm text-text-faint">{t("search.noResults")}</div>
-                  ) : (
-                    <ul className="max-h-72 overflow-y-auto py-1">
-                      {results.map((entry) => (
-                        <li key={`${entry.section}:${entry.labelKey}`}>
-                          <button
-                            type="button"
-                            className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-text hover:bg-surface-input"
-                            onMouseDown={(e) => {
-                              // mousedown beats the input's blur so the click lands.
-                              e.preventDefault();
-                              selectResult(entry.section, entry.focusTargetId);
-                            }}
-                          >
-                            <span className="truncate">{t(entry.labelKey)}</span>
-                            <span className="shrink-0 text-xs text-text-faint">
-                              {t(SECTIONS.find((s) => s.id === entry.section)!.labelKey)}
-                            </span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label={t("nav.aria")}
-            className="flex gap-1 overflow-x-auto"
-          >
-            {tabs.map((tab, index) => {
-              const isActive = active === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  ref={(el) => {
-                    if (el) tabRefs.current.set(tab.id, el);
-                    else tabRefs.current.delete(tab.id);
-                  }}
-                  role="tab"
-                  id={`tab-${tab.id}`}
-                  aria-selected={isActive}
-                  aria-controls={`panel-${tab.id}`}
-                  tabIndex={isActive ? 0 : -1}
-                  onClick={() => setSelected(tab.id)}
-                  onKeyDown={(e) => onTabKeyDown(e, index)}
-                  className={cx(
-                    "relative whitespace-nowrap border-b-2 px-3 py-2.5 text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent",
-                    isActive
-                      ? "border-accent font-semibold text-text"
-                      : "border-transparent text-text-muted hover:text-text",
-                    tab.advanced && "ml-1 italic",
-                  )}
-                >
-                  {t(tab.labelKey)}
-                  {tab.advanced ? (
-                    <span className="ml-1.5 rounded-full border border-border px-1.5 py-px text-[0.6rem] not-italic text-text-faint align-middle">
-                      {t("nav.advanced")}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
+    <div className="flex min-h-screen flex-col sm:flex-row bg-surface text-text">
+      {/* Sidebar Pane (collapses to top-nav on mobile) */}
+      <aside className="flex flex-col border-b border-border sm:border-b-0 sm:border-r bg-surface-elevated/10 w-full sm:w-60 shrink-0 sticky top-0 z-10 sm:h-screen p-4 sm:p-5 max-[640px]:py-3 max-[640px]:px-4 max-[640px]:bg-surface/95 max-[640px]:backdrop-blur-md">
+        <div className="flex sm:flex-col justify-between items-center sm:items-stretch gap-4 mb-4 sm:mb-6">
+          <div className="text-lg font-bold tracking-[0.02em] text-text">Nyvox</div>
+          <div className="relative w-44 sm:w-full">
+            <SearchField
+              value={query}
+              placeholder={t("search.placeholder")}
+              aria-label={t("search.aria")}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setSearchOpen(true);
+              }}
+              onFocus={() => setSearchOpen(true)}
+              onBlur={() => setTimeout(() => setSearchOpen(false), 120)}
+            />
+            {searchOpen && query.trim() ? (
+              <div className="absolute right-0 sm:left-0 top-full z-20 mt-1 w-72 max-w-[80vw] sm:w-full overflow-hidden rounded-card border border-border bg-surface-elevated shadow-pop">
+                {results.length === 0 ? (
+                  <div className="px-3 py-2 text-sm text-text-faint">{t("search.noResults")}</div>
+                ) : (
+                  <ul className="max-h-72 overflow-y-auto py-1">
+                    {results.map((entry) => (
+                      <li key={`${entry.section}:${entry.labelKey}`}>
+                        <button
+                          type="button"
+                          className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-text hover:bg-surface-input"
+                          onMouseDown={(e) => {
+                            // mousedown beats the input's blur so the click lands.
+                            e.preventDefault();
+                            selectResult(entry.section, entry.focusTargetId);
+                          }}
+                        >
+                          <span className="truncate">{t(entry.labelKey)}</span>
+                          <span className="shrink-0 text-xs text-text-faint">
+                            {t(SECTIONS.find((s) => s.id === entry.section)!.labelKey)}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
-      </header>
+
+        <div
+          role="tablist"
+          aria-label={t("nav.aria")}
+          className="flex sm:flex-col gap-1 overflow-x-auto max-[640px]:-mx-4 max-[640px]:px-4"
+        >
+          {tabs.map((tab, index) => {
+            const isActive = active === tab.id;
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  if (el) tabRefs.current.set(tab.id, el);
+                  else tabRefs.current.delete(tab.id);
+                }}
+                role="tab"
+                id={`tab-${tab.id}`}
+                aria-selected={isActive}
+                aria-controls={`panel-${tab.id}`}
+                tabIndex={isActive ? 0 : -1}
+                onClick={() => setSelected(tab.id)}
+                onKeyDown={(e) => onTabKeyDown(e, index)}
+                className={cx(
+                  "relative whitespace-nowrap text-left text-sm transition-all duration-150 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent",
+                  "sm:w-full sm:px-3 sm:py-2",
+                  "max-[640px]:border-b-2 max-[640px]:px-3 max-[640px]:py-2",
+                  isActive
+                    ? "sm:bg-surface-input sm:font-semibold text-text sm:shadow-xs border-accent max-[640px]:border-b-2 sm:border-0"
+                    : "border-transparent text-text-muted hover:text-text hover:bg-surface-input/30",
+                  tab.advanced && "italic sm:pl-5",
+                )}
+              >
+                {isActive && (
+                  <span className="hidden sm:inline-block absolute left-1.5 top-1/2 -translate-y-1/2 w-1 h-4 rounded-full bg-accent" />
+                )}
+                {t(tab.labelKey)}
+                {tab.advanced ? (
+                  <span className="ml-1.5 rounded-full border border-border px-1.5 py-px text-[0.6rem] not-italic text-text-faint align-middle">
+                    {t("nav.advanced")}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      </aside>
 
       <main
         role="tabpanel"
         id={`panel-${active}`}
         aria-labelledby={`tab-${active}`}
         tabIndex={0}
-        className="mx-auto w-full max-w-3xl flex-1 px-6 py-7 focus-visible:outline-none"
+        className="flex-1 overflow-y-auto px-6 py-8 sm:px-8 focus-visible:outline-none max-w-3xl sm:mx-auto w-full"
       >
         {active === "general" && (
           <GeneralSection

@@ -4,11 +4,11 @@
 Defines the settings shell information architecture, onboarding flow, validation behavior, and recognition setup surfaces.
 ## Requirements
 ### Requirement: Onboarding gates the settings shell
-The settings window SHALL replace the regular sidebar/content layout with a dedicated onboarding flow until first-run onboarding is complete.
+The settings window SHALL replace the regular sidebar/content layout with a dedicated onboarding flow until first-run onboarding is complete. The onboarding flow SHALL be presented as a visually unified, floating glass card with an interactive step-by-step progress tracker showing active, completed, and pending stages.
 
 #### Scenario: Onboarding not yet complete
 - **WHEN** the settings window is opened and `onboarding_complete` is false
-- **THEN** the regular sidebar/content layout is hidden, and an onboarding wizard occupies the window with the steps disclosure → recognition setup → permissions → hotkey → test dictation
+- **THEN** the regular settings layout is hidden, and the onboarding wizard occupies the window as a floating glass card displaying the steps: Welcome/Disclosure → Recognition Setup → Permissions Grid → Hotkey Setup → Test Dictation
 
 #### Scenario: Onboarding wizard cannot be skipped silently
 - **WHEN** the onboarding wizard is shown
@@ -53,7 +53,7 @@ Closing the settings window SHALL NOT terminate the background voice input liste
 - **THEN** the background listener stops, the HUD window is hidden/destroyed, and the process exits — this is the only way to terminate the background listener from the UI
 
 ### Requirement: User-editable recognition setup
-The settings shell and onboarding wizard SHALL let an ordinary user set up recognition by providing only an API key on the happy path, with everything else defaulted or auto-detected. Entering the key SHALL reactively validate it and discover models via `GET /v1/models`, the model SHALL be chosen from a catalog-backed dropdown, the connection result SHALL be shown in plain language, and a custom endpoint SHALL be reachable via a lightweight toggle rather than buried. When more than one recognition path is proven, the shell SHALL expose an experience path preference; when the selected model is realtime-only, the shell SHALL expose a batch-fallback model choice.
+The settings shell and onboarding wizard SHALL let an ordinary user set up recognition by providing only an API key on the happy path, with advanced configurations (such as custom endpoints, experience path preferences, and recognition prompts) hidden by default under intuitive toggles to reduce visual noise. Entering the key SHALL reactively validate it and discover models via `GET /v1/models`, the model SHALL be chosen from a catalog-backed dropdown, the connection result SHALL be shown in plain language, and a custom endpoint SHALL be reachable via a lightweight toggle rather than buried. When more than one recognition path is proven, the shell SHALL expose an experience path preference; when the selected model is realtime-only, the shell SHALL expose a batch-fallback model choice.
 
 #### Scenario: API key drives reactive validation and discovery
 - **WHEN** the user enters or changes the API key
@@ -242,19 +242,19 @@ The settings shell SHALL expose, in the Output section, a grouped set of Chinese
 - **THEN** Auto spacing defaults on for Chinese locales and off otherwise (a `system` locale resolved to the OS locale first), and Punctuation width defaults to leave-unchanged
 
 ### Requirement: Settings shell uses a top-tab information architecture
-The system SHALL present the settings window with a horizontal tab bar at the top of the window, showing one selected section in a single-column, focused content area below it at a time, instead of a single scrolling page that stacks every section or a left-hand sidebar. The tab bar SHALL list the user-essential sections in order; the Diagnostics tab SHALL appear only when developer mode is enabled, positioned and visually marked as an advanced tab distinct from the everyday tabs.
+The system SHALL present the settings window with a responsive sidebar navigation layout on wider screen viewports (desktop/tablet), showing one selected section in a focused content area next to the sidebar at a time. On narrow screen viewports (mobile), the navigation SHALL collapse into a compact tab bar or slide-out menu. The navigation SHALL list the user-essential sections in order; the Diagnostics tab SHALL appear only when developer mode is enabled, positioned and visually marked as an advanced tab distinct from the everyday tabs.
 
 #### Scenario: Settings window opened with onboarding complete
 - **WHEN** the settings window is opened after onboarding is marked complete and developer mode is off
-- **THEN** the window shows a top tab bar listing the sections General, Recognition, Input, Output, Privacy, and About, and a content area below showing exactly one selected section at a time in a single-column focused layout
+- **THEN** the window shows a vertical left sidebar listing the sections General, Recognition, Input, Output, Privacy, and About, and a content area next to it showing exactly one selected section at a time in a focused layout
 
 #### Scenario: Active tab is clearly indicated
-- **WHEN** a section is selected in the tab bar
-- **THEN** the active tab is visually distinguished from the other tabs (e.g., an active underline/indicator) so the user can tell which section is shown
+- **WHEN** a section is selected in the navigation sidebar
+- **THEN** the active tab is visually distinguished from the other tabs (e.g., an active background highlight or sidebar indicator pill) so the user can tell which section is shown
 
 #### Scenario: Diagnostics tab appears and is marked advanced under developer mode
 - **WHEN** developer mode is enabled
-- **THEN** the tab bar additionally lists the Diagnostics tab, positioned after the everyday tabs and visually separated or marked as advanced
+- **THEN** the navigation additionally lists the Diagnostics tab, positioned after the everyday tabs and visually separated or marked as advanced
 
 #### Scenario: Default selected section
 - **WHEN** the settings window opens and no prior selection is recorded
@@ -270,7 +270,7 @@ The system SHALL present the settings window with a horizontal tab bar at the to
 
 #### Scenario: Tab bar stays usable in a narrow window
 - **WHEN** the settings window is made narrow enough that the tabs cannot all fit on one line
-- **THEN** the tab bar remains usable without obscuring the search affordance and without truncating tab labels to an unreadable state (e.g., it wraps or scrolls horizontally), and the selected tab stays reachable
+- **THEN** the navigation collapses into a compact tab bar or slide-out drawer, remaining fully functional without obscuring search or truncating labels, and the active section remains accessible
 
 ### Requirement: Settings search and quick jump
 The settings shell SHALL provide a search affordance that lets the user find and jump to a specific setting by typing keywords, without manually scanning each section.
@@ -316,4 +316,26 @@ The settings shell SHALL expose a control that lets the user choose the appearan
 #### Scenario: Changing theme from settings takes effect immediately
 - **WHEN** the user changes the theme via the settings control
 - **THEN** the settings window re-themes immediately and the choice is persisted
+
+### Requirement: Premium visual styling and themes
+The settings window and onboarding wizard SHALL utilize a cohesive glassmorphic theme featuring background blurs, micro-animations, drop shadows, and clean borders. Interactive elements SHALL display animated hover states and clearly visible focus rings that adapt gracefully to both light and dark system settings.
+
+#### Scenario: Theme transition and responsive tokens
+- **WHEN** the user switches between light and dark themes
+- **THEN** all elements in the onboarding wizard and settings shell transition smoothly to colors and shadows mapped from the design tokens, maintaining legibility and AAA color contrast
+
+#### Scenario: Reduced motion support
+- **WHEN** the system prefers-reduced-motion setting is enabled
+- **THEN** all non-essential visual transitions and layout animations are bypassed while keeping functional styling intact
+
+### Requirement: Visual permissions grid dashboard
+The system SHALL present system permissions (Microphone, Accessibility, Input Monitoring) in a visual grid dashboard format. Each permission SHALL be housed in a styled card containing a detailed rationale, descriptive status badge, and context-dependent action buttons.
+
+#### Scenario: Render permission cards
+- **WHEN** the permissions step of the onboarding wizard or the Privacy section is viewed
+- **THEN** the UI displays separate cards for Microphone, Accessibility, and Input Monitoring, each showing a clear description of its purpose and its current live status badge (e.g. Allowed vs Action Required)
+
+#### Scenario: Contextual permission action
+- **WHEN** a permission is not yet granted
+- **THEN** its card displays a prominent action button to trigger the system prompt or deep-link to the system settings pane; once granted, the button is replaced by a green checkmark or ready status label
 
