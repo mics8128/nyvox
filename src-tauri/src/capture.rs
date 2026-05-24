@@ -596,6 +596,14 @@ fn run_realtime_recognition(
     let mut pre_roll = RealtimePreRoll::new(REALTIME_SAMPLE_RATE_HZ, REALTIME_PRE_ROLL);
     let mut transcript_state = RealtimeTranscriptState::default();
     let mut partials = PartialTranscriptCoalescer::new(PARTIAL_CADENCE);
+    let event_context = RealtimeEventContext {
+        app: &app,
+        settings: &settings,
+        recognition_gen: &recognition_gen,
+        display_gen,
+        cancel_gen: &cancel_gen,
+        cancel_generation,
+    };
 
     while let Ok(command) = rx.recv() {
         if !not_cancelled(&cancel_gen) {
@@ -659,15 +667,10 @@ fn run_realtime_recognition(
                 loop {
                     match session.poll_event(Duration::ZERO) {
                         Ok(Some(event)) => match handle_realtime_event(
-                            &app,
-                            &settings,
+                            &event_context,
                             event,
                             &mut transcript_state,
                             &mut partials,
-                            &recognition_gen,
-                            display_gen,
-                            &cancel_gen,
-                            cancel_generation,
                         ) {
                             RealtimeEventOutcome::Continue => {}
                             RealtimeEventOutcome::Finished => {
@@ -741,15 +744,10 @@ fn run_realtime_recognition(
                     }
                     match session.poll_event(REALTIME_FINAL_POLL) {
                         Ok(Some(event)) => match handle_realtime_event(
-                            &app,
-                            &settings,
+                            &event_context,
                             event,
                             &mut transcript_state,
                             &mut partials,
-                            &recognition_gen,
-                            display_gen,
-                            &cancel_gen,
-                            cancel_generation,
                         ) {
                             RealtimeEventOutcome::Continue => {}
                             RealtimeEventOutcome::Finished => {
@@ -1016,33 +1014,43 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
+struct RealtimeEventContext<'a> {
+    app: &'a AppHandle,
+    settings: &'a VoiceInputSettings,
+    recognition_gen: &'a Arc<AtomicU64>,
+    display_gen: u64,
+    cancel_gen: &'a Arc<AtomicU64>,
+    cancel_generation: u64,
+}
+
 fn handle_realtime_event(
-    app: &AppHandle,
-    settings: &nyvox_core::settings::VoiceInputSettings,
+    context: &RealtimeEventContext<'_>,
     event: RealtimeTranscriptEvent,
     transcript_state: &mut RealtimeTranscriptState,
     partials: &mut PartialTranscriptCoalescer,
-    recognition_gen: &Arc<AtomicU64>,
-    display_gen: u64,
-    cancel_gen: &Arc<AtomicU64>,
-    cancel_generation: u64,
 ) -> RealtimeEventOutcome {
-    let owns_hud = recognition_gen.load(Ordering::SeqCst) == display_gen;
-    let not_cancelled = cancel_gen.load(Ordering::SeqCst) == cancel_generation;
+    let owns_hud = context.recognition_gen.load(Ordering::SeqCst) == context.display_gen;
+    let not_cancelled = context.cancel_gen.load(Ordering::SeqCst) == context.cancel_generation;
     match transcript_state.apply(event) {
         RealtimeTranscriptUpdate::Continue => RealtimeEventOutcome::Continue,
         RealtimeTranscriptUpdate::Preview(text) => {
-            if owns_hud && not_cancelled && settings.partial_transcripts {
-                partials.push(app, text);
+            if owns_hud && not_cancelled && context.settings.partial_transcripts {
+                partials.push(context.app, text);
             }
             RealtimeEventOutcome::Continue
         }
         RealtimeTranscriptUpdate::Final(text) => {
             if not_cancelled {
                 if owns_hud {
-                    partials.flush(app);
+                    partials.flush(context.app);
                 }
-                handle_final_text(app, settings, &text, recognition_gen, display_gen);
+                handle_final_text(
+                    context.app,
+                    context.settings,
+                    &text,
+                    context.recognition_gen,
+                    context.display_gen,
+                );
                 RealtimeEventOutcome::Finished
             } else {
                 // Session cancelled; stop without a terminal write.
@@ -1155,15 +1163,11 @@ fn handle_final_text(
         InsertionStatus::SkippedEmpty if owns_hud => {
             emit(app, "state-transition", "empty", None, None, None)
         }
-        InsertionStatus::Failed(StableErrorCode::SecureInputBlocked) => {
-            if owns_hud {
-                emit_failure(app, StableErrorCode::SecureInputBlocked, &processed.text);
-            }
+        InsertionStatus::Failed(StableErrorCode::SecureInputBlocked) if owns_hud => {
+            emit_failure(app, StableErrorCode::SecureInputBlocked, &processed.text);
         }
-        InsertionStatus::Failed(other_code) => {
-            if owns_hud {
-                emit_failure(app, other_code, &processed.text);
-            }
+        InsertionStatus::Failed(other_code) if owns_hud => {
+            emit_failure(app, other_code, &processed.text);
         }
         _ => {}
     }

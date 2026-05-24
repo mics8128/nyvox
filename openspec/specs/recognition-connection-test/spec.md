@@ -1,68 +1,58 @@
 # recognition-connection-test Specification
 
 ## Purpose
-Defines the settings-side capability scan that resolves recognition endpoint support without running a full dictation session.
+Defines the settings-side provider setup test that verifies saved recognition configuration without sending transcription audio or proving runtime provider capability.
+
 ## Requirements
+
 ### Requirement: Test connection against the configured endpoint
-The system SHALL provide an explicit connection action that saves submitted provider settings and then sends one bounded real recognition API request using the same endpoint, credential, model role, request construction, and explicit channel setting used by actual voice recognition. Provider setting edits SHALL NOT automatically run this action. The action SHALL report a stable terminal result naming the runtime path that was tested.
+The system SHALL provide an explicit connection action that runs the provider setup sequence without sending transcription audio or resolving provider capability. Provider setting edits SHALL NOT automatically run this action. The action SHALL report a stable, plain-language terminal result and SHALL NOT send transcription or realtime provider traffic.
 
 #### Scenario: Provider edits do not auto-test
 - **WHEN** the user edits the API key, endpoint, provider mode, or model field
-- **THEN** the system persists the configuration without sending recognition API traffic and marks the connection state as needing an explicit test
+- **THEN** the system persists the configuration without sending transcription/realtime provider traffic and marks the connection state as needing an explicit test
 
-#### Scenario: Explicit test uses runtime request construction
+#### Scenario: Explicit test runs setup sequence
 - **WHEN** the user triggers the connection action
-- **THEN** the system builds the request with the saved endpoint/model, secured credential, prompt/language options, explicit channel setting, profile, and upload encoder selection used by runtime recognition
+- **THEN** the system saves endpoint/model/provider mode, saves a typed API key when present, reads settings back, and runs model discovery for the OpenAI provider path
 
-#### Scenario: Batch path tested
-- **WHEN** the saved channel setting is batch
-- **THEN** the explicit test sends one small synthetic audio segment through the same batch transcription path and reports success only when the provider request completes successfully
+#### Scenario: Successful setup test does not persist provider capability
+- **WHEN** the explicit setup test succeeds
+- **THEN** the system reports success without marking SSE, realtime, or batch provider support as newly proven
 
-#### Scenario: SSE path tested
-- **WHEN** the saved channel setting is SSE
-- **THEN** the explicit test sends one small synthetic audio segment through the same SSE transcription path and accepts SSE only when stream events are observed
-
-#### Scenario: Realtime path tested
-- **WHEN** the saved channel setting is realtime
-- **THEN** the explicit test opens the realtime transcription session with the saved realtime shape, appends synthetic audio, commits it, and reports the realtime path result
-
-#### Scenario: No fallback route
-- **WHEN** the selected channel fails or is unsupported
-- **THEN** the system reports that channel failure and does not retry a fallback batch or alternate channel
-
-#### Scenario: Authentication failure
-- **WHEN** the provider rejects the explicit runtime-path request because the API key is invalid or unauthorized
-- **THEN** the system reports a stable authentication failure and does not report success
-
-#### Scenario: Endpoint or network failure
-- **WHEN** the explicit runtime-path request cannot reach the endpoint or times out
-- **THEN** the system reports a failure distinguishing network-unreachable / timeout from authentication failure
+#### Scenario: Custom endpoint skips model discovery
+- **WHEN** the explicit setup test runs for a custom endpoint
+- **THEN** the system skips `/v1/models` discovery and leaves model entry manual
 
 #### Scenario: Missing configuration
-- **WHEN** the connection action runs while endpoint/model is empty or no credential is available
-- **THEN** the system reports configuration/credential-missing failure and does not attempt a provider request that cannot succeed
+- **WHEN** the connection action runs while the endpoint base URL or model field is empty in the UI
+- **THEN** the system reports a configuration failure and does not attempt a provider request
 
 ### Requirement: Test connection uses saved settings and secured credential
-The test-connection action SHALL build its request from the persisted settings and the securely stored credential, and SHALL NOT require the user to paste secrets specifically for the test or expose the plaintext key.
+The test-connection action SHALL persist submitted provider settings and any submitted API key through existing backend commands, and SHALL NOT expose the plaintext key.
 
-#### Scenario: Credential sourced from Keychain or environment
-- **WHEN** the test-connection action needs the API key
-- **THEN** it obtains the key via the same credential resolution used elsewhere (environment override, otherwise Keychain) and never returns the plaintext key to the frontend
+#### Scenario: Credential saved securely
+- **WHEN** the test-connection action runs while an API key is typed in the UI
+- **THEN** it sends the key only to the backend credential save command and never returns the plaintext key to the frontend
 
 #### Scenario: Endpoint and model sourced from persisted settings
-- **WHEN** the test-connection action builds the probe request
-- **THEN** it uses the endpoint base URL and model currently stored in settings, so the test reflects exactly what a real session would use
+- **WHEN** the test-connection action returns
+- **THEN** the returned settings reflect the endpoint base URL and model stored by the same action
 
 ### Requirement: Test connection does not block the UI
-The explicit runtime-path test SHALL keep settings UI progress bounded and step-labeled.
+The test-connection action SHALL complete without freezing the settings UI, and the UI SHALL leave the in-progress state with success, failure, or timeout.
+
+#### Scenario: In-progress state
+- **WHEN** the explicit test request is running
+- **THEN** the UI shows a testing/in-progress state and the settings window remains responsive
+
+#### Scenario: Result replaces progress state
+- **WHEN** the test completes or fails
+- **THEN** the in-progress state is replaced by the success classification or the failure message
 
 #### Scenario: Step-labeled progress
-- **WHEN** the explicit test is running
-- **THEN** the UI labels the current step: saving settings, saving key, reading settings, selecting channel, testing provider, or completed
-
-#### Scenario: Terminal result
-- **WHEN** the explicit test completes, fails, or times out
-- **THEN** the progress state is replaced by a success or failure result and the button becomes usable again
+- **WHEN** a connection test is running
+- **THEN** the UI labels the active step so settings save, key save, settings readback, and discovery can be distinguished
 
 ### Requirement: Test connection availability
 The test-connection action SHALL be available wherever recognition setup is edited.
@@ -70,27 +60,3 @@ The test-connection action SHALL be available wherever recognition setup is edit
 #### Scenario: Available in onboarding and settings
 - **WHEN** the user is in the onboarding wizard recognition step or the Recognition settings section
 - **THEN** the test-connection action is available alongside the endpoint/model/API-key form
-
-### Requirement: Detected capability is persisted and reused
-The system SHALL persist the resolved endpoint profile — supported paths, the working realtime session shape, batch-fallback availability, and the endpoint/model it was measured against — and SHALL reuse it instead of re-resolving on every session. Resolution SHALL run during onboarding and be available on demand; the persisted profile SHALL be invalidated when the configuration it was measured against changes.
-
-#### Scenario: Profile persisted
-- **WHEN** capability resolution completes successfully
-- **THEN** the system persists the supported paths, realtime session shape, batch-fallback availability, and the endpoint and model it was measured against
-
-#### Scenario: Onboarding records the profile
-- **WHEN** the user completes the recognition step of onboarding with a valid endpoint, model, and credential
-- **THEN** the system resolves and persists the endpoint profile so later sessions do not need to re-resolve
-
-#### Scenario: Persisted profile reused without re-resolving
-- **WHEN** a voice session starts and a fresh persisted profile exists for the current endpoint and model
-- **THEN** the system uses the profile to select the recognition path and realtime session shape without resolving again
-
-#### Scenario: Configuration change invalidates the persisted profile
-- **WHEN** the endpoint base URL, model, or credential changes
-- **THEN** the persisted profile is invalidated (or marked stale) so it is not used until it is re-resolved
-
-#### Scenario: Manual re-resolve
-- **WHEN** the user triggers the connection action again
-- **THEN** the system re-resolves and replaces the persisted profile with the new result
-
